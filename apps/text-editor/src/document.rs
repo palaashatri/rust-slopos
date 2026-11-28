@@ -339,6 +339,20 @@ impl Document {
         Ok(())
     }
 
+    /// A copy of the text as bytes, for writing on a worker thread. The
+    /// caller keeps the document unchanged until [`Self::commit_save`].
+    pub fn text_bytes(&self) -> Vec<u8> {
+        self.text.as_bytes().to_vec()
+    }
+
+    /// Record that the text was saved to `path`, which is now the document's
+    /// file. Used when a background save of [`Self::text_bytes`] completes.
+    /// The text must not have changed since the snapshot was taken.
+    pub fn commit_save(&mut self, path: PathBuf) {
+        self.path = Some(path);
+        self.saved_at = Some(self.applied);
+    }
+
     /// The 1-based line and column of byte `caret`. The column counts the
     /// characters the caret steps over (grapheme clusters), so an accented
     /// letter written with a combining mark is one column.
@@ -419,6 +433,12 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Write `bytes` to `path` as a save does: atomically, and replacing an
+/// existing file only when `replace` is set. Safe to call on a worker thread.
+pub fn write_file(path: &Path, bytes: &[u8], replace: bool) -> Result<(), DocumentError> {
+    write_atomic(path, bytes, replace).map_err(DocumentError::from)
 }
 
 /// Where a save should write: the file a symbolic link at `path` points to, or

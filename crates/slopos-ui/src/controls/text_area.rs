@@ -61,6 +61,20 @@ pub enum TextAreaOutcome {
     TooLong,
 }
 
+/// The shaped caret stops of the line the caret is on, kept between paints.
+/// It is reused only while the line's start, its content and the font are the
+/// same, so a stale layout is never drawn.
+#[derive(Debug, Clone)]
+struct CaretLayout {
+    start: usize,
+    key: u64,
+    stops: Vec<(usize, f32)>,
+}
+
+/// The most lines the accessibility tree describes at once. A longer text
+/// exposes the window of lines around the caret.
+pub const MAX_ACCESSIBLE_LINES: usize = 2048;
+
 #[derive(Debug, Clone)]
 pub struct TextArea {
     pub id: u64,
@@ -82,6 +96,7 @@ pub struct TextArea {
     hoffset: f32,
     scroll: ScrollState,
     dragging: bool,
+    caret_layout: Option<CaretLayout>,
     /// Set by an edit. The caller applies the edit after [`TextArea::handle`]
     /// returns, so the view is scrolled to the caret on the next call that
     /// sees the committed text, not against the text from before the edit.
@@ -110,6 +125,7 @@ impl TextArea {
             hoffset: 0.0,
             scroll: ScrollState::default(),
             dragging: false,
+            caret_layout: None,
             reveal_pending: false,
         }
     }
@@ -451,6 +467,47 @@ impl TextArea {
         (line, self.x_in_line(&text[start..end], self.caret - start))
     }
 
+    /// [`Self::caret_position`], with the caret line's shaped stops reused
+    /// between paints. Shaping a long line is the costly part; the key hashes
+    /// the line's content, so an unchanged line costs one hash, not a reshape.
+    fn caret_position_cached(&mut self, text: &str) -> (usize, f32) {
+        let (line, start) = line_of(text, self.caret);
+        let end = line_end(text, start);
+        let content = &text[start..end];
+        let key = self.layout_key(content);
+        let fresh = matches!(
+            &self.caret_layout,
+            Some(layout) if layout.start == start && layout.key == key
+        );
+        if !fresh {
+            self.caret_layout = Some(CaretLayout {
+                start,
+                key,
+                stops: caret_stops(content, &self.font),
+            });
+        }
+        let stops: &[(usize, f32)] = match &self.caret_layout {
+            Some(layout) => &layout.stops,
+            None => &[],
+        };
+        let offset = self.caret - start;
+        let x = stops
+            .iter()
+            .find(|stop| stop.0 == offset)
+            .or(stops.last())
+            .map_or(0.0, |stop| stop.1);
+        (line, x)
+    }
+
+    /// A fingerprint of everything the shaped stops depend on.
+    fn layout_key(&self, content: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        content.hash(&mut hasher);
+        format!("{:?}", self.font).hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// The byte index nearest to column `x` on `line`.
     fn index_at(&self, text: &str, line: usize, x: f32) -> usize {
         let (start, end) = line_range(text, line);
@@ -494,7 +551,7 @@ impl TextArea {
         }
         let area = self.text_rect();
         let lh = self.line_height();
-        let (caret_line, caret_x) = self.caret_position(text);
+        let (caret_line, caret_x) = self.caret_position_cached(text);
         let first = ((self.scroll.offset() / lh as u64) as usize).min(line_count(text) - 1);
         let visible = area.height as usize / lh as usize + 2;
         let left = self.text_left();
@@ -564,31 +621,69 @@ impl TextArea {
         self.scroll.paint(surface)
     }
 
-    /// The id of the `TextRun` child that carries the text's units. The top
-    /// bit is set so it cannot collide with any control id.
-    fn run_node_id(&self) -> u64 {
-        self.id | (1 << 63)
+    /// The id of the `TextRun` child for `line`. The top bit is set and the
+    /// control id sits above the line number, so no two controls, and no two
+    /// lines, share an id.
+    fn run_node_id(&self, line: usize) -> u64 {
+        (1 << 63) | ((self.id & 0x7fff_ffff) << 32) | (line as u64 & 0xffff_ffff)
     }
 
     /// The area's accessibility nodes: the text input, whose value is the
     /// whole text and whose text selection is the caret or selected range,
-    /// and one `TextRun` child that gives the selection its positions. The
-    /// caller adds both to its tree; the run is nested, so it is not a root.
+    /// and one `TextRun` child per line. Each run holds its line's text,
+    /// including the line break, and its unit lengths. Hard line breaks start
+    /// new visual lines, so runs are not linked with the on-line relations.
+    /// For a text longer than [`MAX_ACCESSIBLE_LINES`], only the window of
+    /// lines around the caret is described; a selection end outside the
+    /// window is reported at the window's edge.
     pub fn accessibility_nodes(&self, text: &str) -> Vec<(u64, accesskit::Node)> {
-        let run_id = self.run_node_id();
-        let lengths = accessibility_unit_lengths(text);
-        let position = |byte: usize| accesskit::TextPosition {
-            node: accesskit::NodeId(run_id),
-            character_index: accessibility_unit_index(&lengths, byte),
+        let total = line_count(text);
+        let window = MAX_ACCESSIBLE_LINES.min(total);
+        let caret_line = line_of(text, self.caret).0;
+        let first = caret_line.saturating_sub(window / 2).min(total - window);
+
+        let mut runs: Vec<(usize, usize, usize)> = Vec::with_capacity(window);
+        let mut start = line_range(text, first).0;
+        for line in first..first + window {
+            let end = text[start..]
+                .find('\n')
+                .map_or(text.len(), |newline| start + newline + 1);
+            runs.push((line, start, end));
+            start = end;
+        }
+
+        let position = |byte: usize| -> accesskit::TextPosition {
+            let line = line_of(text, byte).0;
+            let (line, index) = if line < first {
+                (runs[0].0, 0)
+            } else if line >= first + window {
+                let (line, s, e) = runs[window - 1];
+                (line, accessibility_unit_lengths(&text[s..e]).len())
+            } else {
+                let (line, s, e) = runs[line - first];
+                let lengths = accessibility_unit_lengths(&text[s..e]);
+                (line, accessibility_unit_index(&lengths, byte - s))
+            };
+            accesskit::TextPosition {
+                node: accesskit::NodeId(self.run_node_id(line)),
+                character_index: index,
+            }
         };
         let focus = position(self.caret);
-        let anchor = self.anchor.map_or(focus, position);
+        let anchor = match self.anchor {
+            Some(anchor) => position(anchor),
+            None => focus,
+        };
 
         let mut node = accesskit::Node::new(accesskit::Role::MultilineTextInput);
         node.set_label(self.label.as_str());
         node.set_value(text);
         node.set_bounds(super::bounds_of(self.bounds));
-        node.set_children(vec![accesskit::NodeId(run_id)]);
+        node.set_children(
+            runs.iter()
+                .map(|&(line, _, _)| accesskit::NodeId(self.run_node_id(line)))
+                .collect::<Vec<_>>(),
+        );
         node.set_text_selection(accesskit::TextSelection { anchor, focus });
         if self.enabled {
             // SetValue is not advertised: the caller does not apply it yet,
@@ -598,10 +693,16 @@ impl TextArea {
             node.set_disabled();
         }
 
-        let mut run = accesskit::Node::new(accesskit::Role::TextRun);
-        run.set_value(text);
-        run.set_character_lengths(lengths);
-        vec![(self.id, node), (run_id, run)]
+        let mut nodes = Vec::with_capacity(window + 1);
+        nodes.push((self.id, node));
+        for &(line, s, e) in &runs {
+            let run_text = &text[s..e];
+            let mut run = accesskit::Node::new(accesskit::Role::TextRun);
+            run.set_value(run_text);
+            run.set_character_lengths(accessibility_unit_lengths(run_text));
+            nodes.push((self.run_node_id(line), run));
+        }
+        nodes
     }
 
     pub fn focus_node(&self) -> u64 {

@@ -8,6 +8,8 @@
 mod document;
 
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 
 use document::{find, Document, DocumentError};
 use slopos_ui::accessibility::{text_label, window_tree};
@@ -17,7 +19,7 @@ use slopos_ui::controls::menu::{MenuBar, MenuBarOutcome, MenuItem, MENU_BAR_HEIG
 use slopos_ui::controls::text_area::{TextArea, TextAreaOutcome, TextEdit};
 use slopos_ui::event::{Event, Key, Modifiers};
 use slopos_ui::foundation::geometry::{Rect, Scale};
-use slopos_ui::platform::{self, App, Control, WindowOptions};
+use slopos_ui::platform::{self, App, Control, Proxy, WindowOptions};
 use slopos_ui::render::{RasterSurface, RenderError};
 use slopos_ui::text::{measure, Font};
 use slopos_ui::theme::palette;
@@ -103,6 +105,32 @@ enum Ask {
     Message,
 }
 
+/// The slot where the window's wake proxy is stored once the window exists.
+type WakeSlot = Arc<Mutex<Option<Proxy>>>;
+
+/// A file operation running on a worker thread. While one runs, the text is
+/// read-only and undo, redo, new, open and save wait for it.
+#[derive(Debug)]
+enum Busy {
+    Opening { path: PathBuf },
+    Saving { path: PathBuf, next: Option<Next> },
+}
+
+/// A finished worker operation, handed back to the UI thread.
+enum Done {
+    Opened(Result<Document, DocumentError>),
+    Saved(Result<(), DocumentError>),
+}
+
+/// Wake the event loop, if the window exists yet.
+fn wake(slot: &WakeSlot) {
+    if let Ok(guard) = slot.lock() {
+        if let Some(proxy) = guard.as_ref() {
+            proxy.wake();
+        }
+    }
+}
+
 pub struct TextEditorApp {
     window: (u32, u32),
     menu: MenuBar,
@@ -113,6 +141,10 @@ pub struct TextEditorApp {
     find: String,
     status: String,
     font: Font,
+    busy: Option<Busy>,
+    done_tx: mpsc::Sender<Done>,
+    done_rx: mpsc::Receiver<Done>,
+    wake: WakeSlot,
 }
 
 impl TextEditorApp {
@@ -120,6 +152,7 @@ impl TextEditorApp {
         let mut area = TextArea::new(TEXT_ID, "Document");
         area.max_len = MAX_FILE_BYTES as usize;
         area.focused = true;
+        let (done_tx, done_rx) = mpsc::channel();
         let mut app = Self {
             window: (WIDTH, HEIGHT),
             menu: MenuBar::new(
@@ -136,6 +169,10 @@ impl TextEditorApp {
             find: String::new(),
             status: "Ready".into(),
             font: Font::system(12.0),
+            busy: None,
+            done_tx,
+            done_rx,
+            wake: Arc::new(Mutex::new(None)),
         };
         app.layout();
         if let Some(path) = path {
@@ -283,20 +320,12 @@ impl TextEditorApp {
 
     /// Save the document, or ask for a name first. Runs `next` after a
     /// successful save.
-    fn save(&mut self, next: Option<Next>, control: &mut Control) {
+    fn save(&mut self, next: Option<Next>) {
         let Some(path) = self.document.path().map(Path::to_path_buf) else {
             self.save_as_dialog(next);
             return;
         };
-        match self.document.save() {
-            Ok(()) => {
-                self.status = format!("Saved {}", self.document.title());
-                if let Some(next) = next {
-                    self.perform(next, control);
-                }
-            }
-            Err(error) => self.save_failed(&path, &error),
-        }
+        self.start_save(path, next, true);
     }
 
     /// Tell the user a save did not happen; the document keeps its file and
@@ -326,7 +355,7 @@ impl TextEditorApp {
         self.open_dialog(dialog, Ask::SaveAs(next));
     }
 
-    fn save_as_name(&mut self, name: &str, next: Option<Next>, control: &mut Control) {
+    fn save_as_name(&mut self, name: &str, next: Option<Next>) {
         if name.is_empty() || name.contains('/') || name == "." || name == ".." {
             self.message("Not saved", "Enter a file name without slashes.");
             return;
@@ -358,32 +387,128 @@ impl TextEditorApp {
         // Saving over the document's own file is a plain save. A new name
         // that is free when checked is still committed without replacing
         // anything, so a file created in the meantime is not overwritten.
-        self.finish_save_as(path, next, control, same_file);
+        self.finish_save_as(path, next, same_file);
     }
 
     /// Write the document to `path` and make it the document's file. With
     /// `replace`, an existing file is overwritten; otherwise the save fails if
-    /// one has appeared. Runs `next` after a successful save.
-    fn finish_save_as(
-        &mut self,
-        path: PathBuf,
-        next: Option<Next>,
-        control: &mut Control,
-        replace: bool,
-    ) {
-        let saved = if replace {
-            self.document.save_as(path.clone())
+    /// one has appeared.
+    fn finish_save_as(&mut self, path: PathBuf, next: Option<Next>, replace: bool) {
+        if replace {
+            self.start_save(path, next, true);
         } else {
-            self.document.save_as_new(path.clone())
+            self.start_save_as_new(path, next);
+        }
+    }
+
+    /// Run `work` on a worker thread. Its result is sent back to the UI thread,
+    /// which is woken to apply it. Nothing here waits for the work.
+    fn spawn_work(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+        let tx = self.done_tx.clone();
+        let slot = self.wake.clone();
+        thread::spawn(move || {
+            let _ = tx.send(work());
+            wake(&slot);
+        });
+    }
+
+    /// Refuse a file operation while another is running.
+    fn refuse_while_busy(&mut self) -> bool {
+        if self.busy.is_some() {
+            self.status = "Busy: wait for the file operation to finish".into();
+            return true;
+        }
+        false
+    }
+
+    /// Open `path` on a worker thread. The current text stays until the file
+    /// is read, and it is read-only meanwhile.
+    fn start_open(&mut self, path: PathBuf) {
+        if self.refuse_while_busy() {
+            return;
+        }
+        self.status = format!("Opening {}…", path.display());
+        self.busy = Some(Busy::Opening { path: path.clone() });
+        self.area.read_only = true;
+        self.spawn_work(move || Done::Opened(Document::open(&path)));
+    }
+
+    /// Save the text to `path` on a worker thread. The text is copied first, so
+    /// the copy written is the text at the time of the request. `replace`
+    /// decides whether an existing file may be overwritten.
+    fn start_save(&mut self, path: PathBuf, next: Option<Next>, replace: bool) {
+        if self.refuse_while_busy() {
+            return;
+        }
+        let bytes = self.document.text_bytes();
+        self.status = format!("Saving {}…", path.display());
+        self.busy = Some(Busy::Saving {
+            path: path.clone(),
+            next,
+        });
+        self.area.read_only = true;
+        self.spawn_work(move || Done::Saved(document::write_file(&path, &bytes, replace)));
+    }
+
+    /// Save to a name that must be free: the file is created only if nothing is
+    /// there when the save commits.
+    fn start_save_as_new(&mut self, path: PathBuf, next: Option<Next>) {
+        if self.refuse_while_busy() {
+            return;
+        }
+        let bytes = self.document.text_bytes();
+        self.status = format!("Saving {}…", path.display());
+        self.busy = Some(Busy::Saving {
+            path: path.clone(),
+            next,
+        });
+        self.area.read_only = true;
+        self.spawn_work(move || Done::Saved(document::write_file(&path, &bytes, false)));
+    }
+
+    /// Apply a worker result on the UI thread. A result that does not match
+    /// the running operation is put back for the matching one.
+    fn handle_done(&mut self, done: Done, control: &mut Control) {
+        let Some(busy) = self.busy.take() else {
+            return;
         };
-        match saved {
-            Ok(()) => {
-                self.status = format!("Saved {}", self.document.title());
-                if let Some(next) = next {
-                    self.perform(next, control);
+        match (done, busy) {
+            (Done::Opened(result), Busy::Opening { path }) => {
+                self.area.read_only = false;
+                match result {
+                    Ok(document) => {
+                        self.document = document;
+                        let text = self.document.text();
+                        self.area.place_caret(text, 0);
+                        self.status = format!("Opened {}", self.document.title());
+                    }
+                    Err(error) => self.message(
+                        "Could not open the file",
+                        &format!("{}: {}.", path.display(), error.reason()),
+                    ),
                 }
             }
-            Err(error) => self.save_failed(&path, &error),
+            (Done::Saved(result), Busy::Saving { path, next }) => {
+                self.area.read_only = false;
+                match result {
+                    Ok(()) => {
+                        self.document.commit_save(path);
+                        self.status = format!("Saved {}", self.document.title());
+                        if let Some(next) = next {
+                            self.perform(next, control);
+                        }
+                    }
+                    Err(error) => self.save_failed(&path, &error),
+                }
+            }
+            (_, busy) => self.busy = Some(busy),
+        }
+    }
+
+    /// Apply the worker's result, if it has finished.
+    fn finish_work(&mut self, control: &mut Control) {
+        while let Ok(done) = self.done_rx.try_recv() {
+            self.handle_done(done, control);
         }
     }
 
@@ -421,18 +546,18 @@ impl TextEditorApp {
                 // Cancel: nothing is discarded and the action does not run.
                 0 => {}
                 1 => self.perform(next, control),
-                _ => self.save(Some(next), control),
+                _ => self.save(Some(next)),
             },
             Ask::SaveAs(next) => {
                 if index == 1 {
                     let name = text.unwrap_or_default();
-                    self.save_as_name(name.trim(), next, control);
+                    self.save_as_name(name.trim(), next);
                 }
             }
             Ask::Overwrite(path, next) => {
                 // Cancel keeps the existing file; Replace writes over it.
                 if index == 1 {
-                    self.finish_save_as(path, next, control, true);
+                    self.finish_save_as(path, next, true);
                 }
             }
             Ask::Find => {
@@ -448,10 +573,25 @@ impl TextEditorApp {
         if !self.enabled(command) {
             return;
         }
+        // Undo, redo and the file commands would change the text, or the file,
+        // that a running save or open is working on.
+        let changes_document = matches!(
+            command,
+            Command::New
+                | Command::Open
+                | Command::Save
+                | Command::SaveAs
+                | Command::Close
+                | Command::Undo
+                | Command::Redo
+        );
+        if changes_document && self.refuse_while_busy() {
+            return;
+        }
         match command {
             Command::New => self.request(Next::New, control),
             Command::Open => self.request(Next::Open, control),
-            Command::Save => self.save(None, control),
+            Command::Save => self.save(None),
             Command::SaveAs => self.save_as_dialog(None),
             Command::Close => self.request(Next::Close, control),
             Command::Undo => {
@@ -514,25 +654,36 @@ impl TextEditorApp {
         })
     }
 
-    /// Give an event to the text area and apply what it asks for.
-    fn text_event(&mut self, event: &Event, control: &mut Control) {
+    /// Give an event to the text area and apply what it asks for. Returns
+    /// whether anything the screen shows may have changed.
+    fn text_event(&mut self, event: &Event, control: &mut Control) -> bool {
         let caret_before = self.area.caret();
         match self.area.handle(self.document.text(), event) {
-            TextAreaOutcome::Edit(edit) => self.apply(edit, caret_before),
+            TextAreaOutcome::Edit(edit) => {
+                self.apply(edit, caret_before);
+                true
+            }
             TextAreaOutcome::Cut { text, edit } => {
                 control.set_clipboard(&text);
                 self.apply(edit, caret_before);
+                true
             }
-            TextAreaOutcome::Copy(text) => control.set_clipboard(&text),
-            TextAreaOutcome::PasteRequested => control.request_paste(),
+            TextAreaOutcome::Copy(text) => {
+                control.set_clipboard(&text);
+                false
+            }
+            TextAreaOutcome::PasteRequested => {
+                control.request_paste();
+                false
+            }
             TextAreaOutcome::TooLong => {
                 self.status = format!(
                     "The document is full: the editor holds up to {MAX_FILE_BYTES} bytes (1 MiB)"
                 );
+                true
             }
-            TextAreaOutcome::Changed
-            | TextAreaOutcome::FocusRequested
-            | TextAreaOutcome::Ignored => {}
+            TextAreaOutcome::Changed | TextAreaOutcome::FocusRequested => true,
+            TextAreaOutcome::Ignored => false,
         }
     }
 
@@ -545,49 +696,68 @@ impl TextEditorApp {
         }
     }
 
-    fn handle(&mut self, event: &Event, control: &mut Control) {
+    fn handle(&mut self, event: &Event, control: &mut Control) -> bool {
         if let Some((dialog, _)) = &mut self.dialog {
-            match dialog.handle(event) {
+            let outcome = dialog.handle(event);
+            return match outcome {
                 DialogOutcome::Chosen { index, text } => {
                     let (_, ask) = self.dialog.take().expect("dialog is open");
                     self.answer(ask, index, text, control);
+                    true
                 }
-                DialogOutcome::Copy(text) => control.set_clipboard(&text),
-                DialogOutcome::PasteRequested => control.request_paste(),
-                DialogOutcome::Changed | DialogOutcome::Ignored => {}
-            }
-            return;
+                DialogOutcome::Copy(text) => {
+                    control.set_clipboard(&text);
+                    true
+                }
+                DialogOutcome::PasteRequested => {
+                    control.request_paste();
+                    true
+                }
+                DialogOutcome::Changed => true,
+                DialogOutcome::Ignored => false,
+            };
         }
         if let Some(chooser) = &mut self.chooser {
-            match chooser.handle(event, control.modifiers()) {
+            let outcome = chooser.handle(event, control.modifiers());
+            return match outcome {
                 ChooserOutcome::Chosen(path) => {
                     self.chooser = None;
-                    self.open_path(&path);
+                    self.start_open(path);
+                    true
                 }
-                ChooserOutcome::Cancelled => self.chooser = None,
-                ChooserOutcome::Copy(text) => control.set_clipboard(&text),
-                ChooserOutcome::PasteRequested => control.request_paste(),
-                ChooserOutcome::Changed | ChooserOutcome::Ignored => {}
-            }
-            return;
+                ChooserOutcome::Cancelled => {
+                    self.chooser = None;
+                    true
+                }
+                ChooserOutcome::Copy(text) => {
+                    control.set_clipboard(&text);
+                    false
+                }
+                ChooserOutcome::PasteRequested => {
+                    control.request_paste();
+                    false
+                }
+                ChooserOutcome::Changed => true,
+                ChooserOutcome::Ignored => false,
+            };
         }
         match self.menu.handle(event, self.window) {
             MenuBarOutcome::Chosen { menu, item } => {
                 if let Some(command) = MENUS[menu].get(item).and_then(|entry| entry.2) {
                     self.run(command, control);
                 }
-                return;
+                return true;
             }
-            MenuBarOutcome::Changed => return,
+            MenuBarOutcome::Changed => return true,
             MenuBarOutcome::Ignored => {}
         }
         if let Event::KeyPressed { key, modifiers } = event {
             if let Some(command) = Self::shortcut(key, *modifiers) {
                 self.run(command, control);
-                return;
+                return true;
             }
         }
-        self.text_event(event, control);
+        self.text_event(event, control)
     }
 
     fn paint_all(&mut self, surface: &RasterSurface) -> Result<(), RenderError> {
@@ -661,6 +831,9 @@ fn menu_items(entries: &[Entry]) -> Vec<MenuItem> {
 
 impl App for TextEditorApp {
     fn event(&mut self, event: &Event, control: &mut Control) {
+        // A pointer move that changes nothing, such as one over the same
+        // caret position, does not repaint the window.
+        let mut changed = true;
         match event {
             Event::CloseRequested => {
                 // A question left open must not stop the window from closing.
@@ -677,11 +850,14 @@ impl App for TextEditorApp {
                 self.menu.handle(event, self.window);
                 self.layout();
             }
-            _ => self.handle(event, control),
+            Event::Wake => self.finish_work(control),
+            _ => changed = self.handle(event, control),
         }
         self.refresh_menus();
-        control.set_title(&self.window_title());
-        control.request_redraw();
+        if changed {
+            control.set_title(&self.window_title());
+            control.request_redraw();
+        }
     }
 
     fn paint(&mut self, surface: &RasterSurface) {
@@ -743,7 +919,13 @@ fn main() {
     let path = first.map(PathBuf::from);
     let options = WindowOptions::new("Text Editor", "slopos-text-editor", WIDTH, HEIGHT);
     let app = TextEditorApp::new(path.as_deref());
-    if let Err(error) = platform::run(options, app, |_| {}) {
+    let slot = app.wake.clone();
+    if let Err(error) = platform::run(options, app, move |proxy| {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(proxy.clone());
+        }
+        proxy.wake();
+    }) {
         eprintln!("slopos-text-editor: {error}");
         std::process::exit(1);
     }
@@ -780,6 +962,15 @@ mod tests {
         let path = dir.path().join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    /// Apply the worker's result the way the event loop does, once it arrives.
+    fn wait_for_work(app: &mut TextEditorApp, control: &mut Control) {
+        let done = app
+            .done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the worker finishes");
+        app.handle_done(done, control);
     }
 
     #[test]
@@ -821,6 +1012,7 @@ mod tests {
         app.document.save_as(path.clone()).unwrap();
         type_text(&mut app, &mut control, "!");
         app.event(&press(Key::Character('s'), ctrl()), &mut control);
+        wait_for_work(&mut app, &mut control);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft!");
         assert!(!app.document.is_modified());
     }
@@ -987,7 +1179,7 @@ mod tests {
         app.document.save_as(dir.path().join("draft.txt")).unwrap();
         type_text(&mut app, &mut control, "new text");
 
-        app.save_as_name("other.txt", None, &mut control);
+        app.save_as_name("other.txt", None);
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "keep me");
         let (_, ask) = app.dialog.take().expect("the replace question is open");
         assert_eq!(ask, Ask::Overwrite(existing.clone(), None));
@@ -1000,12 +1192,49 @@ mod tests {
         );
         assert!(app.document.is_modified(), "the unsaved text is kept");
 
-        app.save_as_name("other.txt", None, &mut control);
+        app.save_as_name("other.txt", None);
         let (_, ask) = app.dialog.take().expect("the question is asked again");
         app.answer(ask, 1, None, &mut control);
+        wait_for_work(&mut app, &mut control);
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "new text");
         assert_eq!(app.document.path(), Some(existing.as_path()));
         assert!(!app.document.is_modified());
+    }
+
+    #[test]
+    fn undo_waits_while_a_file_operation_runs() {
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        type_text(&mut app, &mut control, "abc");
+        app.busy = Some(Busy::Opening {
+            path: PathBuf::from("later.txt"),
+        });
+        app.area.read_only = true;
+        app.run(Command::Undo, &mut control);
+        assert_eq!(app.document.text(), "abc", "the undo waits for the file");
+        assert!(app.status.starts_with("Busy"));
+    }
+
+    #[test]
+    fn a_finished_open_replaces_the_text_and_a_failed_one_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_file(&dir, "later.txt", "loaded");
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        app.busy = Some(Busy::Opening { path: path.clone() });
+        app.area.read_only = true;
+        app.handle_done(Done::Opened(Document::open(&path)), &mut control);
+        assert_eq!(app.document.text(), "loaded");
+        assert!(!app.area.read_only, "editing resumes");
+        assert!(app.busy.is_none());
+
+        let missing = dir.path().join("gone.txt");
+        app.busy = Some(Busy::Opening {
+            path: missing.clone(),
+        });
+        app.handle_done(Done::Opened(Document::open(&missing)), &mut control);
+        assert_eq!(app.status, "Could not open the file");
+        assert!(app.dialog.is_some(), "the message box is open");
     }
 
     #[test]
