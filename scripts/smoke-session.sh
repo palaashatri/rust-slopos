@@ -154,17 +154,18 @@ editor_fail() {
 title_is() { [ "$(xdotool getwindowname "$EDITOR_WINDOW" 2>/dev/null)" = "$1" ]; }
 # Run a check every 0.2 s, at most $1 times; succeed as soon as it passes.
 wait_for() {
-  local tries="$1" i
+  local tries="$1"
   shift
-  for i in $(seq 1 "$tries"); do
+  for _ in $(seq 1 "$tries"); do
     "$@" && return 0
     sleep 0.2
   done
   return 1
 }
 capture_editor() {
-  command -v import >/dev/null && command -v convert >/dev/null ||
+  if ! command -v import >/dev/null || ! command -v convert >/dev/null; then
     fail "text editor: ImageMagick import and convert are required for the screenshots"
+  fi
   import -window "$EDITOR_WINDOW" "$OUT/$1.png" || editor_fail "could not capture the window as $1.png"
   [ -s "$OUT/$1.png" ] || editor_fail "$1.png is empty"
 }
