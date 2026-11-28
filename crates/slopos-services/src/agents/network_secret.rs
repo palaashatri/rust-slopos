@@ -712,12 +712,12 @@ pub async fn serve(
 /// Call `AgentManager.Register` on the manager at `destination`: its well-known
 /// name, or the unique name of the owner the watch registers with.
 pub(crate) async fn register_at(system: &Connection, destination: &str) -> zbus::Result<()> {
-    system
-        .call_method(
-            Some(destination),
-            MANAGER_PATH,
-            Some(MANAGER_INTERFACE),
+    let proxy = zbus::Proxy::new(system, destination, MANAGER_PATH, MANAGER_INTERFACE).await?;
+    // NoAutoStart: a manager that stopped since its owner was seen is not started again.
+    proxy
+        .call_with_flags::<_, _, ()>(
             "Register",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
             &(AGENT_IDENTIFIER,),
         )
         .await
@@ -726,12 +726,11 @@ pub(crate) async fn register_at(system: &Connection, destination: &str) -> zbus:
 
 /// Call `AgentManager.Unregister` on the manager at `destination`.
 pub(crate) async fn unregister_at(system: &Connection, destination: &str) -> zbus::Result<()> {
-    system
-        .call_method(
-            Some(destination),
-            MANAGER_PATH,
-            Some(MANAGER_INTERFACE),
+    let proxy = zbus::Proxy::new(system, destination, MANAGER_PATH, MANAGER_INTERFACE).await?;
+    proxy
+        .call_with_flags::<_, _, ()>(
             "Unregister",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
             &(),
         )
         .await

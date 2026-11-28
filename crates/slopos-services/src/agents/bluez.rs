@@ -27,6 +27,9 @@ pub const CAPABILITY: &str = "KeyboardDisplay";
 const SERVICE: &str = "org.bluez";
 const MANAGER_PATH: &str = "/org/bluez";
 const MANAGER_INTERFACE: &str = "org.bluez.AgentManager1";
+/// How many times the default-agent step is tried, and the wait between tries.
+const DEFAULT_STEP_ATTEMPTS: u32 = 3;
+const DEFAULT_STEP_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 const DEVICE_INTERFACE: &str = "org.bluez.Device1";
 /// BlueZ refuses a second `RegisterAgent` for an agent it already has.
 const ALREADY_EXISTS: &str = "org.bluez.Error.AlreadyExists";
@@ -257,6 +260,17 @@ struct OpenDialog {
     /// Withdrawn when the dialog stops being wanted, whatever the host does
     /// with its queued `Close`.
     withdrawal: Withdrawal,
+    /// For a passkey display, the progress it shows.
+    passkey: Option<PasskeyProgress>,
+}
+
+/// The progress of one passkey display: which device and passkey, and how
+/// many digits BlueZ reported typed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PasskeyProgress {
+    device: String,
+    passkey: u32,
+    entered: u16,
 }
 
 /// Which dialog is open. BlueZ runs one pairing at a time, so the agent
@@ -317,8 +331,45 @@ impl PairingDialogs {
             interaction,
             owner: owner.to_owned(),
             withdrawal: Withdrawal::new(),
+            passkey: None,
         });
         self.latest = id;
+        Ok(replaced)
+    }
+
+    /// Claim the slot for one passkey progress update. BlueZ counts the digits
+    /// typed, so for one device and passkey a larger `entered` is newer, whatever
+    /// order the handlers ran in. An update behind the one on screen is
+    /// superseded and refused, so progress never goes backwards.
+    pub fn begin_passkey(
+        &mut self,
+        id: u64,
+        owner: &str,
+        device: &str,
+        passkey: u32,
+        entered: u16,
+    ) -> Result<Option<u64>, Refused> {
+        if self.closed {
+            return Err(Refused::Closed);
+        }
+        let behind = self
+            .open
+            .as_ref()
+            .and_then(|open| open.passkey.as_ref())
+            .is_some_and(|shown| {
+                shown.device == device && shown.passkey == passkey && shown.entered > entered
+            });
+        if behind {
+            return Err(Refused::Busy);
+        }
+        let replaced = self.begin(id, Interaction::Display, owner)?;
+        if let Some(open) = self.open.as_mut() {
+            open.passkey = Some(PasskeyProgress {
+                device: device.to_owned(),
+                passkey,
+                entered,
+            });
+        }
         Ok(replaced)
     }
 
@@ -503,7 +554,18 @@ impl BluezAgent {
         owner: &str,
         request: PairingRequest,
     ) -> Result<(), BluezError> {
-        let replaced = match self.lock().begin(id, Interaction::Display, owner) {
+        let begun = {
+            let mut dialogs = self.lock();
+            match &request {
+                PairingRequest::DisplayPasskey {
+                    device,
+                    passkey,
+                    entered,
+                } => dialogs.begin_passkey(id, owner, device, *passkey, *entered),
+                _ => dialogs.begin(id, Interaction::Display, owner),
+            }
+        };
+        let replaced = match begun {
             Ok(replaced) => replaced,
             // A newer display update has already started, so this one is
             // superseded and there is nothing to show.
@@ -777,7 +839,20 @@ pub async fn serve(
                     }
                     // Recorded before the default step, so teardown undoes the
                     // registration even if that step never works.
-                    bounded(request_default_at(&system, &owner)).await
+                    // BlueZ can answer this late right after it starts, so the step
+                    // is tried a few times before the failure is reported.
+                    let mut outcome =
+                        Err(AgentError::Task("the default step was not tried".into()));
+                    for attempt in 0..DEFAULT_STEP_ATTEMPTS {
+                        if attempt > 0 {
+                            tokio::time::sleep(DEFAULT_STEP_RETRY_DELAY).await;
+                        }
+                        outcome = bounded(request_default_at(&system, &owner)).await;
+                        if outcome.is_ok() {
+                            break;
+                        }
+                    }
+                    outcome
                 }
             }
         },
@@ -840,12 +915,12 @@ pub async fn unregister(system: &Connection) -> zbus::Result<()> {
 /// `destination`.
 pub(crate) async fn unregister_at(system: &Connection, destination: &str) -> zbus::Result<()> {
     let agent = OwnedObjectPath::try_from(AGENT_PATH)?;
-    system
-        .call_method(
-            Some(destination),
-            MANAGER_PATH,
-            Some(MANAGER_INTERFACE),
+    let proxy = zbus::Proxy::new(system, destination, MANAGER_PATH, MANAGER_INTERFACE).await?;
+    // NoAutoStart: a manager that stopped since its owner was seen is not started again.
+    proxy
+        .call_with_flags::<_, _, ()>(
             "UnregisterAgent",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
             &(&agent,),
         )
         .await
@@ -877,12 +952,12 @@ pub(crate) async fn register_agent_at(
     destination: &str,
 ) -> zbus::Result<Registration> {
     let agent = OwnedObjectPath::try_from(AGENT_PATH)?;
-    match system
-        .call_method(
-            Some(destination),
-            MANAGER_PATH,
-            Some(MANAGER_INTERFACE),
+    let proxy = zbus::Proxy::new(system, destination, MANAGER_PATH, MANAGER_INTERFACE).await?;
+    // NoAutoStart: a manager that stopped since its owner was seen is not started again.
+    match proxy
+        .call_with_flags::<_, _, ()>(
             "RegisterAgent",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
             &(&agent, CAPABILITY),
         )
         .await
@@ -898,12 +973,11 @@ pub(crate) async fn register_agent_at(
 /// Call `AgentManager1.RequestDefaultAgent` on the manager at `destination`.
 pub(crate) async fn request_default_at(system: &Connection, destination: &str) -> zbus::Result<()> {
     let agent = OwnedObjectPath::try_from(AGENT_PATH)?;
-    system
-        .call_method(
-            Some(destination),
-            MANAGER_PATH,
-            Some(MANAGER_INTERFACE),
+    let proxy = zbus::Proxy::new(system, destination, MANAGER_PATH, MANAGER_INTERFACE).await?;
+    proxy
+        .call_with_flags::<_, _, ()>(
             "RequestDefaultAgent",
+            zbus::proxy::MethodFlags::NoAutoStart.into(),
             &(&agent,),
         )
         .await

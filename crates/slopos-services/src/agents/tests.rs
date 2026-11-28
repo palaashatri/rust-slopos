@@ -542,6 +542,32 @@ fn interactive_answers_map_to_bluez_replies_and_errors() {
 }
 
 #[test]
+fn a_passkey_update_behind_the_shown_one_is_superseded() {
+    // BlueZ reports how many digits were typed. A handler that runs late must
+    // not put an older count back on screen.
+    let mut dialogs = PairingDialogs::default();
+    assert_eq!(
+        dialogs.begin_passkey(1, ":1.5", "/org/bluez/hci0/dev_A", 123456, 2),
+        Ok(None)
+    );
+    assert_eq!(
+        dialogs.begin_passkey(2, ":1.5", "/org/bluez/hci0/dev_A", 123456, 1),
+        Err(Refused::Busy),
+        "a lower count arriving later is stale"
+    );
+    assert_eq!(
+        dialogs.begin_passkey(3, ":1.5", "/org/bluez/hci0/dev_A", 123456, 3),
+        Ok(Some(1)),
+        "a higher count replaces the one on screen"
+    );
+    // A different passkey is a different pairing, so its count does not compare.
+    assert_eq!(
+        dialogs.begin_passkey(4, ":1.5", "/org/bluez/hci0/dev_A", 654321, 1),
+        Ok(Some(3))
+    );
+}
+
+#[test]
 fn only_one_interactive_dialog_is_open_and_displays_are_replaced() {
     let mut dialogs = PairingDialogs::default();
     assert_eq!(dialogs.begin(1, Interaction::Answer, ":1.5"), Ok(None));
