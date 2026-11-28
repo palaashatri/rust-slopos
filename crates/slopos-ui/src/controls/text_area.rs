@@ -454,7 +454,10 @@ impl TextArea {
     /// The byte index nearest to column `x` on `line`.
     fn index_at(&self, text: &str, line: usize, x: f32) -> usize {
         let (start, end) = line_range(text, line);
-        start + hit_test(&text[start..end], &self.font, x)
+        // hit_test picks the nearest glyph stop, and a stop can fall inside a
+        // multi-scalar cluster (a letter and its combining mark). Snap it to
+        // the cluster boundary, as the keyboard movement does.
+        grapheme_floor(text, start + hit_test(&text[start..end], &self.font, x))
     }
 
     /// Scroll so that the caret's line and column are visible.
@@ -1396,6 +1399,20 @@ mod tests {
             "the letter and its mark"
         );
         assert!(removed.inserted.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_never_places_the_caret_inside_a_cluster() {
+        // Boundaries of "e" + combining acute + "x": 0, 3 and 4 bytes.
+        let text = "e\u{301}x";
+        let area = focused(text, 0);
+        for x in 0..400 {
+            let index = area.index_at(text, 0, x as f32);
+            assert!(
+                [0, 3, 4].contains(&index),
+                "x = {x} placed the caret at byte {index}"
+            );
+        }
     }
 
     #[test]
