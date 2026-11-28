@@ -717,15 +717,24 @@ fn spawn_host_on(
         while let Some(command) = commands.recv().await {
             match command {
                 PromptCommand::Show {
-                    withdrawn, reply, ..
+                    withdrawn,
+                    reply,
+                    accepted,
+                    ..
                 } if *withdrawn.borrow() => {
                     // The request has already ended, so dropping the reply is
-                    // the answer the agent gets.
+                    // the answer the agent gets. The receipt says it was not shown.
                     drop(reply);
+                    let _ = accepted.send(false);
                 }
                 PromptCommand::Show {
-                    id, spec, reply, ..
+                    id,
+                    spec,
+                    reply,
+                    accepted,
+                    ..
                 } => {
+                    let _ = accepted.send(true);
                     host_log.shown.lock().unwrap().push((id, spec.clone()));
                     match answer(&spec) {
                         Some(answer) => {
@@ -2074,10 +2083,10 @@ async fn bluez_teardown_undoes_an_accepted_agent_whose_default_step_failed() {
         let system = system.clone();
         async move { bluez::serve(&system, presenter, stop).await }
     });
-    // Wait for every try of the failing default step, then let the watch go
-    // idle, so the registration is not undone by a call that was in flight.
+    // Wait for every try of the failing default step. The registration was
+    // recorded before that step, so the outcome does not depend on the timing
+    // of the stop: whatever call is still in flight, teardown undoes it.
     wait_until(|| fake.default_calls.load(Ordering::SeqCst) == 3).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
     stop_tx.send(()).unwrap();
     let result = timeout(Duration::from_secs(10), serving)
         .await

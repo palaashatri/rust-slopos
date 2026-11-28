@@ -15,10 +15,10 @@ use tokio::sync::oneshot;
 use zbus::{zvariant::OwnedObjectPath, Connection};
 
 use super::{
-    await_answer, bounded, close, close_bounded, next_prompt_id, owner_connected, publish_show,
-    publish_show_detached, register_while_owned, reserve, sender_of, undo_registration, AgentError,
-    DialogAnswer, DialogSpec, FieldKind, FieldSpec, Presenter, PromptOutcome, RegistrationCall,
-    Registrations, Secret, Withdrawal,
+    await_answer, await_shown, bounded, close, close_bounded, next_prompt_id, owner_connected,
+    publish_show, publish_show_detached, register_while_owned, reserve, sender_of,
+    undo_registration, AgentError, DialogAnswer, DialogSpec, FieldKind, FieldSpec, Presenter,
+    PromptOutcome, RegistrationCall, Registrations, Secret, Withdrawal,
 };
 
 pub const AGENT_PATH: &str = "/org/slopos/BluezAgent";
@@ -586,20 +586,23 @@ impl BluezAgent {
             self.lock().finish(id);
             return Err(BluezError::Rejected("no dialog is available".into()));
         };
-        let delivered = {
+        let (receipt, withdrawal) = {
             let dialogs = self.lock();
             let Some(withdrawal) = dialogs.withdrawal(id) else {
                 // Superseded or cancelled while the label was looked up.
                 return Ok(());
             };
-            publish_show_detached(&self.presenter, permit, id, spec, &withdrawal)
+            (
+                publish_show_detached(permit, id, spec, &withdrawal),
+                withdrawal,
+            )
         };
-        if delivered {
+        if await_shown(receipt, &withdrawal).await {
             return Ok(());
         }
-        // The host stopped accepting after the slot was reserved. The command
-        // is withdrawn, so a host that still drains it shows nothing. Clear
-        // only this request's slot and report the failure.
+        // The host did not show the dialog: it dropped the command, discarded
+        // it, or did not answer. The dialog is withdrawn. Clear only this
+        // request's slot and report the failure.
         self.lock().finish(id);
         Err(BluezError::Rejected("no dialog is available".into()))
     }

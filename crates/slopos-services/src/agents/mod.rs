@@ -81,11 +81,18 @@ pub enum PromptCommand {
     /// not show a dialog that is already withdrawn when it reads the command,
     /// and must close an open one once it turns true. Withdrawal does not
     /// depend on a [`PromptCommand::Close`] reaching the host.
+    ///
+    /// `accepted` is the host's receipt. The host sends `true` once the dialog
+    /// is on screen (or held for an answer), and `false` when it discards a
+    /// withdrawn command. A host that drops the command, or drops `accepted`
+    /// without sending, has not shown it. The agent does not infer a receipt
+    /// from the channel itself.
     Show {
         id: u64,
         spec: DialogSpec,
         reply: oneshot::Sender<DialogAnswer>,
         withdrawn: watch::Receiver<bool>,
+        accepted: oneshot::Sender<bool>,
     },
     /// Close dialog `id` if it is still open. Its reply is dropped.
     Close { id: u64 },
@@ -261,45 +268,56 @@ pub(crate) fn publish_show(
     withdrawal: &Withdrawal,
 ) -> oneshot::Receiver<DialogAnswer> {
     let (reply, answer) = oneshot::channel();
+    // The answer is the receipt for an interactive dialog, so no acknowledgement
+    // is awaited: its receiver is dropped here and the host's `true` is ignored.
+    let (accepted, _ignored) = oneshot::channel();
     permit.send(PromptCommand::Show {
         id,
         spec,
         reply,
         withdrawn: withdrawal.subscribe(),
+        accepted,
     });
     answer
 }
 
-/// Publish a display-only `Show` through a reserved slot, without waiting.
-/// The reply receiver is dropped before the command is sent, so a host that
-/// reads the command at once sees a closed reply channel, as
-/// [`PromptCommand::Show`] promises.
+/// Publish a display-only `Show` through a reserved slot, without waiting for
+/// the dialog to close. The reply receiver is dropped before the command is
+/// sent, so a host that reads the command at once sees a closed reply channel,
+/// as [`PromptCommand::Show`] promises.
 ///
-/// Returns false when the host's receiver is closed. The command may still be
-/// in the queue, and a host that closed its receiver can still drain it, so
-/// the command is withdrawn: a drained copy is not shown. The channel gives
-/// this receipt, not the host. A host that closes its receiver after this
-/// check is not seen here, which needs a host acknowledgement to close.
+/// Returns the host's receipt. It arrives as `true` once the host has shown the
+/// dialog, `false` if the host discarded it, and as a closed channel if the host
+/// dropped the command. Wait for it with [`await_shown`].
 pub(crate) fn publish_show_detached(
-    presenter: &Presenter,
     permit: mpsc::Permit<'_, PromptCommand>,
     id: u64,
     spec: DialogSpec,
     withdrawal: &Withdrawal,
-) -> bool {
+) -> oneshot::Receiver<bool> {
     let (reply, answer) = oneshot::channel();
     drop(answer);
+    let (accepted, receipt) = oneshot::channel();
     permit.send(PromptCommand::Show {
         id,
         spec,
         reply,
         withdrawn: withdrawal.subscribe(),
+        accepted,
     });
-    if presenter.is_closed() {
+    receipt
+}
+
+/// Wait, for at most [`CALL_TIMEOUT`], for the host's receipt for a display.
+/// Anything other than a `true` receipt means the dialog was not shown: the
+/// host dropped the command, discarded it, or did not answer in time. Such a
+/// dialog is withdrawn, so a host that still has it shows nothing.
+pub(crate) async fn await_shown(receipt: oneshot::Receiver<bool>, withdrawal: &Withdrawal) -> bool {
+    let shown = matches!(timeout(CALL_TIMEOUT, receipt).await, Ok(Ok(true)));
+    if !shown {
         withdrawal.withdraw();
-        return false;
     }
-    true
+    shown
 }
 
 /// Turn the answer receiver of a published dialog into the outcome. The wait
@@ -976,35 +994,39 @@ mod mod_tests {
     }
 
     #[tokio::test]
-    async fn a_show_the_host_stopped_accepting_is_withdrawn_for_a_draining_host() {
-        // The host closes its receiver but still drains the command it has, so
-        // the Show is found withdrawn and not shown.
+    async fn a_show_the_host_does_not_acknowledge_is_withdrawn() {
+        // The host reads the command and then drops its receipt without
+        // acknowledging it. The agent does not count the dialog as shown, and
+        // withdraws it, so a host that still has the command shows nothing.
         let (presenter, mut receiver) = mpsc::channel(4);
         let withdrawal = Withdrawal::new();
         let permit = reserve(&presenter).await.expect("a host is listening");
-        receiver.close();
         let spec = DialogSpec {
             title: "t".into(),
             message: "m".into(),
             buttons: vec!["Close".into()],
             field: None,
         };
-        assert!(!publish_show_detached(
-            &presenter,
-            permit,
-            5,
-            spec,
-            &withdrawal
-        ));
-        let Some(PromptCommand::Show { withdrawn, .. }) = receiver.recv().await else {
-            panic!("the queued Show is still drained");
+        let receipt = publish_show_detached(permit, 5, spec, &withdrawal);
+        let Some(PromptCommand::Show {
+            withdrawn,
+            accepted,
+            ..
+        }) = receiver.recv().await
+        else {
+            panic!("expected a Show command");
         };
-        assert!(*withdrawn.borrow(), "a draining host must not show it");
+        drop(accepted);
+        assert!(!await_shown(receipt, &withdrawal).await);
+        assert!(
+            *withdrawn.borrow(),
+            "the unacknowledged dialog is withdrawn"
+        );
         assert!(withdrawal.is_withdrawn());
     }
 
     #[tokio::test]
-    async fn a_display_that_was_delivered_is_not_withdrawn() {
+    async fn a_display_the_host_acknowledges_is_shown_and_not_withdrawn() {
         let (presenter, mut receiver) = mpsc::channel(4);
         let withdrawal = Withdrawal::new();
         let permit = reserve(&presenter).await.expect("a host is listening");
@@ -1014,17 +1036,20 @@ mod mod_tests {
             buttons: vec!["Close".into()],
             field: None,
         };
-        assert!(publish_show_detached(
-            &presenter,
-            permit,
-            6,
-            spec,
-            &withdrawal
-        ));
-        let Some(PromptCommand::Show { withdrawn, .. }) = receiver.recv().await else {
+        let receipt = publish_show_detached(permit, 6, spec, &withdrawal);
+        let Some(PromptCommand::Show {
+            withdrawn,
+            accepted,
+            ..
+        }) = receiver.recv().await
+        else {
             panic!("expected a Show command");
         };
-        assert!(!*withdrawn.borrow(), "a delivered dialog stays shown");
+        accepted
+            .send(true)
+            .expect("the agent waits for the receipt");
+        assert!(await_shown(receipt, &withdrawal).await);
+        assert!(!*withdrawn.borrow(), "a shown dialog stays shown");
         assert!(!withdrawal.is_withdrawn());
     }
 
@@ -1136,13 +1161,7 @@ mod mod_tests {
         };
         let withdrawal = Withdrawal::new();
         let permit = reserve(&presenter).await.expect("a host is listening");
-        assert!(publish_show_detached(
-            &presenter,
-            permit,
-            3,
-            spec,
-            &withdrawal
-        ));
+        let _receipt = publish_show_detached(permit, 3, spec, &withdrawal);
         let Some(PromptCommand::Show { reply, .. }) = receiver.recv().await else {
             panic!("expected a Show command");
         };
@@ -1166,13 +1185,8 @@ mod mod_tests {
             field: None,
         };
         let withdrawal = Withdrawal::new();
-        assert!(!publish_show_detached(
-            &presenter,
-            permit,
-            4,
-            spec,
-            &withdrawal
-        ));
+        let receipt = publish_show_detached(permit, 4, spec, &withdrawal);
+        assert!(!await_shown(receipt, &withdrawal).await);
     }
 
     #[tokio::test]
