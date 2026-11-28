@@ -310,6 +310,9 @@ impl Document {
 
     /// Save to the document's file. Fails with `Io` (kind `InvalidInput`) if
     /// the document has no file yet; use [`Self::save_as`] then.
+    // The app saves on a worker through `write_file` and `commit_save`. These
+    // run the same write in tests, so they exist only for them.
+    #[cfg(test)]
     pub fn save(&mut self) -> Result<(), DocumentError> {
         let path = match self.path.clone() {
             Some(path) => path,
@@ -322,6 +325,9 @@ impl Document {
 
     /// Save to `path` and make it the document's file, replacing whatever is
     /// there. The caller must have asked the user about that replacement.
+    // The app saves on a worker through `write_file` and `commit_save`. These
+    // run the same write in tests, so they exist only for them.
+    #[cfg(test)]
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), DocumentError> {
         write_atomic(&path, self.text.as_bytes(), true)?;
         self.path = Some(path);
@@ -332,6 +338,9 @@ impl Document {
     /// Save to `path` only if nothing is there. A file that exists when the
     /// save commits is never replaced: the save fails with `AlreadyExists`
     /// and the document keeps its file and its text.
+    // The app saves on a worker through `write_file` and `commit_save`. These
+    // run the same write in tests, so they exist only for them.
+    #[cfg(test)]
     pub fn save_as_new(&mut self, path: PathBuf) -> Result<(), DocumentError> {
         write_atomic(&path, self.text.as_bytes(), false)?;
         self.path = Some(path);
