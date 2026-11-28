@@ -17,8 +17,8 @@ use zbus::{zvariant::OwnedObjectPath, Connection};
 use super::{
     await_answer, await_shown, bounded, close, close_bounded, next_prompt_id, owner_connected,
     publish_show, publish_show_detached, register_while_owned, reserve, sender_of,
-    undo_registration, AgentError, DialogAnswer, DialogSpec, FieldKind, FieldSpec, Presenter,
-    PromptOutcome, RegistrationCall, Registrations, Secret, Withdrawal,
+    undo_registration, within, AgentError, DialogAnswer, DialogSpec, FieldKind, FieldSpec,
+    Presenter, PromptOutcome, RegistrationCall, Registrations, Secret, Withdrawal,
 };
 
 pub const AGENT_PATH: &str = "/org/slopos/BluezAgent";
@@ -452,7 +452,7 @@ async fn lookup_device_names(
     let owner = owner.to_owned();
     let device = device.to_owned();
     let lookup = runtime.spawn(async move {
-        tokio::time::timeout(LABEL_TIMEOUT, async {
+        within(LABEL_TIMEOUT, async {
             let proxy = zbus::Proxy::new(
                 &connection,
                 owner.as_str(),

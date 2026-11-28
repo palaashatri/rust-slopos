@@ -2363,14 +2363,30 @@ async fn bluez_teardown_refuses_a_display_request_that_arrives_while_it_unregist
     let proxy = bluez_proxy(&client, &system).await;
     let device = owned_path(DEVICE_PATH);
 
-    // A display dialog is open when teardown starts.
-    let _: () = proxy
-        .call("DisplayPasskey", &(&device, 123_456u32, 0u16))
-        .await
-        .unwrap();
-    let Some(PromptCommand::Show { id: shown, .. }) = commands.recv().await else {
+    // A display dialog is open when teardown starts. The call returns once the
+    // host has the dialog on screen, so it runs alongside this reader, and the
+    // reader acknowledges the Show the way a real host does.
+    let shown_call = tokio::spawn({
+        let (proxy, device) = (proxy.clone(), device.clone());
+        async move {
+            let _: () = proxy
+                .call("DisplayPasskey", &(&device, 123_456u32, 0u16))
+                .await?;
+            Ok::<(), zbus::Error>(())
+        }
+    });
+    let Some(PromptCommand::Show {
+        id: shown,
+        accepted,
+        ..
+    }) = commands.recv().await
+    else {
         panic!("expected the first Show");
     };
+    accepted
+        .send(true)
+        .expect("the agent waits for the receipt");
+    shown_call.await.unwrap().unwrap();
     fake.hang_unregister.store(true, Ordering::SeqCst);
     stop_tx.send(()).unwrap();
     // Teardown now waits in UnregisterAgent, with the agent still served and

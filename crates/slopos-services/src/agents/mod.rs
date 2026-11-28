@@ -41,7 +41,6 @@ use futures::{stream::FuturesUnordered, StreamExt};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
-    time::timeout,
 };
 use zbus::{fdo::DBusProxy, names::BusName, Connection};
 
@@ -308,12 +307,32 @@ pub(crate) fn publish_show_detached(
     receipt
 }
 
+/// Returned by [`within`] when the future did not finish in time.
+#[derive(Debug)]
+pub(crate) struct TimedOut;
+
+/// Like `tokio::time::timeout`, but it works on any executor. The D-Bus method
+/// handlers are polled by zbus's own executor (async-io), where a Tokio timer
+/// panics with "no reactor running" and the call never returns. The timer
+/// here is async-io's, which every executor can poll.
+pub(crate) async fn within<T>(
+    limit: Duration,
+    future: impl Future<Output = T>,
+) -> Result<T, TimedOut> {
+    let future = std::pin::pin!(future);
+    let timer = std::pin::pin!(async_io::Timer::after(limit));
+    match futures::future::select(future, timer).await {
+        futures::future::Either::Left((value, _)) => Ok(value),
+        futures::future::Either::Right(_) => Err(TimedOut),
+    }
+}
+
 /// Wait, for at most [`CALL_TIMEOUT`], for the host's receipt for a display.
 /// Anything other than a `true` receipt means the dialog was not shown: the
 /// host dropped the command, discarded it, or did not answer in time. Such a
 /// dialog is withdrawn, so a host that still has it shows nothing.
 pub(crate) async fn await_shown(receipt: oneshot::Receiver<bool>, withdrawal: &Withdrawal) -> bool {
-    let shown = matches!(timeout(CALL_TIMEOUT, receipt).await, Ok(Ok(true)));
+    let shown = matches!(within(CALL_TIMEOUT, receipt).await, Ok(Ok(true)));
     if !shown {
         withdrawal.withdraw();
     }
@@ -348,7 +367,7 @@ pub(crate) async fn close(presenter: &Presenter, id: u64) {
 /// the Show queue is bounded by [`CLOSE_TIMEOUT`], so a host that waits for
 /// the shutdown before it drains its queue cannot block the shutdown.
 pub(crate) async fn close_bounded(presenter: &Presenter, id: u64) {
-    let _ = timeout(CLOSE_TIMEOUT, presenter.send(PromptCommand::Close { id })).await;
+    let _ = within(CLOSE_TIMEOUT, presenter.send(PromptCommand::Close { id })).await;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -414,7 +433,7 @@ fn joined_result(
 /// Connect to the system bus and start both agents. See
 /// [`serve_session_agents_on`].
 pub async fn serve_session_agents(presenter: Presenter) -> Result<SessionAgents, AgentError> {
-    let system = timeout(CONNECT_TIMEOUT, Connection::system())
+    let system = within(CONNECT_TIMEOUT, Connection::system())
         .await
         .map_err(|_| AgentError::Timeout)??;
     Ok(serve_session_agents_on(&system, presenter))
@@ -781,7 +800,7 @@ pub(crate) async fn bounded_for<T>(
     limit: Duration,
     call: impl Future<Output = zbus::Result<T>>,
 ) -> Result<T, AgentError> {
-    match timeout(limit, call).await {
+    match within(limit, call).await {
         Ok(result) => Ok(result?),
         Err(_) => Err(AgentError::Timeout),
     }
@@ -986,7 +1005,7 @@ mod mod_tests {
             async move { await_answer(answer, &withdrawal).await }
         });
         withdrawal.withdraw();
-        let outcome = timeout(Duration::from_secs(1), waiting)
+        let outcome = within(Duration::from_secs(1), waiting)
             .await
             .expect("the withdrawal ends the wait")
             .unwrap();
