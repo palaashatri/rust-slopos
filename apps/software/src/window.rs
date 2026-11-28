@@ -1583,28 +1583,31 @@ impl SoftwareApp {
                 let report = setup_report(&completed, &in_place, &rollback);
                 self.setup_report_text = report.clone();
                 let cancelled = error == run::CANCELLED;
-                // Every message that names the report has the report behind it. The
-                // report opens whenever the attempt changed or undid something.
+                // A window that is closing after a clean undo has nothing left to read,
+                // so it closes without a report. Otherwise the report opens whenever the
+                // attempt changed or undid something.
+                let closing = self.quit_when_idle && !rollback.failed();
+                let report_opens = !matches!(rollback, packages::Rollback::NotNeeded) && !closing;
+                // A message names the report only when the report opens.
+                let see = if report_opens { " See the report." } else { "" };
                 let message = match (cancelled, &rollback) {
                     (true, packages::Rollback::NotNeeded) => {
                         "Flatpak setup was cancelled.".to_owned()
                     }
                     (true, packages::Rollback::Undone(_)) => {
-                        "Flatpak setup was cancelled. Its changes were undone. See the report."
-                            .to_owned()
+                        format!("Flatpak setup was cancelled. Its changes were undone.{see}")
                     }
                     (true, packages::Rollback::Failed { .. }) => {
-                        "Flatpak setup was cancelled, and undoing it failed. See the report."
-                            .to_owned()
+                        format!("Flatpak setup was cancelled, and undoing it failed.{see}")
                     }
                     (false, packages::Rollback::NotNeeded) => {
                         format!("Flatpak was not set up: {error}.")
                     }
-                    (false, packages::Rollback::Undone(_)) => format!(
-                        "Flatpak was not set up: {error}. Its changes were undone. See the report."
-                    ),
+                    (false, packages::Rollback::Undone(_)) => {
+                        format!("Flatpak was not set up: {error}. Its changes were undone.{see}")
+                    }
                     (false, packages::Rollback::Failed { .. }) => {
-                        format!("Flatpak was not set up: {error}. See the report.")
+                        format!("Flatpak was not set up: {error}.{see}")
                     }
                 };
                 if cancelled && !rollback.failed() {
@@ -1612,10 +1615,7 @@ impl SoftwareApp {
                 } else {
                     self.fail(message);
                 }
-                // A window that is closing after a clean undo has nothing left to read,
-                // so it closes without a report. Otherwise the report opens.
-                let closing = self.quit_when_idle && !rollback.failed();
-                if !matches!(rollback, packages::Rollback::NotNeeded) && !closing {
+                if report_opens {
                     self.show_setup_report(report);
                 }
             }
@@ -3394,6 +3394,11 @@ mod tests {
         assert!(
             app.dialog.is_none(),
             "nothing is left to read on the way out"
+        );
+        assert!(
+            !app.status.contains("See the report"),
+            "no report opens, so the status must not point to one: {}",
+            app.status
         );
     }
 
