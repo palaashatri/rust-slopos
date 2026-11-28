@@ -218,7 +218,7 @@ It routes:
 
 Do not scatter global shortcut registration across unrelated applications.
 
-Openbox owns the A-Tab, W-Left and W-Right bindings (set in `assets/config/openbox/rc.xml`) and keeps them until the shell-level shortcut service grabs them, at which point the service owns them.
+Openbox owns the A-Tab, W-Left and W-Right bindings (set in `assets/config/openbox/rc.xml`) until the shell-level shortcut service takes them over. The handoff is ordered: Openbox releases its root-window grabs for those bindings first, and only then does the service request them. X11 refuses a second client's grab on a key that another client still holds (`BadAccess`), so the service must not request a binding before Openbox has released it. If the service's grab fails, the binding is reported as unavailable in the shell state and the user is told; which recovery applies is decided when the service is implemented and recorded here.
 
 ## 14.9 Shell isolation and restartability
 

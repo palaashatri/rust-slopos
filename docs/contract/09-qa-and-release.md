@@ -453,7 +453,7 @@ Release-critical applications pass:
 - System Information/About;
 - the minimum Image Viewer functionality required by Screenshot's native viewer handoff.
 
-**Recording decision (required for every release candidate):** the release evidence states exactly one of: (a) Recorder is exposed, and its real VM journeys in §16.8 pass (capture, save, clipboard, open-in-Image-Viewer, and cancellation); or (b) recording is explicitly out of this release, and no Record control is shown. A candidate that neither exposes nor excludes recording fails this gate.
+**Recording decision (required for every release candidate):** the release evidence states exactly one of: (a) Recorder is exposed, and its real VM journeys in the Recorder journeys of §16.8 pass (start and stop, save, cancellation, and failure feedback); or (b) recording is explicitly out of this release, and no Record control is shown. A candidate that neither exposes nor excludes recording fails this gate.
 
 ## Shell
 

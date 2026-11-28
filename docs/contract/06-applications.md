@@ -329,6 +329,13 @@ Target recording modes:
 
 Use a mature capture/encoding stack such as PipeWire, FFmpeg or GStreamer as appropriate for X11. Do not implement codecs.
 
+Recorder journeys (release gate for recording; clipboard and open-in-Image-Viewer checks stay under Screenshot above):
+
+- start and stop from the Record control and from the shortcut, with the selected mode;
+- save: one WebM file at a predictable, user-visible path, using an open codec that the installed stack provides; visible success and error feedback, with the path shown;
+- cancellation before start and during recording: no file remains and the capture stops, with the cancellation visible;
+- a failed encoder or missing codec: the error names the missing component and no partial file is left behind.
+
 Do not ship a Record control until the selected recording path passes real VM tests. The required “open captured image in SLOPOS Image Viewer” path also makes APP-08's minimum viewer slice a capture-release dependency; an unimplemented handoff is not a completed action.
 
 
