@@ -809,6 +809,7 @@ mod tests {
         let mut document = Document::new();
         typed(&mut document, 0, "a");
         document.save_as(dir.path().join("same.txt")).unwrap();
+        let steps_before = document.history.len();
         let caret = document
             .apply(
                 &TextEdit {
@@ -821,7 +822,11 @@ mod tests {
             .unwrap();
         assert_eq!(caret, 1);
         assert!(!document.is_modified(), "the same text is still saved");
-        assert!(!document.can_undo(), "no undo step is recorded");
+        assert_eq!(
+            document.history.len(),
+            steps_before,
+            "no undo step is recorded"
+        );
     }
 
     #[test]
