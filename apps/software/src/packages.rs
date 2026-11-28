@@ -663,7 +663,23 @@ mod flatpak_setup_tests {
         );
         assert!(
             script.contains("(install|hold) ok installed"),
-            "a held install counts: {script}"
+            "only the installed states count: {script}"
+        );
+        assert!(script.ends_with("apt-get install -y flatpak"), "{script}");
+    }
+
+    #[test]
+    fn a_held_flatpak_is_already_in_place() {
+        let script = script(&flatpak_install_argv(Family::Apt)).to_owned();
+        assert!(
+            script.contains("(install|hold) ok installed"),
+            "a held install counts as installed: {script}"
+        );
+        let check = script.split(" && ").next().expect("the check comes first");
+        assert!(check.contains("dpkg-query"), "{script}");
+        assert!(
+            script.contains(&format!("echo '{ALREADY_IN_PLACE}'; exit 0;")),
+            "a held install prints ALREADY_IN_PLACE and skips apt-get: {script}"
         );
         assert!(script.ends_with("apt-get install -y flatpak"), "{script}");
     }
