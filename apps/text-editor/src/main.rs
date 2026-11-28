@@ -176,7 +176,7 @@ impl TextEditorApp {
         };
         app.layout();
         if let Some(path) = path {
-            app.open_path(path);
+            app.start_open(path.to_owned());
         }
         app.refresh_menus();
         app
@@ -889,11 +889,12 @@ fn main() {
             eprintln!("usage: slopos-text-editor --snapshot OUT [FILE]");
             std::process::exit(2);
         };
-        let app_file = file.as_deref();
-        let mut app = TextEditorApp::new(app_file);
+        let mut app = TextEditorApp::new(None);
+        // Snapshot mode has no event loop to wait on, so the file is read here.
         // A named file that did not open leaves the editor on an untitled
         // document, and a snapshot of that would not show what was asked for.
-        if let Some(file) = app_file {
+        if let Some(file) = file.as_deref() {
+            app.open_path(file);
             if app.document.path().is_none() {
                 eprintln!(
                     "slopos-text-editor: snapshot failed: could not open {}",
@@ -1060,7 +1061,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let big = dir.path().join("big.txt");
         std::fs::write(&big, vec![b'a'; MAX_FILE_BYTES as usize + 1]).unwrap();
-        let app = TextEditorApp::new(Some(&big));
+        let mut app = TextEditorApp::new(Some(&big));
+        let mut control = Control::default();
+        wait_for_work(&mut app, &mut control);
         assert_eq!(app.document.text(), "");
         let (_, ask) = app.dialog.as_ref().expect("a message dialog");
         assert_eq!(*ask, Ask::Message);
@@ -1071,7 +1074,9 @@ mod tests {
     fn opening_a_file_loads_its_text_with_the_caret_at_the_start() {
         let dir = tempfile::tempdir().unwrap();
         let path = temp_file(&dir, "hello.txt", "first\nsecond");
-        let app = TextEditorApp::new(Some(&path));
+        let mut app = TextEditorApp::new(Some(&path));
+        let mut control = Control::default();
+        wait_for_work(&mut app, &mut control);
         assert_eq!(app.document.text(), "first\nsecond");
         assert_eq!(app.area.caret(), 0);
         assert!(!app.document.is_modified());
