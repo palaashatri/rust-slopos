@@ -239,7 +239,7 @@ fn flatpak_install_argv(family: Family) -> Vec<String> {
         Family::Apt => (
             // `dpkg -s` also succeeds for a removed package that keeps its config
             // files, so only the installed status counts as present.
-            "dpkg-query -W -f='${Status}' flatpak 2>/dev/null | grep -qx 'install ok installed'",
+            "dpkg-query -W -f='${Status}' flatpak 2>/dev/null | grep -Eqx '(install|hold) ok installed'",
             "env DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak",
         ),
         Family::Dnf => ("rpm -q flatpak >/dev/null 2>&1", "dnf install -y flatpak"),
@@ -661,7 +661,10 @@ mod flatpak_setup_tests {
             !script.contains("dpkg -s"),
             "dpkg -s succeeds for config-files state: {script}"
         );
-        assert!(script.contains("install ok installed"), "{script}");
+        assert!(
+            script.contains("(install|hold) ok installed"),
+            "a held install counts: {script}"
+        );
         assert!(script.ends_with("apt-get install -y flatpak"), "{script}");
     }
 
