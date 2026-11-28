@@ -141,6 +141,15 @@ menubar > menuitem:active {
   background-color: @slopos_highlight_dark;
 }
 
+/* The menu item's label is its own widget, so it needs the selected colour
+ * too; the universal selector would keep it dark on the dark highlight. */
+.slopos-menu-bar > menuitem:hover label,
+menubar > menuitem:hover label,
+.slopos-menu-bar > menuitem:active label,
+menubar > menuitem:active label {
+  color: @slopos_light;
+}
+
 /* The active-window text was useful in the modern shell but duplicates the
  * global menu hierarchy in the classic layout. Collapse it visually while
  * retaining the accessible object and event plumbing. */
@@ -204,6 +213,13 @@ menu menuitem:active,
 popover modelbutton:active {
   color: @slopos_light;
   background-color: @slopos_highlight_dark;
+}
+
+menu menuitem:hover label,
+popover modelbutton:hover label,
+menu menuitem:active label,
+popover modelbutton:active label {
+  color: @slopos_light;
 }
 
 menu separator {

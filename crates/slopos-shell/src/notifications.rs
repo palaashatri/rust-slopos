@@ -388,6 +388,12 @@ fn normalized_timeout(requested_ms: i32) -> u64 {
     }
 }
 
+/// Only the brand logo is cropped to its centre emblem. The notification mark
+/// is drawn edge to edge, so it is scaled in full whatever its size.
+fn brand_logo_needs_crop(path: &Path, width: i32, height: i32) -> bool {
+    path.ends_with("slopos-logo.png") && width >= 512 && height >= 512
+}
+
 fn load_slopos_mark() -> Option<Image> {
     // The notification mark is preferred everywhere; the brand logo is the fallback.
     let share_dir = env::var("SLOPOS_SHARE_DIR").ok().map(PathBuf::from);
@@ -413,7 +419,7 @@ fn load_slopos_mark() -> Option<Image> {
             return None;
         }
         let pixbuf = Pixbuf::from_file(&path).ok()?;
-        let mark = if pixbuf.width() >= 512 && pixbuf.height() >= 512 {
+        let mark = if brand_logo_needs_crop(&path, pixbuf.width(), pixbuf.height()) {
             let crop = (pixbuf.width().min(pixbuf.height()) / 4).max(1);
             let x = (pixbuf.width() - crop) / 2;
             let y = ((pixbuf.height() * 3) / 10).min(pixbuf.height() - crop);
@@ -493,6 +499,15 @@ fn notification_top_y(stack_index: i32, area: Area, height: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_brand_logo_is_cropped_to_its_emblem() {
+        let logo = Path::new("/usr/share/slopos-i/slopos-logo.png");
+        let mark = Path::new("/usr/share/slopos-i/icons/notification.png");
+        assert!(brand_logo_needs_crop(logo, 1024, 1024));
+        assert!(!brand_logo_needs_crop(mark, 1024, 1024));
+        assert!(!brand_logo_needs_crop(logo, 256, 256));
+    }
 
     #[test]
     fn timeout_contract_matches_freedesktop_semantics() {

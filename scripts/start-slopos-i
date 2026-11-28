@@ -325,7 +325,9 @@ show_trash=0
 show_mounts=0
 EOF
     if [ -s "$pcmanfm_layout" ]; then
-      awk '/^\[/ { keep = ($0 != "[*]") } keep' "$pcmanfm_layout"
+      # PCManFM's key-file reader accepts indented section headers, so match
+      # them after trimming; the retained lines are printed unchanged.
+      awk '{ t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) } t ~ /^\[/ { keep = (t != "[*]") } keep' "$pcmanfm_layout"
     fi
   } > "$star_tmp"
   mv "$star_tmp" "$pcmanfm_layout"
@@ -339,31 +341,33 @@ EOF
   # output. PCManFM then keeps the objects on a live monitor across RandR
   # topology changes instead of persisting invalid virtual-root coordinates.
   if [ "$seed_objects" = 1 ]; then
-    local width height mon_x mon_y right_x trash_y connected_outputs=1
-    read -r width height mon_x mon_y < <(monitor_geometry)
+    local width height right_x trash_y connected_outputs=1
+    # PCManFM stores item coordinates relative to the monitor, so the monitor's
+    # origin is not added; only its size places the objects.
+    read -r width height _ _ < <(monitor_geometry)
     if command -v xrandr >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
       connected_outputs="$(xrandr --current 2>/dev/null | grep -c ' connected' || true)"
       [[ "$connected_outputs" =~ ^[0-9]+$ ]] || connected_outputs=1
     fi
 
     if [ "$connected_outputs" -le 1 ]; then
-      right_x=$((mon_x + width - 92))
-      trash_y=$((mon_y + height - 104))
-      (( right_x < mon_x + 28 )) && right_x=$((mon_x + 28))
-      (( trash_y < mon_y + 300 )) && trash_y=$((mon_y + 300))
+      right_x=$((width - 92))
+      trash_y=$((height - 104))
+      (( right_x < 28 )) && right_x=28
+      (( trash_y < 300 )) && trash_y=300
       cat >> "$pcmanfm_layout" <<EOF
 
 [slopos-home.desktop]
 x=$right_x
-y=$((mon_y + 48))
+y=48
 
 [slopos-network.desktop]
 x=$right_x
-y=$((mon_y + 132))
+y=132
 
 [slopos-documents.desktop]
 x=$right_x
-y=$((mon_y + 216))
+y=216
 
 [slopos-trash.desktop]
 x=$right_x
