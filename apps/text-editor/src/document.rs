@@ -13,6 +13,12 @@ use slopos_ui::controls::text_area::{unit_count, TextEdit};
 /// against it, so the text can never grow past what the editor can handle.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
+/// The most text, in bytes, that undo and redo history may hold across all
+/// of its steps. The oldest applied steps are dropped first, so memory stays
+/// bounded however long the editing session runs. A single step can hold up
+/// to two documents' worth of text, so the cap is kept above that.
+pub const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug)]
 pub enum DocumentError {
     /// The text or file is larger than [`MAX_FILE_BYTES`].
@@ -21,6 +27,9 @@ pub enum DocumentError {
     },
     /// The file is not UTF-8 text, or contains NUL bytes.
     NotText,
+    /// The path is neither a file nor a folder (a pipe or a device). It is
+    /// refused without being opened, because opening a pipe can block.
+    NotRegular,
     /// The edit's range does not lie on char boundaries of the text.
     Invalid,
     Io(io::Error),
@@ -33,7 +42,11 @@ impl fmt::Display for DocumentError {
                 f,
                 "the file is {size} bytes; the editor opens files up to {MAX_FILE_BYTES} bytes (1 MiB)"
             ),
-            Self::NotText => write!(f, "the file is not UTF-8 text"),
+            Self::NotText => write!(
+                f,
+                "the file is not UTF-8 text, or it contains NUL bytes"
+            ),
+            Self::NotRegular => write!(f, "it is not a regular file"),
             Self::Invalid => write!(f, "the edit does not match the text"),
             Self::Io(error) => write!(f, "{error}"),
         }
@@ -55,6 +68,9 @@ impl DocumentError {
             Self::Io(error) => match error.kind() {
                 io::ErrorKind::PermissionDenied => "you do not have permission to use it".into(),
                 io::ErrorKind::NotFound => "it does not exist".into(),
+                io::ErrorKind::AlreadyExists => {
+                    "a file with that name was created meanwhile, and it was left alone".into()
+                }
                 _ => error.to_string(),
             },
             other => other.to_string(),
@@ -70,6 +86,12 @@ struct Record {
     removed: String,
     inserted: String,
     caret_before: usize,
+}
+
+impl Record {
+    fn bytes(&self) -> usize {
+        self.removed.len() + self.inserted.len()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +126,13 @@ impl Document {
 
     /// Read a UTF-8 text file. Larger files and binary files are refused.
     pub fn open(path: &Path) -> Result<Self, DocumentError> {
-        let size = fs::metadata(path)?.len();
+        let metadata = fs::metadata(path)?;
+        // Pipes, sockets and devices are refused before they are opened: a
+        // pipe with no writer would block the window.
+        if !(metadata.is_file() || metadata.is_dir()) {
+            return Err(DocumentError::NotRegular);
+        }
+        let size = metadata.len();
         if size > MAX_FILE_BYTES {
             return Err(DocumentError::TooLarge { size });
         }
@@ -178,6 +206,12 @@ impl Document {
             return Err(DocumentError::TooLarge { size: size as u64 });
         }
 
+        // Replacing text with the same text changes nothing: the history and
+        // the modified flag stay as they were.
+        if self.text[edit.start..edit.end] == *edit.inserted {
+            return Ok(edit.caret_after());
+        }
+
         // Redo steps are discarded by a new edit, and so is the save point
         // if it was among them.
         self.history.truncate(self.applied);
@@ -192,29 +226,62 @@ impl Document {
 
         let typing =
             removed.is_empty() && !edit.inserted.is_empty() && !edit.inserted.contains('\n');
-        if let Some(last) = self.history.last_mut() {
-            if typing
-                && last.removed.is_empty()
-                && !last.inserted.is_empty()
-                && !last.inserted.contains('\n')
-                && last.start + last.inserted.len() == edit.start
+        let merged = match self.history.last_mut() {
+            Some(last)
+                if typing
+                    && last.removed.is_empty()
+                    && !last.inserted.is_empty()
+                    && !last.inserted.contains('\n')
+                    && last.start + last.inserted.len() == edit.start =>
             {
                 last.inserted.push_str(&edit.inserted);
-                // The merged step no longer matches the save point.
-                if self.saved_at == Some(self.applied) {
+                true
+            }
+            _ => false,
+        };
+        if merged {
+            // The merged step no longer matches the save point.
+            if self.saved_at == Some(self.applied) {
+                self.saved_at = None;
+            }
+        } else {
+            self.history.push(Record {
+                start: edit.start,
+                removed,
+                inserted: edit.inserted.clone(),
+                caret_before,
+            });
+            self.applied += 1;
+        }
+        self.trim_history();
+        Ok(caret_after)
+    }
+
+    /// Keep the history within [`MAX_HISTORY_BYTES`]. The oldest applied step
+    /// goes first; when none is left to drop, the newest redo step goes. The
+    /// save point is forgotten once its step is gone, so the document then
+    /// counts as modified rather than matching a state it can no longer reach.
+    fn trim_history(&mut self) {
+        let mut bytes: usize = self.history.iter().map(Record::bytes).sum();
+        while bytes > MAX_HISTORY_BYTES {
+            if self.applied > 1 {
+                bytes -= self.history[0].bytes();
+                self.history.remove(0);
+                self.applied -= 1;
+                self.saved_at = self.saved_at.and_then(|saved| saved.checked_sub(1));
+            } else if self.history.len() > self.applied {
+                let dropped = self.history.pop().expect("a redo step is present");
+                bytes -= dropped.bytes();
+                if self
+                    .saved_at
+                    .is_some_and(|saved| saved > self.history.len())
+                {
                     self.saved_at = None;
                 }
-                return Ok(caret_after);
+            } else {
+                break;
             }
         }
-        self.history.push(Record {
-            start: edit.start,
-            removed,
-            inserted: edit.inserted.clone(),
-            caret_before,
-        });
-        self.applied += 1;
-        Ok(caret_after)
     }
 
     /// Undo the last step. Returns the caret position to restore.
@@ -248,14 +315,25 @@ impl Document {
             Some(path) => path,
             None => return Err(io::Error::from(io::ErrorKind::InvalidInput).into()),
         };
-        write_atomic(&path, self.text.as_bytes())?;
+        write_atomic(&path, self.text.as_bytes(), true)?;
         self.saved_at = Some(self.applied);
         Ok(())
     }
 
-    /// Save to `path` and make it the document's file.
+    /// Save to `path` and make it the document's file, replacing whatever is
+    /// there. The caller must have asked the user about that replacement.
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), DocumentError> {
-        write_atomic(&path, self.text.as_bytes())?;
+        write_atomic(&path, self.text.as_bytes(), true)?;
+        self.path = Some(path);
+        self.saved_at = Some(self.applied);
+        Ok(())
+    }
+
+    /// Save to `path` only if nothing is there. A file that exists when the
+    /// save commits is never replaced: the save fails with `AlreadyExists`
+    /// and the document keeps its file and its text.
+    pub fn save_as_new(&mut self, path: PathBuf) -> Result<(), DocumentError> {
+        write_atomic(&path, self.text.as_bytes(), false)?;
         self.path = Some(path);
         self.saved_at = Some(self.applied);
         Ok(())
@@ -287,35 +365,48 @@ pub fn find(text: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
     Some((at, at + needle.len()))
 }
 
-/// Write `bytes` to a temporary file in the same folder, then rename it over
-/// `path`. The file is either the old one or the complete new one, never a
-/// partial write. Permissions of an existing file are kept.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path
+/// Write `bytes` to a new temporary file in the same folder, then publish it
+/// at `path`. The file is either the old one or the complete new one, never a
+/// partial write.
+///
+/// With `replace`, the temporary file is renamed over `path`. Without it, the
+/// temporary file is hard-linked to `path`, which fails if anything is already
+/// there, so an existing file is never replaced.
+///
+/// A symbolic link at `path` is followed: its target is replaced and the link
+/// is kept. The temporary file is created owner-only, so its contents are not
+/// readable by others while they are written; it takes the target's mode (or
+/// 0644 for a new file) before it is published. Permissions of an existing
+/// file are kept.
+fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+    let target = resolve_save_target(path)?;
+    let name = target
         .file_name()
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let folder = match path.parent() {
+    let folder = match target.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
     };
-    let temp = folder.join(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&temp);
+    let (temp, file) = create_staging_file(folder, name)?;
     let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)?;
+        let mut file = file;
         file.write_all(bytes)?;
         file.sync_all()?;
-        drop(file);
-        if let Ok(metadata) = fs::metadata(path) {
-            fs::set_permissions(&temp, metadata.permissions())?;
+        let mode = match fs::metadata(&target) {
+            Ok(metadata) => Some(metadata.permissions()),
+            Err(_) => new_file_permissions(),
+        };
+        if let Some(mode) = mode {
+            file.set_permissions(mode)?;
         }
-        fs::rename(&temp, path)?;
+        drop(file);
+        if replace {
+            fs::rename(&temp, &target)?;
+        } else {
+            fs::hard_link(&temp, &target)?;
+            // The new name now holds the file; the temporary name is spare.
+            let _ = fs::remove_file(&temp);
+        }
         // Make the rename itself durable. Best effort: not every filesystem
         // allows syncing a folder.
         if let Ok(dir) = fs::File::open(folder) {
@@ -324,9 +415,56 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Ok(())
     })();
     if result.is_err() {
+        // Only the temporary file is removed: it was created by this save.
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Where a save should write: the file a symbolic link at `path` points to, or
+/// `path` itself. A dangling link is an error, not a new file.
+fn resolve_save_target(path: &Path) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => fs::canonicalize(path),
+        _ => Ok(path.to_owned()),
+    }
+}
+
+/// Create a new, empty temporary file in `folder` for a save of `name`. The
+/// name is made unique, and an existing file is never opened or removed.
+fn create_staging_file(folder: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf, fs::File)> {
+    for attempt in 0..100u32 {
+        let temp = folder.join(format!(
+            ".{}.{}.{attempt}.tmp",
+            name.to_string_lossy(),
+            std::process::id()
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
+}
+
+/// The mode for a file that does not exist yet.
+#[cfg(unix)]
+fn new_file_permissions() -> Option<fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(fs::Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn new_file_permissions() -> Option<fs::Permissions> {
+    None
 }
 
 #[cfg(test)]
@@ -663,5 +801,134 @@ mod tests {
             &error,
             DocumentError::Io(e) if e.kind() == io::ErrorKind::PermissionDenied
         ));
+    }
+
+    #[test]
+    fn replacing_text_with_the_same_text_is_not_an_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut document = Document::new();
+        typed(&mut document, 0, "a");
+        document.save_as(dir.path().join("same.txt")).unwrap();
+        let caret = document
+            .apply(
+                &TextEdit {
+                    start: 0,
+                    end: 1,
+                    inserted: "a".into(),
+                },
+                1,
+            )
+            .unwrap();
+        assert_eq!(caret, 1);
+        assert!(!document.is_modified(), "the same text is still saved");
+        assert!(!document.can_undo(), "no undo step is recorded");
+    }
+
+    #[test]
+    fn undo_history_is_bounded_and_drops_the_oldest_steps_first() {
+        let mut document = Document::new();
+        let big_a = "a".repeat(MAX_FILE_BYTES as usize);
+        let big_b = "b".repeat(MAX_FILE_BYTES as usize);
+        typed(&mut document, 0, &big_a);
+        for step in 0..12 {
+            let (old, new) = if step % 2 == 0 {
+                (&big_a, &big_b)
+            } else {
+                (&big_b, &big_a)
+            };
+            document
+                .apply(
+                    &TextEdit {
+                        start: 0,
+                        end: old.len(),
+                        inserted: new.clone(),
+                    },
+                    0,
+                )
+                .unwrap();
+        }
+        let bytes: usize = document.history.iter().map(Record::bytes).sum();
+        assert!(
+            bytes <= MAX_HISTORY_BYTES,
+            "history holds {bytes} bytes, over the cap"
+        );
+        assert!(document.can_undo(), "the newest step can still be undone");
+        assert_eq!(document.text(), big_a, "the text itself is unaffected");
+    }
+
+    #[test]
+    fn save_as_new_never_replaces_a_file_that_appeared() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.txt");
+        let mut document = Document::new();
+        typed(&mut document, 0, "mine");
+        // Another writer creates the file after the editor checked the name.
+        fs::write(&path, "theirs").unwrap();
+        let error = document
+            .save_as_new(path.clone())
+            .expect_err("the existing file is not replaced");
+        assert!(matches!(
+            &error,
+            DocumentError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs");
+        assert!(document.is_modified());
+        assert!(document.path().is_none());
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            leftovers,
+            vec![std::ffi::OsString::from("late.txt")],
+            "the staging file is removed"
+        );
+    }
+
+    #[test]
+    fn save_as_new_writes_a_name_that_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fresh.txt");
+        let mut document = Document::new();
+        typed(&mut document, 0, "hello");
+        document.save_as_new(path.clone()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
+        assert!(!document.is_modified());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_symlink_writes_the_target_and_keeps_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let actual = dir.path().join("actual.txt");
+        let link = dir.path().join("notes.txt");
+        fs::write(&actual, "old").unwrap();
+        std::os::unix::fs::symlink(&actual, &link).unwrap();
+
+        let mut document = Document::open(&link).unwrap();
+        typed(&mut document, 3, " new");
+        document.save().unwrap();
+
+        assert_eq!(fs::read_to_string(&actual).unwrap(), "old new");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link itself is kept"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_created_with_the_usual_mode_not_the_staging_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mode.txt");
+        let mut document = Document::new();
+        typed(&mut document, 0, "x");
+        document.save_as(path.clone()).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
     }
 }

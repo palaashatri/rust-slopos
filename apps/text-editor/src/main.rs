@@ -153,11 +153,14 @@ impl TextEditorApp {
             width,
             height: MENU_BAR_HEIGHT,
         };
+        // The menu's height is 0 while the desktop's global menu bar shows
+        // the menus, so the document then starts at the top of the window.
+        let menu_height = self.menu.height();
         self.area.bounds = Rect {
             x: 0,
-            y: MENU_BAR_HEIGHT as i32,
+            y: menu_height as i32,
             width,
-            height: height.saturating_sub(MENU_BAR_HEIGHT + STATUS_HEIGHT),
+            height: height.saturating_sub(menu_height + STATUS_HEIGHT),
         };
         if let Some((dialog, _)) = &mut self.dialog {
             dialog.layout(self.window);
@@ -199,6 +202,8 @@ impl TextEditorApp {
     fn open_dialog(&mut self, dialog: Dialog, ask: Ask) {
         let mut dialog = dialog;
         dialog.layout(self.window);
+        // The release of a drag under way goes to the question, not the area.
+        self.area.cancel_drag();
         self.dialog = Some((dialog, ask));
     }
 
@@ -209,13 +214,16 @@ impl TextEditorApp {
     }
 
     /// The folder for a new file: the document's folder, else the home folder.
+    /// A document opened with a bare file name lives in the current folder.
     fn save_dir(&self) -> PathBuf {
-        self.document
-            .path()
-            .and_then(Path::parent)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        if let Some(path) = self.document.path() {
+            return match path.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+                _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            };
+        }
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/"))
     }
 
@@ -240,6 +248,7 @@ impl TextEditorApp {
         let dir = self.save_dir();
         let mut chooser = FileChooser::new(CHOOSER_ID, "Open Text File", &dir, None);
         chooser.layout(self.window);
+        self.area.cancel_drag();
         self.chooser = Some(chooser);
     }
 
@@ -346,13 +355,28 @@ impl TextEditorApp {
             self.open_dialog(dialog, Ask::Overwrite(path, next));
             return;
         }
-        self.finish_save_as(path, next, control);
+        // Saving over the document's own file is a plain save. A new name
+        // that is free when checked is still committed without replacing
+        // anything, so a file created in the meantime is not overwritten.
+        self.finish_save_as(path, next, control, same_file);
     }
 
-    /// Write the document to `path` and make it the document's file. Runs
-    /// `next` after a successful save.
-    fn finish_save_as(&mut self, path: PathBuf, next: Option<Next>, control: &mut Control) {
-        match self.document.save_as(path.clone()) {
+    /// Write the document to `path` and make it the document's file. With
+    /// `replace`, an existing file is overwritten; otherwise the save fails if
+    /// one has appeared. Runs `next` after a successful save.
+    fn finish_save_as(
+        &mut self,
+        path: PathBuf,
+        next: Option<Next>,
+        control: &mut Control,
+        replace: bool,
+    ) {
+        let saved = if replace {
+            self.document.save_as(path.clone())
+        } else {
+            self.document.save_as_new(path.clone())
+        };
+        match saved {
             Ok(()) => {
                 self.status = format!("Saved {}", self.document.title());
                 if let Some(next) = next {
@@ -408,7 +432,7 @@ impl TextEditorApp {
             Ask::Overwrite(path, next) => {
                 // Cancel keeps the existing file; Replace writes over it.
                 if index == 1 {
-                    self.finish_save_as(path, next, control);
+                    self.finish_save_as(path, next, control, true);
                 }
             }
             Ask::Find => {
@@ -501,6 +525,11 @@ impl TextEditorApp {
             }
             TextAreaOutcome::Copy(text) => control.set_clipboard(&text),
             TextAreaOutcome::PasteRequested => control.request_paste(),
+            TextAreaOutcome::TooLong => {
+                self.status = format!(
+                    "The document is full: the editor holds up to {MAX_FILE_BYTES} bytes (1 MiB)"
+                );
+            }
             TextAreaOutcome::Changed
             | TextAreaOutcome::FocusRequested
             | TextAreaOutcome::Ignored => {}
@@ -684,10 +713,27 @@ fn main() {
             eprintln!("usage: slopos-text-editor --snapshot OUT [FILE]");
             std::process::exit(2);
         };
-        let mut app = TextEditorApp::new(file.as_deref());
+        let app_file = file.as_deref();
+        let mut app = TextEditorApp::new(app_file);
+        // A named file that did not open leaves the editor on an untitled
+        // document, and a snapshot of that would not show what was asked for.
+        if let Some(file) = app_file {
+            if app.document.path().is_none() {
+                eprintln!(
+                    "slopos-text-editor: snapshot failed: could not open {}",
+                    file.display()
+                );
+                std::process::exit(1);
+            }
+        }
         let surface =
             RasterSurface::new(WIDTH, HEIGHT, Scale::new(1).expect("scale")).expect("surface");
-        app.paint(&surface);
+        // Painting errors are reported, not logged and skipped: the PNG must
+        // show the frame, or the command fails.
+        if let Err(error) = app.paint_all(&surface) {
+            eprintln!("slopos-text-editor: snapshot failed: {error}");
+            std::process::exit(1);
+        }
         if let Err(error) = surface.save_png(&out) {
             eprintln!("slopos-text-editor: snapshot failed: {error}");
             std::process::exit(1);

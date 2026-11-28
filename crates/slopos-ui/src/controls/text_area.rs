@@ -56,6 +56,9 @@ pub enum TextAreaOutcome {
     PasteRequested,
     /// A pointer press landed in the area; give it keyboard focus.
     FocusRequested,
+    /// The edit would make the text longer than [`TextArea::max_len`], so it
+    /// was refused and nothing changed. Callers can tell the user why.
+    TooLong,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +82,10 @@ pub struct TextArea {
     hoffset: f32,
     scroll: ScrollState,
     dragging: bool,
+    /// Set by an edit. The caller applies the edit after [`TextArea::handle`]
+    /// returns, so the view is scrolled to the caret on the next call that
+    /// sees the committed text, not against the text from before the edit.
+    reveal_pending: bool,
 }
 
 impl TextArea {
@@ -103,6 +110,7 @@ impl TextArea {
             hoffset: 0.0,
             scroll: ScrollState::default(),
             dragging: false,
+            reveal_pending: false,
         }
     }
 
@@ -151,6 +159,13 @@ impl TextArea {
     /// The vertical scroll offset in logical pixels.
     pub fn scroll_offset(&self) -> u64 {
         self.scroll.offset()
+    }
+
+    /// Stop a pointer drag in progress, keeping the selection as it is. Call
+    /// this when a modal question opens over the area, because the release
+    /// will go to the question and never reach the area.
+    pub fn cancel_drag(&mut self) {
+        self.dragging = false;
     }
 
     /// Handle one event. `text` is the caller's current text.
@@ -364,7 +379,7 @@ impl TextArea {
         }
         let size = text.len() - (end - start) + inserted.len();
         if size > self.max_len {
-            return TextAreaOutcome::Ignored;
+            return TextAreaOutcome::TooLong;
         }
         let edit = TextEdit {
             start,
@@ -374,19 +389,25 @@ impl TextArea {
         self.caret = edit.caret_after();
         self.anchor = None;
         self.goal_x = None;
-        self.reveal(text);
+        self.reveal_pending = true;
         TextAreaOutcome::Edit(edit)
     }
 
     /// Keep the caret inside the field's stored state (after the caller changed
-    /// the text) and refresh the scroll range.
+    /// the text) and refresh the scroll range. A caret inside a grapheme
+    /// cluster that an edit has just formed moves to the cluster's start, so
+    /// the next command never acts on half a character. After an edit, the
+    /// view is scrolled to the caret once the committed text is seen.
     fn sync(&mut self, text: &str) {
         self.scroll.area = self.bounds;
         let lh = self.line_height() as u64;
         let content = line_count(text) as u64 * lh + 2 * PADDING as u64;
         self.scroll.set_content(content);
-        self.caret = floor_index(text, self.caret);
-        self.anchor = self.anchor.map(|anchor| floor_index(text, anchor));
+        self.caret = grapheme_floor(text, self.caret);
+        self.anchor = self.anchor.map(|anchor| grapheme_floor(text, anchor));
+        if std::mem::take(&mut self.reveal_pending) {
+            self.reveal(text);
+        }
     }
 
     /// The text rectangle: the bounds without the scrollbar.
@@ -404,9 +425,13 @@ impl TextArea {
     }
 
     fn line_for_y(&self, text: &str, y: i32) -> usize {
-        let relative = y - (self.text_rect().y + PADDING) + self.scroll.offset() as i32;
-        let line = relative.max(0) / self.line_height();
-        (line as usize).min(line_count(text) - 1)
+        // Widened before any arithmetic: a pointer far outside the control
+        // (a drag can leave it) must not overflow the subtraction.
+        let top = i64::from(self.text_rect().y) + i64::from(PADDING);
+        let relative = i64::from(y) - top + self.scroll.offset() as i64;
+        let last = line_count(text) as i64 - 1;
+        let line = (relative.max(0) / i64::from(self.line_height())).min(last);
+        line as usize
     }
 
     /// The x of byte `offset` within one line's text.
@@ -563,10 +588,9 @@ impl TextArea {
         node.set_children(vec![accesskit::NodeId(run_id)]);
         node.set_text_selection(accesskit::TextSelection { anchor, focus });
         if self.enabled {
+            // SetValue is not advertised: the caller does not apply it yet,
+            // and an action that does nothing would mislead assistive tools.
             node.add_action(accesskit::Action::Focus);
-            if !self.read_only {
-                node.add_action(accesskit::Action::SetValue);
-            }
         } else {
             node.set_disabled();
         }
@@ -644,12 +668,50 @@ fn line_of(text: &str, index: usize) -> (usize, usize) {
     (line, start)
 }
 
-/// The offset of the newline that ends the line starting at `start`, or the
+/// The offset where the line starting at `start` visibly ends: the newline's
+/// offset, or before the carriage return of a CRLF break (the pair is one
+/// line break, so the caret must not stop between its two bytes). Or the
 /// text's length.
 fn line_end(text: &str, start: usize) -> usize {
-    text[start..]
-        .find('\n')
-        .map_or(text.len(), |newline| start + newline)
+    match text[start..].find('\n') {
+        Some(newline) => {
+            let end = start + newline;
+            if end > start && text.as_bytes()[end - 1] == b'\r' {
+                end - 1
+            } else {
+                end
+            }
+        }
+        None => text.len(),
+    }
+}
+
+/// The nearest grapheme-cluster boundary at or before `index`. An index at the
+/// end of its line, or at the end of the text, is already a boundary. Only the
+/// line holding `index` is scanned: a line break always ends a cluster.
+fn grapheme_floor(text: &str, index: usize) -> usize {
+    let index = floor_index(text, index);
+    let (_, start) = line_of(text, index);
+    let end = line_end(text, start);
+    let offset = index - start;
+    let length = end - start;
+    if offset == length {
+        // Before the line break, or at the end of the text: a boundary.
+        return index;
+    }
+    if offset > length {
+        // Between the CR and the LF of a CRLF break: back to before the CR.
+        return end;
+    }
+    let line = &text[start..end];
+    let mut boundary = 0;
+    for (at, _) in line.grapheme_indices(true) {
+        if at > offset {
+            break;
+        }
+        boundary = at;
+    }
+    start + boundary
 }
 
 /// Move `index` back to a char boundary within the text.
@@ -710,27 +772,40 @@ fn accessibility_unit_index(lengths: &[u8], byte: usize) -> usize {
     index
 }
 
-fn prev_word(text: &str, from: usize) -> usize {
-    let trimmed = text[..from].trim_end_matches(|c: char| !c.is_alphanumeric());
-    trimmed
-        .char_indices()
-        .rev()
-        .find(|(_, c)| !c.is_alphanumeric())
-        .map_or(0, |(index, c)| index + c.len_utf8())
+/// A grapheme cluster is a word character when its first scalar is
+/// alphanumeric, so a letter with combining marks moves and deletes whole.
+fn is_word_cluster(cluster: &str) -> bool {
+    cluster.chars().next().is_some_and(char::is_alphanumeric)
 }
 
+/// The start of the word before `from`, moving over clusters so that a word
+/// boundary never falls inside a grapheme cluster.
+fn prev_word(text: &str, from: usize) -> usize {
+    let from = floor_index(text, from);
+    let mut seen_word = false;
+    for (offset, cluster) in text[..from].grapheme_indices(true).rev() {
+        if is_word_cluster(cluster) {
+            seen_word = true;
+        } else if seen_word {
+            return offset + cluster.len();
+        }
+    }
+    0
+}
+
+/// The end of the word after `from`, moving over clusters so that a word
+/// boundary never falls inside a grapheme cluster.
 fn next_word(text: &str, from: usize) -> usize {
-    let after = &text[from..];
-    let skipped = after.len()
-        - after
-            .trim_start_matches(|c: char| !c.is_alphanumeric())
-            .len();
-    let rest = &after[skipped..];
-    let word = rest
-        .char_indices()
-        .find(|(_, c)| !c.is_alphanumeric())
-        .map_or(rest.len(), |(index, _)| index);
-    from + skipped + word
+    let from = floor_index(text, from);
+    let mut seen_word = false;
+    for (offset, cluster) in text[from..].grapheme_indices(true) {
+        if is_word_cluster(cluster) {
+            seen_word = true;
+        } else if seen_word {
+            return from + offset;
+        }
+    }
+    text.len()
 }
 
 #[cfg(test)]
@@ -977,7 +1052,8 @@ mod tests {
         area.max_len = 3;
         assert_eq!(
             area.handle("abc", &key(Key::Character('d'))),
-            TextAreaOutcome::Ignored
+            TextAreaOutcome::TooLong,
+            "a refused edit says why"
         );
         // Replacing a selection does not grow the text.
         area.select("abc", 0, 1);
@@ -1278,6 +1354,69 @@ mod tests {
     }
 
     /// The ARGB value of an opaque palette colour, as `RasterSurface::pixel` reports it.
+    #[test]
+    fn an_edit_scrolls_to_the_caret_of_the_committed_text() {
+        let mut area = focused("", 0);
+        let pasted = "line\n".repeat(100);
+        let applied = edit(area.handle("", &Event::Paste(pasted.clone())));
+        assert_eq!(applied.inserted, pasted);
+        // The caller applies the edit; the next call sees the committed text,
+        // and only then is the caret's line scrolled into view.
+        area.handle(&pasted, &Event::PointerMoved { x: 0, y: 0 });
+        assert!(area.scroll_offset() > 0, "the caret's line is in view");
+    }
+
+    #[test]
+    fn end_stops_before_the_carriage_return_of_a_crlf_break() {
+        let text = "ab\r\ncd";
+        let mut area = focused(text, 0);
+        area.handle(text, &key(Key::End));
+        assert_eq!(area.caret(), 2, "before the CR, not between CR and LF");
+        let removed = edit(area.handle(text, &key(Key::Delete)));
+        assert_eq!((removed.start, removed.end), (2, 4), "the whole break goes");
+    }
+
+    #[test]
+    fn a_caret_left_inside_a_newly_formed_cluster_moves_to_its_start() {
+        let mut area = focused("ex", 1);
+        // The caller inserted a combining mark after 'e', so the caret at 1
+        // now sits inside the cluster "e\u{301}".
+        area.handle("e\u{301}x", &Event::PointerMoved { x: 0, y: 0 });
+        assert_eq!(area.caret(), 0);
+    }
+
+    #[test]
+    fn word_deletion_keeps_combining_marks_with_their_letter() {
+        let text = "e\u{301} x";
+        let mut area = focused(text, 0);
+        let removed = edit(area.handle(text, &with_control(Key::Delete)));
+        assert_eq!(
+            (removed.start, removed.end),
+            (0, 3),
+            "the letter and its mark"
+        );
+        assert!(removed.inserted.is_empty());
+    }
+
+    #[test]
+    fn a_drag_far_outside_the_area_does_not_overflow() {
+        let text = "one\ntwo";
+        let mut area = focused(text, 0);
+        let x = area.text_rect().x + PADDING;
+        let y = area.text_rect().y + PADDING;
+        area.handle(
+            text,
+            &Event::PointerPressed {
+                x,
+                y,
+                button: PointerButton::Primary,
+            },
+        );
+        // Subtracting the padding from i32::MIN must not overflow.
+        area.handle(text, &Event::PointerMoved { x, y: i32::MIN });
+        assert_eq!(area.caret(), 0);
+    }
+
     fn argb(color: crate::foundation::color::Color) -> u32 {
         0xff00_0000
             | u32::from(color.red) << 16
