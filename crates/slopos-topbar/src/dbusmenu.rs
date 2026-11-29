@@ -686,7 +686,8 @@ mod bus_tests {
             );
             return;
         };
-        let registrar = registrar_bus::start(Some(address.as_str()), || {})
+        // No X connection: this test registers a window id that no X server holds.
+        let registrar = registrar_bus::start_with_x(Some(address.as_str()), || {}, None)
             .expect("the registrar owns its name");
 
         // A listener that reports the registrar's signals as they arrive.
