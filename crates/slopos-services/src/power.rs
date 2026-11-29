@@ -995,6 +995,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watch_recovers_from_a_failed_read_without_another_provider_signal() {
+        let (_daemon, upower, _logind, client, battery, _) = fixture(true, 20.0, 0, "yes").await;
+        let mut events = client.watch();
+        let first = tokio::time::timeout(Duration::from_secs(3), events.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(first, PowerEvent::Changed(_)));
+
+        change_battery(&upower, &battery, |b| b.percentage = 110.0, "Percentage").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.next().await {
+                    Some(Err(_)) => break,
+                    Some(Ok(_)) => continue,
+                    None => panic!("watch stream ended without reporting the failure"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        // The provider repairs the reading but emits nothing: only the retry timer
+        // can notice. The last good value comes back within a bounded wait.
+        battery.lock().unwrap().percentage = 20.0;
+        let recovered = tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                match events.next().await {
+                    Some(Ok(PowerEvent::Changed(snapshot))) => break snapshot,
+                    Some(Ok(_)) | Some(Err(_)) => continue,
+                    None => panic!("watch stream ended before recovery"),
+                }
+            }
+        })
+        .await
+        .expect("the retry timer recovered the watch");
+        assert_eq!(recovered.battery.unwrap().percentage, 20.0);
+    }
+
+    #[tokio::test]
     async fn watch_reports_invalid_reading_then_recovers_with_the_new_value() {
         let (_daemon, upower, _logind, client, battery, _) = fixture(true, 20.0, 0, "yes").await;
         let mut events = client.watch();

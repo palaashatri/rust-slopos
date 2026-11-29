@@ -25,6 +25,9 @@ pub struct Cancel {
     /// Set once the caller has committed to a step that must finish; cancel is
     /// refused from then on.
     locked: AtomicBool,
+    /// Serialises [`Cancel::cancel`] and [`Cancel::lock`], so a cancel is either
+    /// accepted before the lock (and stops the step) or refused after it.
+    gate: Mutex<()>,
     /// How many children have been spawned under this cancel. A caller compares
     /// it before and after a step to learn whether that step's command started.
     spawns: AtomicU64,
@@ -41,6 +44,7 @@ impl Cancel {
     /// and the run reports its real outcome when it ends. After [`Cancel::lock`]
     /// a cancel is refused with [`LOCKED`] and changes nothing.
     pub fn cancel(&self) -> Result<(), String> {
+        let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         if self.locked.load(Ordering::SeqCst) {
             return Err(LOCKED.to_owned());
         }
@@ -52,9 +56,16 @@ impl Cancel {
     }
 
     /// Refuse any further cancel: the caller is about to run a step that must
-    /// finish once it starts.
-    pub fn lock(&self) {
+    /// finish once it starts. Returns false, locking nothing, when a cancel was
+    /// already accepted: the step must then not start.
+    #[must_use]
+    pub fn lock(&self) -> bool {
+        let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
         self.locked.store(true, Ordering::SeqCst);
+        true
     }
 
     /// How many children have been spawned so far under this cancel.
@@ -285,9 +296,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_accepted_before_the_lock_stops_the_step_from_starting() {
+        let cancel = Cancel::default();
+        cancel.cancel().unwrap();
+        assert!(!cancel.lock(), "the lock is not taken after a cancel");
+        assert!(cancel.is_cancelled());
+    }
+
+    #[test]
     fn a_locked_step_refuses_cancel_and_finishes() {
         let cancel = Cancel::default();
-        cancel.lock();
+        assert!(cancel.lock(), "nothing was cancelled, so the lock is taken");
         assert_eq!(cancel.cancel(), Err(LOCKED.to_owned()));
         assert!(!cancel.is_cancelled(), "a refused cancel changes nothing");
         let status = run(&["true".to_owned()], &[], &cancel, &mut |_, _| {});

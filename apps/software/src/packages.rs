@@ -274,7 +274,7 @@ pub fn remove_flatpak_argv(family: Family) -> Vec<String> {
         // Exit 1 from the query means the package is absent. Any other failure
         // stops the undo rather than being read as "already removed".
         Family::Apt => {
-            r#"st=$(dpkg-query -W -f='${db:Status-Status}' flatpak 2>/dev/null); rc=$?; [ $rc -gt 1 ] && exit $rc; [ "$st" = installed ] || exit 0; exec env DEBIAN_FRONTEND=noninteractive apt-get remove -y flatpak"#
+            r#"st=$(dpkg-query -W -f='${db:Status-Status}' flatpak 2>/dev/null); rc=$?; [ $rc -gt 1 ] && exit $rc; case "$st" in installed|half-configured|half-installed|unpacked|triggers-awaited|triggers-pending) ;; *) exit 0;; esac; exec env DEBIAN_FRONTEND=noninteractive apt-get remove -y flatpak"#
         }
         Family::Dnf => {
             "rpm -q flatpak >/dev/null 2>&1; rc=$?; [ $rc -eq 1 ] && exit 0; [ $rc -eq 0 ] || exit $rc; exec dnf remove -y --noautoremove flatpak"
@@ -812,6 +812,25 @@ mod rollback_tests {
                     argv: remove_flatpak_argv(Family::Dnf),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn an_apt_undo_also_removes_a_partially_installed_flatpak() {
+        let apt = remove_flatpak_argv(Family::Apt);
+        let script = &apt[3];
+        // An install that failed while configuring leaves dpkg in a partial state;
+        // those states are removed, and only absence skips the removal.
+        for state in ["installed", "half-configured", "half-installed", "unpacked"] {
+            assert!(script.contains(state), "{state} is removed: {script}");
+        }
+        assert!(
+            script.contains("*) exit 0;;"),
+            "other states are absence: {script}"
+        );
+        assert!(
+            !script.contains("config-files|"),
+            "config-files is not a removal state"
         );
     }
 

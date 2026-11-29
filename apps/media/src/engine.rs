@@ -506,6 +506,10 @@ impl Player {
             path.file_name()
                 .map_or_else(|| "Subtitles".into(), |name| name.to_string_lossy().into())
         });
+        // Known limit: playbin drops a sidecar that fails to load and exposes no
+        // reliable signal for it (`current-suburi` is empty here even when it loaded,
+        // on GStreamer 1.24), so a file with one embedded stream and a broken sidecar
+        // is labelled with the sidecar's name.
         let subtitle_tracks = match (sidecar_label, texts) {
             (Some(label), 0 | 1) => vec![label],
             (_, 0) => Vec::new(),
@@ -923,6 +927,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_volume_and_mute_chosen_before_the_pipeline_opens_reach_the_pipeline() {
+        if !backend_or_not_run(
+            "a_volume_and_mute_chosen_before_the_pipeline_opens_reach_the_pipeline",
+        ) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let clip = video(dir.path());
+        let player = Player::open(&clip, no_wake()).unwrap();
+        // Chosen at once, possibly before the audio output exists.
+        player.set_volume(0.3);
+        player.set_muted(true);
+        wait_for(&player, Duration::from_secs(10), |e| {
+            matches!(e, PlayerEvent::Opened(_))
+        });
+        // The bus thread re-applied the choice on reaching paused: the pipeline's
+        // own properties hold it, not only the stored selection.
+        let volume: f64 = player.playbin.property("volume");
+        let muted: bool = player.playbin.property("mute");
+        assert!((volume - 0.3).abs() < 1e-3, "pipeline volume is {volume}");
+        assert!(muted, "the pipeline is muted");
+    }
+
+    #[test]
     fn embedded_subtitle_tracks_are_listed_and_selectable() {
         if !backend_or_not_run("embedded_subtitle_tracks_are_listed_and_selectable") {
             return;
@@ -950,10 +978,13 @@ pub(crate) mod tests {
         assert!(player.subtitles_flag());
         // Seeking after each change makes the next frame reflect that state; a
         // frame already in the pipeline could predate the change.
+        // A frame already waiting could predate the change: drop it, then seek.
+        while player.take_frame().is_some() {}
         player.seek(Duration::ZERO).unwrap();
         let shown = next_frame(&player, Duration::from_secs(5));
         player.set_subtitle_track(None);
         assert!(!player.subtitles_flag());
+        while player.take_frame().is_some() {}
         player.seek(Duration::ZERO).unwrap();
         let hidden = next_frame(&player, Duration::from_secs(5));
         assert_eq!(shown.rgba.len(), hidden.rgba.len());

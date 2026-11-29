@@ -326,8 +326,9 @@ struct Drag {
     sources: Vec<PathBuf>,
     /// Set when the press was on one row of a multi-selection. The press is
     /// held back so the selection survives; a release without a drag then
-    /// selects just that row, as a click does.
-    press_row: Option<usize>,
+    /// selects just that row, as a click does. Kept as a path, because pages
+    /// arriving during the gesture can shift row indices.
+    press_row: Option<PathBuf>,
 }
 
 struct Running {
@@ -364,6 +365,9 @@ pub struct FilesApp {
     thumb_worker: Option<thumbs::ThumbWorker>,
     /// Thumbnails requested and not yet back, with the file's modification time.
     thumb_inflight: HashMap<PathBuf, thumbs::Version>,
+    /// Versions a worker found already replaced. They are not asked for again; the
+    /// listing is refreshed, and its new version is.
+    thumb_rejected: HashMap<PathBuf, thumbs::Version>,
     focus: FocusChain,
     dialog: Option<(Dialog, Pending)>,
     slot: WakeSlot,
@@ -547,6 +551,7 @@ impl FilesApp {
             thumbs: thumbs::Cache::new(thumbs::CACHE_ENTRIES, thumbs::CACHE_BYTES),
             thumb_worker: thumbs::ThumbWorker::spawn(slot.clone()).ok(),
             thumb_inflight: HashMap::new(),
+            thumb_rejected: HashMap::new(),
             focus: FocusChain::new(vec![
                 LIST_ID,
                 PLACES_ID,
@@ -843,9 +848,10 @@ impl FilesApp {
             .collect();
         self.list.set_selection(&indices);
         if !requested.is_empty() {
+            let row_paths: HashSet<&PathBuf> = self.rows.iter().map(|row| &row.path).collect();
             let found = requested
                 .iter()
-                .filter(|path| self.rows.iter().any(|row| &row.path == *path))
+                .filter(|path| row_paths.contains(path))
                 .count();
             if !self.state.more || found == requested.len() {
                 self.select_after.clear();
@@ -1113,15 +1119,16 @@ impl FilesApp {
                     // clipboard. Items it skipped stay on it, and a move of other
                     // items (a drag) leaves a pending cut alone.
                     if let Some((clip, true)) = self.clipboard.clone() {
-                        let moved: HashSet<&std::ffi::OsStr> =
-                            paths.iter().filter_map(|path| path.file_name()).collect();
+                        // A source that is gone was moved, whatever name it got at
+                        // the destination (Keep Both renames). One set lookup per
+                        // entry keeps a 100,000-file cut linear.
+                        let in_move: HashSet<&PathBuf> = sources.iter().collect();
                         let remaining: Vec<PathBuf> = clip
                             .into_iter()
                             .filter(|path| {
-                                let in_move = sources.contains(path);
-                                let moved_now =
-                                    path.file_name().is_some_and(|name| moved.contains(name));
-                                !(in_move && moved_now)
+                                let moved_now = in_move.contains(path)
+                                    && std::fs::symlink_metadata(path).is_err();
+                                !moved_now
                             })
                             .collect();
                         self.clipboard = (!remaining.is_empty()).then_some((remaining, true));
@@ -1472,7 +1479,9 @@ impl FilesApp {
     }
 
     fn request_thumb(&mut self, path: PathBuf, version: thumbs::Version) {
-        if self.thumb_inflight.contains_key(&path) {
+        if self.thumb_inflight.contains_key(&path)
+            || self.thumb_rejected.get(&path) == Some(&version)
+        {
             return;
         }
         let Some(worker) = &self.thumb_worker else {
@@ -1577,7 +1586,7 @@ impl FilesApp {
                     start: (*x, *y),
                     active: false,
                     sources,
-                    press_row: in_multi_selection.then_some(index),
+                    press_row: in_multi_selection.then(|| self.rows[index].path.clone()),
                 });
                 in_multi_selection
             }
@@ -1613,9 +1622,11 @@ impl FilesApp {
                     return false;
                 };
                 if !drag.active {
-                    if let Some(index) = drag.press_row {
+                    if let Some(path) = drag.press_row {
                         // A held-back press on a multi-selection is a click on that row.
-                        self.list.select_only(index);
+                        if let Some(index) = self.rows.iter().position(|row| row.path == path) {
+                            self.list.select_only(index);
+                        }
                         return true;
                     }
                     return false;
@@ -1730,14 +1741,24 @@ impl FilesApp {
 
     fn poll_workers(&mut self) -> bool {
         let mut changed = false;
+        let mut stale_thumbs = false;
         if let Some(worker) = &self.thumb_worker {
             while let Ok((path, version, outcome)) = worker.results.try_recv() {
                 self.thumb_inflight.remove(&path);
                 // A changed file's result is for no version of the cache; the
                 // next repaint asks again. A failed thumbnail is remembered, so
                 // it is not retried.
-                if let Some(result) = outcome {
-                    self.thumbs.insert(path, version, result.ok());
+                match outcome {
+                    Some(result) => {
+                        self.thumb_rejected.remove(&path);
+                        self.thumbs.insert(path, version, result.ok());
+                    }
+                    None => {
+                        // Replaced under the worker: stop asking for this version and
+                        // read the folder again so the row carries the new one.
+                        self.thumb_rejected.insert(path, version);
+                        stale_thumbs = true;
+                    }
                 }
                 changed = true;
             }
@@ -1769,6 +1790,11 @@ impl FilesApp {
                 self.refresh_listing();
                 changed = true;
             }
+        }
+        if stale_thumbs && !self.in_trash && self.running.is_none() {
+            // A thumbnail was made from a file that has since been replaced.
+            self.refresh_listing();
+            changed = true;
         }
         changed
     }
@@ -2691,6 +2717,26 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_moved_under_a_new_name_leaves_the_clipboard() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let a = dir.path().join("a.txt");
+        app.clipboard = Some((vec![a.clone()], true));
+        // Keep Both: a.txt moved and arrived as "a 2.txt".
+        std::fs::remove_file(&a).unwrap();
+        app.finish(worker::Finished {
+            operation: worker::Operation::Move {
+                sources: vec![a.clone()],
+                dest: dir.path().join("Folder"),
+                conflict: Conflict::KeepBoth,
+            },
+            result: Ok(vec![dir.path().join("Folder").join("a 2.txt")]),
+        });
+        assert_eq!(app.clipboard, None, "the renamed move consumed the cut");
+    }
+
+    #[test]
     fn a_completed_cut_keeps_the_items_it_skipped_on_the_clipboard() {
         let dir = fixture();
         let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
@@ -2698,7 +2744,8 @@ mod tests {
         let a = dir.path().join("a.txt");
         let b = dir.path().join("b.png");
         app.clipboard = Some((vec![a.clone(), b.clone()], true));
-        // A move that moved a.txt and skipped b.png.
+        // A move that moved a.txt (it is gone from its folder) and skipped b.png.
+        std::fs::remove_file(&a).unwrap();
         app.finish(worker::Finished {
             operation: worker::Operation::Move {
                 sources: vec![a.clone(), b.clone()],

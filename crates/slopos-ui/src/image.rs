@@ -115,6 +115,9 @@ impl Image {
     pub fn from_svg_isolated(bytes: &[u8], size: u32) -> Result<Self, ImageError> {
         let mut options = usvg::Options::default();
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        // Embedded data URLs are refused too: a small document could carry a
+        // compressed SVG whose inflation the thumbnail budget does not bound.
+        options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
         Self::render_svg(bytes, size, options)
     }
 

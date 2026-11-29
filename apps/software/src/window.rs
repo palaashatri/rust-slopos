@@ -1297,8 +1297,10 @@ impl SoftwareApp {
                     }
                     // The final command is the point of no return: once it is
                     // about to run, cancel is refused and setup finishes.
-                    if index == last_step {
-                        worker_stop.lock();
+                    if index == last_step && !worker_stop.lock() {
+                        // A cancel was accepted just before the lock: the step does not start.
+                        result = Err(run::CANCELLED.to_owned());
+                        break;
                     }
                     let spawned_before = worker_stop.spawn_count();
                     // A step can change the system and then fail: `remote-add` writes
