@@ -482,6 +482,7 @@ all pass.
 - Power;
 - Date/Time;
 - Input;
+- Printers (§22.9): the CUPS/IPP provider passes its discovery, queue-status, default-printer and job tests against real or fixture CUPS, required in every release whose Control Panels include a Printers page;
 - Printers where shipped: the CUPS/IPP printer provider (discovery, queue status, default printer, jobs, authorized add/remove) and, where CUPS/IPP requires credentials, an authenticated-printing test that checks the §18.12 prompt, cancel and failure paths, and that no credential is logged;
 - Removable Media
 
