@@ -303,6 +303,7 @@ pub struct TopBar {
     /// The lines of the status popover open now, to tell when they change.
     popover: Option<Vec<popovers::Line>>,
     osd: osd::Osd,
+    brightness: status::State<slopos_services::brightness::BrightnessSnapshot>,
     power: status::State<slopos_services::power::PowerSnapshot>,
     clock: String,
     date: String,
@@ -356,6 +357,7 @@ impl TopBar {
             timedate: None,
             popover: None,
             osd: osd::Osd::new(),
+            brightness: Err("loading".into()),
             power: Err("loading".into()),
             clock,
             date,
@@ -827,7 +829,7 @@ impl TopBar {
         let previous = std::mem::replace(&mut self.audio, state);
         if let Some(level) = osd::volume_change(&previous, &self.audio) {
             if self.mixer.is_none() {
-                self.show_volume_osd(level, control);
+                self.show_osd(level, control);
             }
         }
         // The popover follows the answer and resizes with the channels.
@@ -839,9 +841,23 @@ impl TopBar {
 
     // ----- volume OSD ------------------------------------------------------
 
+    /// A backlight answer from the watcher. A change of the first device's level
+    /// shows the OSD. Changes come from the backlight's own signals, so no timer
+    /// drives this.
+    fn brightness_answer(
+        &mut self,
+        state: status::State<slopos_services::brightness::BrightnessSnapshot>,
+        control: &mut Control,
+    ) {
+        let previous = std::mem::replace(&mut self.brightness, state);
+        if let Some(level) = osd::brightness_change(&previous, &self.brightness) {
+            self.show_osd(level, control);
+        }
+    }
+
     /// Shows the OSD at the new level and arms its hide timer; the timer is
     /// the only thing that hides it again.
-    fn show_volume_osd(&mut self, level: osd::Level, control: &mut Control) {
+    fn show_osd(&mut self, level: osd::Level, control: &mut Control) {
         let timer = self.osd.show(level);
         control.start_timer(osd::VISIBLE_FOR, timer);
         let (width, height) = OSD_SIZE;
@@ -1330,6 +1346,7 @@ impl TopBar {
                     self.timedate = Some(state);
                     self.refresh_popover(control);
                 }
+                StatusUpdate::Brightness(state) => self.brightness_answer(state, control),
                 StatusUpdate::Power(state) => {
                     self.can.sleep = state.as_ref().is_ok_and(|p| {
                         p.suspend == slopos_services::power::SuspendCapability::Available

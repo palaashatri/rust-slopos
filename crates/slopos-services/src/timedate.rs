@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use futures::StreamExt;
 use slopos_core::capability::Availability;
 use thiserror::Error;
 #[cfg(test)]
@@ -127,15 +128,29 @@ impl TimedateClient {
         Ok(snapshot)
     }
 
+    /// Snapshots as timedate1 changes: a property change (time zone, clock or NTP
+    /// state) or the service starting or stopping. Waits for those signals; it
+    /// does not poll.
     pub fn watch(&self) -> TimedateEventStream {
         let client = self.clone();
         let (sender, receiver) = mpsc::channel(4);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(1));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // The signals come on the client's own connection, so the watch sees the bus
+            // the client was built for. The snapshot calls share that connection.
+            let signals_connection = client.connection.clone();
+            let mut changes =
+                match crate::signals::service_changes(&signals_connection, SERVICE).await {
+                    Ok(changes) => Box::pin(changes),
+                    Err(error) => {
+                        let _ = sender.send(Err(TimedateError::MissingService(error))).await;
+                        return;
+                    }
+                };
             loop {
-                interval.tick().await;
                 if sender.send(client.snapshot().await).await.is_err() {
+                    break;
+                }
+                if changes.next().await.is_none() {
                     break;
                 }
             }
@@ -266,7 +281,14 @@ impl TimedateFixture {
         vec!["Etc/UTC".into(), "Europe/Berlin".into()]
     }
 
-    async fn set_timezone(&self, timezone: String, interactive: bool) -> zbus::fdo::Result<()> {
+    // Like timedate1, a change to a property is announced with PropertiesChanged,
+    // which is what the provider's watch waits for.
+    async fn set_timezone(
+        &self,
+        timezone: String,
+        interactive: bool,
+        #[zbus(signal_context)] context: zbus::object_server::SignalContext<'_>,
+    ) -> zbus::fdo::Result<()> {
         if !interactive {
             return Err(zbus::fdo::Error::Failed(
                 "interactive auth not requested".into(),
@@ -274,10 +296,18 @@ impl TimedateFixture {
         }
         self.ensure_allowed()?;
         *self.timezone.write().await = timezone;
+        self.timezone_changed(&context)
+            .await
+            .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
         Ok(())
     }
 
-    fn set_n_t_p(&self, enabled: bool, interactive: bool) -> zbus::fdo::Result<()> {
+    async fn set_n_t_p(
+        &self,
+        enabled: bool,
+        interactive: bool,
+        #[zbus(signal_context)] context: zbus::object_server::SignalContext<'_>,
+    ) -> zbus::fdo::Result<()> {
         if !interactive {
             return Err(zbus::fdo::Error::Failed(
                 "interactive auth not requested".into(),
@@ -285,6 +315,9 @@ impl TimedateFixture {
         }
         self.ensure_allowed()?;
         self.ntp_enabled.store(enabled, Ordering::Relaxed);
+        self.n_t_p_changed(&context)
+            .await
+            .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
         Ok(())
     }
 

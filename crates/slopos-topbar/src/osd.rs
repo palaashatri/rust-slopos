@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use slopos_services::audio::AudioSnapshot;
+use slopos_services::brightness::BrightnessSnapshot;
 
 use crate::status::{self, State};
 
@@ -35,6 +36,8 @@ pub enum Level {
     Muted,
     /// The provider cannot give a level; the text says why.
     Unavailable(String),
+    /// The backlight's level in percent of its range.
+    Brightness(u32),
 }
 
 #[derive(Debug, Default)]
@@ -84,13 +87,16 @@ pub fn text(level: &Level) -> String {
         Level::Percent(percent) => format!("Volume {percent}%"),
         Level::Muted => "Volume muted".into(),
         Level::Unavailable(why) => format!("Volume unavailable: {why}"),
+        Level::Brightness(percent) => format!("Brightness {percent}%"),
     }
 }
 
 /// How much of the bar to fill, from 0 to 1, or `None` when there is no level.
 pub fn fraction(level: &Level) -> Option<f32> {
     match level {
-        Level::Percent(percent) => Some((*percent as f32 / 100.0).clamp(0.0, 1.0)),
+        Level::Percent(percent) | Level::Brightness(percent) => {
+            Some((*percent as f32 / 100.0).clamp(0.0, 1.0))
+        }
         Level::Muted | Level::Unavailable(_) => None,
     }
 }
@@ -252,5 +258,73 @@ mod tests {
             volume_change(&before, &Err("connection closed".into())),
             Some(Level::Unavailable("connection closed".into()))
         );
+    }
+}
+
+/// The level the brightness overlay should show for a backlight answer that
+/// follows `previous`, or `None`. Only the first device's level changing counts.
+/// The first answer, a recovery and an unavailable backlight show nothing.
+pub fn brightness_change(
+    previous: &State<BrightnessSnapshot>,
+    next: &State<BrightnessSnapshot>,
+) -> Option<Level> {
+    let (Ok(before), Ok(after)) = (previous, next) else {
+        return None;
+    };
+    let percent = |snapshot: &BrightnessSnapshot| snapshot.devices.first().map(|d| d.percent());
+    let (old, new) = (percent(before)?, percent(after)?);
+    (old != new).then_some(Level::Brightness(u32::from(new)))
+}
+
+#[cfg(test)]
+mod brightness_tests {
+    use super::*;
+    use slopos_core::capability::Availability;
+    use slopos_services::brightness::{BrightnessDevice, BrightnessSnapshot};
+
+    fn backlight(percent_of: (u32, u32, u32)) -> State<BrightnessSnapshot> {
+        let (current, minimum, maximum) = percent_of;
+        Ok(BrightnessSnapshot {
+            revision: 1,
+            availability: Availability::Available,
+            devices: vec![BrightnessDevice {
+                name: "intel_backlight".into(),
+                current,
+                minimum,
+                maximum,
+            }],
+        })
+    }
+
+    #[test]
+    fn a_brightness_change_shows_the_new_percent_and_nothing_else() {
+        // 0..=100 range: current equals the percent.
+        let first = backlight((40, 0, 100));
+        let same = backlight((40, 0, 100));
+        let up = backlight((55, 0, 100));
+        assert_eq!(brightness_change(&first, &first), None, "no change");
+        assert_eq!(brightness_change(&first, &same), None, "same level");
+        assert_eq!(brightness_change(&first, &up), Some(Level::Brightness(55)));
+        assert_eq!(text(&Level::Brightness(55)), "Brightness 55%");
+        assert_eq!(fraction(&Level::Brightness(55)), Some(0.55));
+    }
+
+    #[test]
+    fn the_first_answer_a_recovery_and_no_backlight_show_nothing() {
+        let missing: State<BrightnessSnapshot> = Err("no backlight".into());
+        let level = backlight((30, 0, 100));
+        assert_eq!(
+            brightness_change(&Err("loading".into()), &level),
+            None,
+            "first answer"
+        );
+        assert_eq!(brightness_change(&missing, &level), None, "recovery");
+        assert_eq!(brightness_change(&level, &missing), None, "lost");
+        let none = Ok(BrightnessSnapshot {
+            revision: 2,
+            availability: Availability::Available,
+            devices: Vec::new(),
+        });
+        assert_eq!(brightness_change(&level, &none), None, "no device");
     }
 }

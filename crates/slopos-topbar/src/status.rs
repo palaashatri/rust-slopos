@@ -9,6 +9,7 @@ use std::thread;
 
 use slopos_services::audio::{AudioClient, AudioDevice, AudioSnapshot};
 use slopos_services::bluetooth::{BluetoothClient, BluetoothSnapshot};
+use slopos_services::brightness::{BrightnessClient, BrightnessSnapshot};
 use slopos_services::network::{NetworkDeviceType, NetworkManagerClient, NetworkSnapshot};
 use slopos_services::power::{BatteryStatus, PowerClient, PowerEvent, PowerSnapshot};
 use slopos_services::timedate::{TimedateClient, TimedateSnapshot};
@@ -39,6 +40,8 @@ pub enum Update {
     Bluetooth(State<BluetoothSnapshot>),
     /// Answer to `Command::RefreshTimedate`.
     Timedate(State<TimedateSnapshot>),
+    /// A backlight snapshot when the backlight changed (from the watcher).
+    Brightness(State<BrightnessSnapshot>),
     /// A Volume Mixer change failed on the sound server.
     AudioFailed(String),
     Failed(String),
@@ -154,8 +157,38 @@ async fn run(
         Err(error) => send(Update::Power(Err(error.to_string()))),
     }
 
+    // Bluetooth and the clock are watched from the start, so the bar shows a change
+    // without a popover being opened. The watchers wait for D-Bus signals.
+    let mut bluetooth_events = None;
+    match BluetoothClient::connect().await {
+        Ok(client) => {
+            bluetooth_events = Some(client.watch());
+            bluetooth_client = Some(client);
+        }
+        Err(error) => send(Update::Bluetooth(Err(error.to_string()))),
+    }
+    let mut timedate_events = None;
+    match TimedateClient::connect().await {
+        Ok(client) => {
+            timedate_events = Some(client.watch());
+            timedate_client = Some(client);
+        }
+        Err(error) => send(Update::Timedate(Err(error.to_string()))),
+    }
+    // The backlight watcher waits on inotify, and needs no connection.
+    let mut brightness_events = Some(BrightnessClient::new().watch());
+
     loop {
         tokio::select! {
+            Some(result) = next_or_pending!(bluetooth_events) => {
+                send(Update::Bluetooth(result.map_err(|e| e.to_string())));
+            }
+            Some(result) = next_or_pending!(timedate_events) => {
+                send(Update::Timedate(result.map_err(|e| e.to_string())));
+            }
+            Some(result) = next_or_pending!(brightness_events) => {
+                send(Update::Brightness(result.map_err(|e| e.to_string())));
+            }
             Some(result) = next_or_pending!(audio_events) => {
                 let state = result.map_err(|e| e.to_string());
                 audio_failed = state.is_err();
