@@ -247,7 +247,7 @@ fn snapshot_chooser(args: &[OsString]) -> ExitCode {
 fn open_with(args: &[OsString]) -> ExitCode {
     let is_snapshot = args.first().is_some_and(|arg| arg == "--snapshot");
     let (snapshot, file) = match args {
-        [flag, out, file] if is_snapshot => (Some(out.to_string_lossy().into_owned()), file),
+        [_, out, file] if is_snapshot => (Some(out.to_string_lossy().into_owned()), file),
         [file] if !is_snapshot => (None, file),
         _ => {
             eprintln!("usage: slopos-file-chooser open-with [--snapshot OUT.png] FILE");

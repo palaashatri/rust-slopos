@@ -210,7 +210,7 @@ fn file_chooser_backend_answers_through_the_request_object_on_the_bus() {
     options.insert("current_folder", Value::from(nul_terminated(folder.path())));
     options.insert(
         "files",
-        Value::from(vec![b"one.txt".to_vec(), b"two.txt".to_vec()]),
+        Value::from(vec![b"one.txt\0".to_vec(), b"two.txt\0".to_vec()]),
     );
     let (code, results) = call(&conn, "SaveFiles", handle, "Folder", options).expect("SaveFiles");
     assert_eq!(code, 0);

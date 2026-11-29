@@ -67,40 +67,70 @@ impl Pattern {
     }
 }
 
-fn glob_matches(glob: &str, name: &str) -> bool {
-    let pattern: Vec<char> = glob.chars().collect();
-    let text: Vec<char> = name.chars().collect();
-    if !fnmatch(&pattern, &text) {
-        return false;
-    }
-    // A leading `*` must not consume the whole of a dot file's name:
-    // `*.png` does not match `.png`.
-    match (pattern.first(), text.first()) {
-        (Some('*'), Some('.')) => {
-            (1..=text.len()).any(|skip| fnmatch(&pattern[1..], &text[skip..]))
+/// One element of a parsed glob pattern.
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    /// `*`: any run of characters, including none.
+    Star,
+    /// `?`: exactly one character.
+    Any,
+    /// A character that matches only itself.
+    Literal(char),
+    /// `[...]`: one character from `ranges` (inclusive), or from outside them
+    /// when `negated` (the pattern starts with `!` or `^`).
+    Class {
+        ranges: Vec<(char, char)>,
+        negated: bool,
+    },
+}
+
+impl Token {
+    /// Whether this token matches the single character `c`. A star matches
+    /// runs, which the matcher handles itself.
+    fn matches(&self, c: char) -> bool {
+        match self {
+            Token::Star => false,
+            Token::Any => true,
+            Token::Literal(literal) => *literal == c,
+            Token::Class { ranges, negated } => {
+                ranges.iter().any(|(lo, hi)| (*lo..=*hi).contains(&c)) != *negated
+            }
         }
-        _ => true,
     }
 }
 
-/// Shell pattern matching over characters: `*` any run, `?` one character,
-/// `[...]` one character from a set (`!` or `^` first negates; `a-z` is a
-/// range). A `[` without a closing `]` matches a literal `[`.
-fn fnmatch(pattern: &[char], text: &[char]) -> bool {
-    match pattern.first() {
-        None => text.is_empty(),
-        Some('*') => (0..=text.len()).any(|skip| fnmatch(&pattern[1..], &text[skip..])),
-        Some('?') => !text.is_empty() && fnmatch(&pattern[1..], &text[1..]),
-        Some('[') => match class_end(pattern) {
-            Some(end) => {
-                !text.is_empty()
-                    && class_matches(&pattern[1..end], text[0])
-                    && fnmatch(&pattern[end + 1..], &text[1..])
+/// Parse a glob into tokens once, so matching never re-reads the pattern.
+fn tokenize(glob: &str) -> Vec<Token> {
+    let chars: Vec<char> = glob.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        match chars[index] {
+            '*' => {
+                tokens.push(Token::Star);
+                index += 1;
             }
-            None => text.first() == Some(&'[') && fnmatch(&pattern[1..], &text[1..]),
-        },
-        Some(literal) => text.first() == Some(literal) && fnmatch(&pattern[1..], &text[1..]),
+            '?' => {
+                tokens.push(Token::Any);
+                index += 1;
+            }
+            '[' => match class_end(&chars[index..]) {
+                Some(end) => {
+                    tokens.push(parse_class(&chars[index + 1..index + end]));
+                    index += end + 1;
+                }
+                None => {
+                    tokens.push(Token::Literal('['));
+                    index += 1;
+                }
+            },
+            literal => {
+                tokens.push(Token::Literal(literal));
+                index += 1;
+            }
+        }
     }
+    tokens
 }
 
 /// The index of the `]` that closes the class starting at `pattern[0]`, if any.
@@ -116,24 +146,69 @@ fn class_end(pattern: &[char]) -> Option<usize> {
     (index..pattern.len()).find(|&i| pattern[i] == ']')
 }
 
-/// True when `c` is in the class body `body` (the text between `[` and `]`).
-fn class_matches(body: &[char], c: char) -> bool {
+/// Parse a class body (the text between `[` and `]`).
+fn parse_class(body: &[char]) -> Token {
     let (negated, body) = match body.first() {
         Some('!' | '^') => (true, &body[1..]),
         _ => (false, body),
     };
-    let mut found = false;
-    let mut i = 0;
-    while i < body.len() {
-        if i + 2 < body.len() && body[i + 1] == '-' {
-            found |= (body[i]..=body[i + 2]).contains(&c);
-            i += 3;
+    let mut ranges = Vec::new();
+    let mut index = 0;
+    while index < body.len() {
+        if index + 2 < body.len() && body[index + 1] == '-' {
+            ranges.push((body[index], body[index + 2]));
+            index += 3;
         } else {
-            found |= body[i] == c;
-            i += 1;
+            ranges.push((body[index], body[index]));
+            index += 1;
         }
     }
-    found != negated
+    Token::Class { ranges, negated }
+}
+
+/// Match `tokens` against `text` in one pass. On a mismatch the matcher
+/// retries from the most recent star, consuming one more character: the work
+/// is O(tokens × text), not exponential in the number of stars.
+fn wildcard_match(tokens: &[Token], text: &[char]) -> bool {
+    let (mut token_index, mut text_index) = (0, 0);
+    // The most recent star, and the text position where it began matching.
+    let mut star: Option<usize> = None;
+    let mut star_start = 0;
+    while text_index < text.len() {
+        match tokens.get(token_index) {
+            Some(Token::Star) => {
+                star = Some(token_index);
+                star_start = text_index;
+                token_index += 1;
+            }
+            Some(token) if token.matches(text[text_index]) => {
+                token_index += 1;
+                text_index += 1;
+            }
+            _ => match star {
+                Some(star_index) => {
+                    star_start += 1;
+                    text_index = star_start;
+                    token_index = star_index + 1;
+                }
+                None => return false,
+            },
+        }
+    }
+    tokens[token_index..]
+        .iter()
+        .all(|token| *token == Token::Star)
+}
+
+fn glob_matches(glob: &str, name: &str) -> bool {
+    let mut tokens = tokenize(glob);
+    let text: Vec<char> = name.chars().collect();
+    // A leading `*` must not match all of a dot file's name: `*.png` does not
+    // match `.png`. Requiring one character before that star says so directly.
+    if text.first() == Some(&'.') && tokens.first() == Some(&Token::Star) {
+        tokens.insert(0, Token::Any);
+    }
+    wildcard_match(&tokens, &text)
 }
 
 fn mime_matches(rule: &str, mime: &str) -> bool {
@@ -267,6 +342,16 @@ mod tests {
         assert!(Pattern::Glob("*.tar.gz".into()).matches("backup.tar.gz"));
         assert!(Pattern::Glob("a?c".into()).matches("abc"));
         assert!(!Pattern::Glob("a?c".into()).matches("ac"));
+    }
+
+    #[test]
+    fn star_matching_is_bounded_on_long_names() {
+        // Recursive backtracking takes exponential time on this; the matcher does not.
+        let pattern = format!("{}b", "*a".repeat(40));
+        let name = "a".repeat(255);
+        let started = std::time::Instant::now();
+        assert!(!Pattern::Glob(pattern).matches(&name));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

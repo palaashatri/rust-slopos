@@ -492,6 +492,20 @@ impl FileChooser {
             self.navigate(&entry.path);
             ChooserOutcome::Changed
         } else if self.kind == ChooserKind::Save {
+            // A name that is not UTF-8 cannot go into the name field without
+            // changing it, so it is refused rather than saved under another name.
+            if entry
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_none()
+            {
+                self.status = Some(format!(
+                    "“{}” can't be saved from here: its name is not UTF-8",
+                    entry.name
+                ));
+                return ChooserOutcome::Changed;
+            }
             // A file picked in a save dialog is a name to save: it goes through
             // the same checks and overwrite question as a typed name.
             self.name.set_text(&entry.name);

@@ -333,31 +333,12 @@ impl Importer {
                 }
             })
             .ok()?;
-        // One watcher for every exporter's Changed signals. The match rules
-        // are added here, before `start` returns: a rule added on the watcher
-        // thread could race a signal sent right after `start`, and the bus
-        // drops a signal that matches no rule.
-        // The receiver is created before the rules are added: an unfiltered
-        // receiver starts inactive, so a signal that arrives before it exists
-        // is dropped, and the menus would stay stale until the next refresh.
+        // One watcher for every exporter's Changed signals. The receiver exists
+        // and is drained before the rules are registered: registration waits for
+        // the bus, and a burst of signals could otherwise fill the receiver's queue
+        // and block that wait. The receiver is created before the rules are added,
+        // because an unfiltered receiver starts inactive and would drop a signal.
         let messages = zbus::blocking::MessageIterator::from(&connection);
-        let rules = ["org.gtk.Menus", "org.gtk.Actions"].map(|interface| {
-            zbus::MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .interface(interface)
-                .and_then(|rule| rule.member("Changed"))
-                .map(|rule| rule.build())
-        });
-        match zbus::blocking::fdo::DBusProxy::new(&connection) {
-            Ok(dbus) => {
-                for rule in rules.iter().flatten() {
-                    if let Err(error) = dbus.add_match_rule(rule.clone()) {
-                        log::warn!("menu import cannot watch Changed signals: {error}");
-                    }
-                }
-            }
-            Err(error) => log::warn!("menu import cannot watch Changed signals: {error}"),
-        }
         let watch_wake = wake;
         thread::Builder::new()
             .name("slopos-menu-watch".into())
@@ -386,6 +367,25 @@ impl Importer {
                 }
             })
             .ok()?;
+        // The match rules are registered after the watcher drains signals, and
+        // before `start` returns, so a signal sent right after `start` matches a rule.
+        let rules = ["org.gtk.Menus", "org.gtk.Actions"].map(|interface| {
+            zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(interface)
+                .and_then(|rule| rule.member("Changed"))
+                .map(|rule| rule.build())
+        });
+        match zbus::blocking::fdo::DBusProxy::new(&connection) {
+            Ok(dbus) => {
+                for rule in rules.iter().flatten() {
+                    if let Err(error) = dbus.add_match_rule(rule.clone()) {
+                        log::warn!("menu import cannot watch Changed signals: {error}");
+                    }
+                }
+            }
+            Err(error) => log::warn!("menu import cannot watch Changed signals: {error}"),
+        }
         Some(Self { commands, updates })
     }
 

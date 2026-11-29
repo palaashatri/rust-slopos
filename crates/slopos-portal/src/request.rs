@@ -227,7 +227,11 @@ pub fn save_file_names(options: &OptionMap<'_>) -> Result<Vec<PathBuf>, String> 
     }
     names
         .into_iter()
-        .map(|bytes| {
+        .map(|mut bytes| {
+            // The wire form is NUL-terminated; a name without the terminator is accepted too.
+            if bytes.last() == Some(&0) {
+                bytes.pop();
+            }
             let valid = !bytes.is_empty()
                 && bytes.len() <= 255
                 && !bytes.contains(&0)
@@ -359,6 +363,22 @@ mod tests {
         assert_eq!(spec.current_filter, Some(0));
         assert!(spec.accepts("notes.txt"));
         assert!(!spec.accepts("image.png"), "the text filter is applied");
+    }
+
+    #[test]
+    fn save_files_names_may_be_nul_terminated() {
+        let mut options = OptionMap::new();
+        options.insert("files", Value::from(vec![b"c.txt\0".to_vec()]));
+        assert_eq!(
+            save_file_names(&options).unwrap(),
+            vec![PathBuf::from("c.txt")]
+        );
+        let mut options = OptionMap::new();
+        options.insert("files", Value::from(vec![b"d\0e\0".to_vec()]));
+        assert!(
+            save_file_names(&options).is_err(),
+            "an embedded NUL is refused"
+        );
     }
 
     #[test]

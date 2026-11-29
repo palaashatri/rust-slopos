@@ -212,7 +212,11 @@ impl FileChooserPortal {
         let _slot = RequestSlot::reserve(&self.active).ok_or_else(|| {
             fdo::Error::LimitsExceeded("too many file chooser requests are running".into())
         })?;
-        let spec = parse_options(kind, title, options).map_err(fdo::Error::InvalidArgs)?;
+        let mut spec = parse_options(kind, title, options).map_err(fdo::Error::InvalidArgs)?;
+        // SaveFiles chooses one folder; several folders could not answer one URI per name.
+        if save_names {
+            spec.multiple = false;
+        }
         let spec_choices = spec.choices.clone();
         let names = match save_names {
             true => Some(save_file_names(options).map_err(fdo::Error::InvalidArgs)?),

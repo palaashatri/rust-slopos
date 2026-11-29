@@ -18,7 +18,7 @@ override_dh_auto_install:
 	done
 	install -Dm644 packaging/slopos-portals.conf debian/slopos-i/usr/share/xdg-desktop-portal/slopos-portals.conf
 	install -Dm644 packaging/org.freedesktop.impl.portal.desktop.slopos.service debian/slopos-i/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.slopos.service
-	install -Dm644 packaging/org.freedesktop.impl.portal.desktop.slopos.portal debian/slopos-i/usr/share/xdg-desktop-portal/portals/org.freedesktop.impl.portal.desktop.slopos.portal
+	install -Dm644 packaging/slopos.portal debian/slopos-i/usr/share/xdg-desktop-portal/portals/slopos.portal
 	install -Dm755 scripts/start-slopos-i debian/slopos-i/usr/bin/start-slopos-i
 	install -Dm755 scripts/start-slopos-browser debian/slopos-i/usr/bin/start-slopos-browser
 	install -Dm755 scripts/install-browser-theme.sh debian/slopos-i/usr/bin/install-browser-theme.sh
