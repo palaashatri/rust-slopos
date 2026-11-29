@@ -466,6 +466,11 @@ impl FileChooser {
         if !self.entries.is_empty() {
             self.list.select_only(0);
         }
+        // In folder mode with several allowed, the first row is only the
+        // cursor: the answer is the shown folder unless folders are selected.
+        if self.kind == ChooserKind::OpenFolder && self.multiple {
+            self.list.clear_selection();
+        }
     }
 
     /// Cycle to the next filter and show the folder again.
@@ -1518,21 +1523,31 @@ mod tests {
     }
 
     #[test]
-    fn folder_mode_with_multiple_chooses_the_highlighted_folders() {
+    fn folder_mode_with_multiple_answers_the_shown_folder_unless_folders_are_selected() {
         let dir = fixture();
+        std::fs::create_dir(dir.path().join("Music")).unwrap();
         let mut chooser = FileChooser::select_folder(820, "Folders", dir.path(), true);
         chooser.layout((640, 480));
-        // The first folder is highlighted by default, so it is the selection.
+        // Nothing is selected, so the shown folder is the answer, as in
+        // single-folder mode; the highlighted row is only the cursor.
         assert_eq!(
             chooser.handle(&click(820 + ID_ACCEPT), Modifiers::default()),
-            ChooserOutcome::Chosen(dir.path().join("Photos"))
+            ChooserOutcome::Chosen(dir.path().to_path_buf())
+        );
+        // Explicitly selected folders are the answer.
+        let mut chooser = FileChooser::select_folder(821, "Folders", dir.path(), true);
+        chooser.layout((640, 480));
+        chooser.list.set_selection(&[0, 1]);
+        assert_eq!(
+            chooser.handle(&click(821 + ID_ACCEPT), Modifiers::default()),
+            ChooserOutcome::ChosenMany(vec![dir.path().join("Music"), dir.path().join("Photos"),])
         );
         // A shown folder with no folders in it answers with itself.
         let empty = dir.path().join("Photos");
-        let mut chooser = FileChooser::select_folder(821, "Folders", &empty, true);
+        let mut chooser = FileChooser::select_folder(822, "Folders", &empty, true);
         chooser.layout((640, 480));
         assert_eq!(
-            chooser.handle(&click(821 + ID_ACCEPT), Modifiers::default()),
+            chooser.handle(&click(822 + ID_ACCEPT), Modifiers::default()),
             ChooserOutcome::Chosen(empty)
         );
     }
