@@ -66,7 +66,7 @@ EXPECTED_REQUIRED_RUNNER_SCRIPTS = (
     (
         "debian-package",
         "scripts/run-debian-package-qa.sh",
-        "86bd19b1448f6d41d08e5bc9ad307d94333412e09a99be4d1072e9605956a51c",
+        "19d154a145d6d907f0192f454c8f9e8e403533c906f9c098763fa0f313d9516e",
     ),
     (
         "package-repositories",
