@@ -230,7 +230,7 @@ impl Control {
         &self.popups
     }
 
-    /// Timers asked for so far, as (delay, id), for tests.
+    /// Timers started during this event, as `(delay, id)` (for tests).
     pub fn timer_requests(&self) -> &[(Duration, u64)] {
         &self.timers
     }

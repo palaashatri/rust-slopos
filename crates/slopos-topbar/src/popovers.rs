@@ -1,10 +1,11 @@
-//! The Wi-Fi, Bluetooth and clock popovers: the lines each one shows, built
+//! The Wi-Fi, Bluetooth, clock and battery popovers: the lines each one shows, built
 //! only from `slopos-services` provider answers. A missing provider is said
 //! to be unavailable with its reason; nothing is filled in. Plain logic,
 //! tested without X. The bar turns the lines into its popup menu.
 
 use slopos_services::bluetooth::BluetoothSnapshot;
 use slopos_services::network::{NetworkDeviceType, NetworkSnapshot};
+use slopos_services::power::{Battery, BatteryStatus, BatteryWarning, PowerSnapshot, PowerSource};
 use slopos_services::timedate::TimedateSnapshot;
 
 use crate::status::State;
@@ -47,6 +48,62 @@ fn short(name: &str) -> String {
     } else {
         let head: String = name.chars().take(NAME_CHARS - 1).collect();
         format!("{head}…")
+    }
+}
+
+/// The battery popover: the charge, the state, where the power comes from and,
+/// when the provider reports them, the energy rate and a low-battery warning.
+/// A machine without a battery says so; a missing power provider says why.
+pub fn battery_lines(state: &State<PowerSnapshot>) -> Vec<Line> {
+    match state {
+        Err(why) => vec![info(format!("Power unavailable: {why}"))],
+        Ok(snapshot) => match &snapshot.battery {
+            None => vec![
+                info("No battery"),
+                info(format!("Power source: {}", source_text(snapshot.source))),
+            ],
+            Some(battery) => battery_detail(battery, snapshot.source),
+        },
+    }
+}
+
+fn battery_detail(battery: &Battery, source: PowerSource) -> Vec<Line> {
+    let mut lines = vec![
+        info(format!(
+            "Charge: {:.0}%",
+            battery.percentage.clamp(0.0, 100.0)
+        )),
+        info(format!("State: {}", state_text(battery.status))),
+        info(format!("Power source: {}", source_text(source))),
+    ];
+    if let Some(watts) = battery.energy_rate_watts {
+        lines.push(info(format!("Energy rate: {watts:.1} W")));
+    }
+    match battery.warning {
+        BatteryWarning::Low => lines.push(info("Warning: low battery")),
+        BatteryWarning::Critical => lines.push(info("Warning: critical battery")),
+        BatteryWarning::None | BatteryWarning::Unknown => {}
+    }
+    lines
+}
+
+fn state_text(status: BatteryStatus) -> &'static str {
+    match status {
+        BatteryStatus::Unknown => "unknown",
+        BatteryStatus::Charging => "charging",
+        BatteryStatus::Discharging => "discharging",
+        BatteryStatus::Empty => "empty",
+        BatteryStatus::Full => "full",
+        BatteryStatus::PendingCharge => "waiting to charge",
+        BatteryStatus::PendingDischarge => "waiting to discharge",
+    }
+}
+
+fn source_text(source: PowerSource) -> &'static str {
+    match source {
+        PowerSource::Battery => "battery",
+        PowerSource::External => "external power",
+        PowerSource::Unknown => "unknown",
     }
 }
 
@@ -470,5 +527,72 @@ mod tests {
             texts(&clock_lines("Mon", None, false)),
             ["Mon", "Reading time settings…"]
         );
+    }
+
+    fn power(battery: Option<Battery>, source: PowerSource) -> PowerSnapshot {
+        PowerSnapshot {
+            revision: 1,
+            availability: Availability::Available,
+            battery,
+            source,
+            suspend: slopos_services::power::SuspendCapability::Available,
+            lid_present: false,
+            lid_closed: None,
+        }
+    }
+
+    fn cell(percentage: f64, status: BatteryStatus, warning: BatteryWarning) -> Battery {
+        Battery {
+            percentage,
+            status,
+            warning,
+            energy_rate_watts: None,
+        }
+    }
+
+    #[test]
+    fn a_missing_power_provider_says_unavailable_with_the_reason() {
+        let lines = battery_lines(&Err("no UPower on the system bus".into()));
+        assert_eq!(
+            texts(&lines),
+            vec!["Power unavailable: no UPower on the system bus"]
+        );
+    }
+
+    #[test]
+    fn a_machine_without_a_battery_says_so_and_names_the_source() {
+        let lines = battery_lines(&Ok(power(None, PowerSource::External)));
+        assert_eq!(
+            texts(&lines),
+            vec!["No battery", "Power source: external power"]
+        );
+    }
+
+    #[test]
+    fn the_battery_popover_shows_charge_state_source_and_rate() {
+        let mut battery = cell(83.4, BatteryStatus::Discharging, BatteryWarning::None);
+        battery.energy_rate_watts = Some(7.25);
+        let lines = battery_lines(&Ok(power(Some(battery), PowerSource::Battery)));
+        assert_eq!(
+            texts(&lines),
+            vec![
+                "Charge: 83%",
+                "State: discharging",
+                "Power source: battery",
+                "Energy rate: 7.2 W",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_low_or_critical_battery_warns_and_an_unknown_charge_is_clamped() {
+        let low = cell(9.0, BatteryStatus::Discharging, BatteryWarning::Low);
+        let lines = battery_lines(&Ok(power(Some(low), PowerSource::Battery)));
+        assert_eq!(lines.last(), Some(&info("Warning: low battery")));
+
+        let critical = cell(150.0, BatteryStatus::Full, BatteryWarning::Critical);
+        let lines = battery_lines(&Ok(power(Some(critical), PowerSource::External)));
+        assert_eq!(texts(&lines)[0], "Charge: 100%");
+        assert_eq!(lines.last(), Some(&info("Warning: critical battery")));
     }
 }

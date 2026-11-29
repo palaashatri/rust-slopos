@@ -671,7 +671,8 @@ impl TopBar {
                 self.timedate.as_ref(),
                 panels,
             )),
-            StatusMenu::Sound | StatusMenu::Battery => None,
+            StatusMenu::Battery => Some(popovers::battery_lines(&self.power)),
+            StatusMenu::Sound => None,
         }
     }
 
@@ -1003,19 +1004,10 @@ impl TopBar {
                 );
             }
             // Popovers: built above.
-            StatusMenu::Network | StatusMenu::Bluetooth | StatusMenu::Clock => {}
-            StatusMenu::Battery => {
-                if let Some(text) = status::battery_text(&self.power) {
-                    info(format!("Battery: {text}"), &mut items, &mut commands);
-                }
-                separator(&mut items, &mut commands);
-                action(
-                    MenuItem::new("Display Preferences…").enabled(panels),
-                    StatusCommand::OpenPanel("--display"),
-                    &mut items,
-                    &mut commands,
-                );
-            }
+            StatusMenu::Network
+            | StatusMenu::Bluetooth
+            | StatusMenu::Clock
+            | StatusMenu::Battery => {}
         }
         (items, commands)
     }
