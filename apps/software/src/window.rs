@@ -188,16 +188,22 @@ fn setup_report(
         }
         packages::Rollback::Failed {
             undone,
+            unverified,
             remains,
             error,
         } => {
             if !undone.is_empty() {
                 parts.push(format!("Rolled back: {}.", undone.join(", ")));
             }
+            // The failed step's change may or may not have been made; the tool
+            // refused, so its state is not verified. Only the later steps, which
+            // were never attempted, are known to remain.
             parts.push(format!(
-                "Rollback failed: {error}. Still changed: {}.",
-                remains.join(", ")
+                "Rollback failed: {error}. Could not verify: {unverified}."
             ));
+            if !remains.is_empty() {
+                parts.push(format!("Still changed: {}.", remains.join(", ")));
+            }
         }
     }
     parts.push("Flatpak is not turned on.".to_owned());
@@ -1281,13 +1287,20 @@ impl SoftwareApp {
                 // must undo, which include a Flathub add that may have written
                 // before it failed.
                 let mut rollback_changes: Vec<packages::Change> = Vec::new();
-                for step in &steps {
+                let last_step = steps.len().saturating_sub(1);
+                for (index, step) in steps.iter().enumerate() {
                     // A cancel that arrived during an earlier step stops the
                     // rest before they start.
                     if worker_stop.is_cancelled() {
                         result = Err(run::CANCELLED.to_owned());
                         break;
                     }
+                    // The final command is the point of no return: once it is
+                    // about to run, cancel is refused and setup finishes.
+                    if index == last_step {
+                        worker_stop.lock();
+                    }
+                    let spawned_before = worker_stop.spawn_count();
                     // A step can change the system and then fail: `remote-add` writes
                     // the remote before it imports the key, and a package install can
                     // unpack before it configures. So each step is queued for the
@@ -1300,6 +1313,14 @@ impl SoftwareApp {
                         let _ = line_sender.send(line.to_owned());
                         wake(&slot);
                     });
+                    // A cancel that stopped the step before its command started
+                    // changed nothing, so the step is not queued for the undo.
+                    let started = worker_stop.spawn_count() != spawned_before;
+                    if !started && matches!(&outcome, Err(error) if error == run::CANCELLED) {
+                        rollback_changes.pop();
+                        result = Err(run::CANCELLED.to_owned());
+                        break;
+                    }
                     // A step that found its change in place changed nothing. It is
                     // not queued for the undo, so the undo never removes what the
                     // machine already had.
@@ -1742,6 +1763,9 @@ impl SoftwareApp {
         });
         match outcome {
             Some(Ok(())) => self.notice("Cancelling…"),
+            Some(Err(error)) if error == run::LOCKED => {
+                self.notice(format!("Setup will finish: {error}."))
+            }
             Some(Err(error)) => self.fail(format!("{error}. It may still be running.")),
             None => {}
         }
@@ -3837,7 +3861,7 @@ mod tests {
         assert!(
             app.setup_report_text.contains(
                 "Rollback failed: pkexec exited with status 1: E: refused. \
-                 Still changed: Flathub added, Flatpak installed."
+                 Could not verify: Flathub added. Still changed: Flatpak installed."
             ),
             "{}",
             app.status

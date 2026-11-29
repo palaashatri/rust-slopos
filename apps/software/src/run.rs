@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -22,20 +22,44 @@ pub struct Cancel {
     cancelled: AtomicBool,
     /// Set once a kill was delivered to the child.
     killed: AtomicBool,
+    /// Set once the caller has committed to a step that must finish; cancel is
+    /// refused from then on.
+    locked: AtomicBool,
+    /// How many children have been spawned under this cancel. A caller compares
+    /// it before and after a step to learn whether that step's command started.
+    spawns: AtomicU64,
     child: Mutex<Option<Child>>,
 }
+
+/// The error when a cancel arrives after [`Cancel::lock`].
+pub const LOCKED: &str = "the last step has started and cannot be stopped; setup will finish";
 
 impl Cancel {
     /// Mark the run cancelled and kill its child if it has started. A cancel
     /// that arrives before the spawn is honoured as soon as the child exists.
     /// An error means the child could not be killed: it may still be running,
-    /// and the run reports its real outcome when it ends.
+    /// and the run reports its real outcome when it ends. After [`Cancel::lock`]
+    /// a cancel is refused with [`LOCKED`] and changes nothing.
     pub fn cancel(&self) -> Result<(), String> {
+        if self.locked.load(Ordering::SeqCst) {
+            return Err(LOCKED.to_owned());
+        }
         self.cancelled.store(true, Ordering::SeqCst);
         match self.slot().as_mut() {
             Some(child) => self.kill(child),
             None => Ok(()),
         }
+    }
+
+    /// Refuse any further cancel: the caller is about to run a step that must
+    /// finish once it starts.
+    pub fn lock(&self) {
+        self.locked.store(true, Ordering::SeqCst);
+    }
+
+    /// How many children have been spawned so far under this cancel.
+    pub fn spawn_count(&self) -> u64 {
+        self.spawns.load(Ordering::SeqCst)
     }
 
     fn kill(&self, child: &mut Child) -> Result<(), String> {
@@ -88,6 +112,7 @@ pub fn run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
+    cancel.spawns.fetch_add(1, Ordering::SeqCst);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     {
@@ -246,6 +271,29 @@ mod tests {
         assert_eq!(
             run(&argv(&["sleep", "30"]), &[], &cancel, &mut |_, _| {}),
             Err(CANCELLED.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_cancel_before_the_spawn_starts_no_command() {
+        let cancel = Cancel::default();
+        cancel.cancel().unwrap();
+        let before = cancel.spawn_count();
+        let result = run(&["true".to_owned()], &[], &cancel, &mut |_, _| {});
+        assert_eq!(result, Err(CANCELLED.to_owned()));
+        assert_eq!(cancel.spawn_count(), before, "no child was spawned");
+    }
+
+    #[test]
+    fn a_locked_step_refuses_cancel_and_finishes() {
+        let cancel = Cancel::default();
+        cancel.lock();
+        assert_eq!(cancel.cancel(), Err(LOCKED.to_owned()));
+        assert!(!cancel.is_cancelled(), "a refused cancel changes nothing");
+        let status = run(&["true".to_owned()], &[], &cancel, &mut |_, _| {});
+        assert!(
+            status.is_ok(),
+            "the locked command runs to its end: {status:?}"
         );
     }
 }

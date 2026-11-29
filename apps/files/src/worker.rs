@@ -164,6 +164,39 @@ impl Operation {
     }
 
     /// The same operation with a different conflict policy (after asking).
+    /// The same operation without the sources in `done`: a retry covers only
+    /// the entries a conflict left undone.
+    pub fn without_sources(&self, done: &[PathBuf]) -> Self {
+        let keep = |sources: &[PathBuf]| -> Vec<PathBuf> {
+            sources
+                .iter()
+                .filter(|source| !done.contains(source))
+                .cloned()
+                .collect()
+        };
+        match self.clone() {
+            Self::Copy {
+                sources,
+                dest,
+                conflict,
+            } => Self::Copy {
+                sources: keep(&sources),
+                dest,
+                conflict,
+            },
+            Self::Move {
+                sources,
+                dest,
+                conflict,
+            } => Self::Move {
+                sources: keep(&sources),
+                dest,
+                conflict,
+            },
+            other => other,
+        }
+    }
+
     pub fn with_conflict(&self, policy: Conflict) -> Self {
         match self.clone() {
             Self::Copy { sources, dest, .. } => Self::Copy {

@@ -296,10 +296,13 @@ pub enum Rollback {
     /// Every change was undone, named in the order they were undone.
     Undone(Vec<&'static str>),
     /// An undo step failed and no later one ran. `undone` names the changes
-    /// undone before it; `remains` names every change still in place, the
-    /// failed one first; `error` is the tool's last line.
+    /// undone before it; `unverified` names the failed step's change, whose
+    /// state is not known (the tool refused, so it may or may not have made
+    /// the change); `remains` names the changes after it, which were never
+    /// attempted and are still in place; `error` is the tool's last line.
     Failed {
         undone: Vec<&'static str>,
+        unverified: &'static str,
         remains: Vec<&'static str>,
         error: String,
     },
@@ -325,12 +328,13 @@ pub fn roll_back(
     let mut undone = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         if let Err(error) = run(&step.argv) {
-            let remains = steps[index..]
+            let remains = steps[index + 1..]
                 .iter()
                 .map(|step| step.change.done())
                 .collect();
             return Rollback::Failed {
                 undone,
+                unverified: step.change.done(),
                 remains,
                 error,
             };
@@ -878,7 +882,8 @@ mod rollback_tests {
             outcome,
             Rollback::Failed {
                 undone: Vec::new(),
-                remains: vec!["Flathub added", "Flatpak installed"],
+                unverified: "Flathub added",
+                remains: vec!["Flatpak installed"],
                 error: "pkexec exited with status 1: E: refused".to_owned(),
             }
         );
@@ -904,7 +909,8 @@ mod rollback_tests {
             outcome,
             Rollback::Failed {
                 undone: vec!["Flathub removed"],
-                remains: vec!["Flatpak installed"],
+                unverified: "Flatpak installed",
+                remains: Vec::new(),
                 error: "dnf exited with status 1: no match".to_owned(),
             }
         );

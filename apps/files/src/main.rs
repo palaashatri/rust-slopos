@@ -1085,9 +1085,30 @@ impl FilesApp {
 
     fn finish(&mut self, done: Finished) {
         self.running = None;
-        match done.result {
+        // A conflict after some entries committed: those are not asked about or
+        // retried. Their cut items leave the clipboard, and the question covers
+        // only the rest.
+        let (result, operation) = match done.result {
+            Err(OpError::ExistsAfter(path, committed)) => {
+                if let Operation::Move { .. } = done.operation {
+                    if let Some((clip, true)) = self.clipboard.clone() {
+                        let remaining: Vec<PathBuf> = clip
+                            .into_iter()
+                            .filter(|p| !committed.contains(p))
+                            .collect();
+                        self.clipboard = (!remaining.is_empty()).then_some((remaining, true));
+                    }
+                }
+                (
+                    Err(OpError::Exists(path)),
+                    done.operation.without_sources(&committed),
+                )
+            }
+            other => (other, done.operation),
+        };
+        match result {
             Ok(paths) => {
-                if let Operation::Move { sources, .. } = &done.operation {
+                if let Operation::Move { sources, .. } = &operation {
                     // Only the cut items this move actually moved leave the file
                     // clipboard. Items it skipped stay on it, and a move of other
                     // items (a drag) leaves a pending cut alone.
@@ -1107,13 +1128,10 @@ impl FilesApp {
                     }
                 }
                 self.select_after = paths;
-                self.set_status(format!("{} finished", done.operation.verb()));
+                self.set_status(format!("{} finished", operation.verb()));
             }
             Err(OpError::Exists(path))
-                if matches!(
-                    done.operation,
-                    Operation::Copy { .. } | Operation::Move { .. }
-                ) =>
+                if matches!(operation, Operation::Copy { .. } | Operation::Move { .. }) =>
             {
                 let name = path
                     .file_name()
@@ -1128,15 +1146,10 @@ impl FilesApp {
                 );
                 dialog.set_default(2);
                 dialog.layout(self.window);
-                self.dialog = Some((dialog, Pending::Conflict(done.operation)));
+                self.dialog = Some((dialog, Pending::Conflict(operation)));
             }
-            Err(OpError::Cancelled) => {
-                self.set_status(format!("{} cancelled", done.operation.verb()))
-            }
-            Err(error) => self.message(
-                &format!("{} failed", done.operation.verb()),
-                &error.to_string(),
-            ),
+            Err(OpError::Cancelled) => self.set_status(format!("{} cancelled", operation.verb())),
+            Err(error) => self.message(&format!("{} failed", operation.verb()), &error.to_string()),
         }
         self.refresh_listing();
     }
@@ -2605,6 +2618,76 @@ mod tests {
             .position(|place| place.unavailable)
             .unwrap();
         assert!(!app.sidebar.selection().contains(&unavailable));
+    }
+
+    #[test]
+    fn a_failed_open_restarts_a_partial_listing_on_screen_and_leaves_a_complete_one() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let current = app.state.current.clone();
+        let other = dir.path().join("Folder");
+        let failure = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        let superseded = PendingScan {
+            seq: 99,
+            path: other.clone(),
+            mode: Navigation::New,
+            started: false,
+        };
+        // The folder on screen is still a partial listing when the open fails.
+        app.state.begin(current.clone(), Navigation::Refresh);
+        app.state.more = true;
+        app.pending_scan = None;
+        app.scan_failed(&superseded, &failure);
+        let restarted = app
+            .pending_scan
+            .clone()
+            .expect("the displayed folder is read again");
+        assert_eq!(restarted.path, current, "the folder on screen is restarted");
+        assert_eq!(restarted.mode, Navigation::Refresh);
+
+        // A complete listing is left as it is: nothing is re-read.
+        app.pending_scan = None;
+        app.state.more = false;
+        app.scan_failed(&superseded, &failure);
+        assert!(
+            app.pending_scan.is_none(),
+            "a complete listing is not re-read"
+        );
+    }
+
+    #[test]
+    fn a_conflict_mid_batch_asks_only_about_the_entries_left() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.png");
+        let dest = dir.path().join("Folder");
+        app.clipboard = Some((vec![a.clone(), b.clone()], true));
+        app.finish(worker::Finished {
+            operation: worker::Operation::Move {
+                sources: vec![a.clone(), b.clone()],
+                dest: dest.clone(),
+                conflict: Conflict::Ask,
+            },
+            result: Err(OpError::ExistsAfter(dest.join("b.png"), vec![a.clone()])),
+        });
+        assert_eq!(
+            app.clipboard,
+            Some((vec![b.clone()], true)),
+            "the committed cut item left"
+        );
+        match &app.dialog {
+            Some((_, Pending::Conflict(worker::Operation::Move { sources, .. }))) => {
+                assert_eq!(
+                    sources,
+                    &vec![b],
+                    "the question covers only the entries left"
+                );
+            }
+            _ => panic!("the conflict question is open for the remaining entries"),
+        }
     }
 
     #[test]

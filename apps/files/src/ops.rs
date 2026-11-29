@@ -49,6 +49,10 @@ pub enum OpError {
     TooBig(PathBuf, String),
     #[error("“{}” is not an archive Files can open: {1}", .0.display())]
     NotArchive(PathBuf, String),
+    /// A conflict arose after some entries of a batch were committed. `.1` names
+    /// the sources already done, so the retry covers only the rest.
+    #[error("“{}” already exists", .0.display())]
+    ExistsAfter(PathBuf, Vec<PathBuf>),
     #[error("“{}” needs more memory than Files allows: {1}", .0.display())]
     ResourceLimit(PathBuf, String),
 }
@@ -422,6 +426,14 @@ fn preflight_conflicts(
     Ok(())
 }
 
+/// A conflict in the middle of a batch: report the sources committed so far.
+fn exists_after(error: OpError, done: &[PathBuf]) -> OpError {
+    match error {
+        OpError::Exists(target) if !done.is_empty() => OpError::ExistsAfter(target, done.to_vec()),
+        other => other,
+    }
+}
+
 /// Copy `sources` into `dest_dir`. Returns the paths created.
 pub fn copy_into(
     sources: &[PathBuf],
@@ -437,8 +449,11 @@ pub fn copy_into(
     job.total_bytes.store(total, Ordering::Relaxed);
     preflight_conflicts(sources, dest_dir, conflict, false)?;
     let mut created = Vec::new();
+    let mut done: Vec<PathBuf> = Vec::new();
     for source in sources {
-        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)? else {
+        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)
+            .map_err(|error| exists_after(error, &done))?
+        else {
             continue;
         };
         let name = target
@@ -450,8 +465,9 @@ pub fn copy_into(
             let _ = delete_permanently(&partial);
             return Err(error);
         }
-        commit(&partial, &target, replace)?;
+        commit(&partial, &target, replace).map_err(|error| exists_after(error, &done))?;
         created.push(target);
+        done.push(source.clone());
     }
     Ok(created)
 }
@@ -466,14 +482,18 @@ pub fn move_into(
 ) -> OpResult<Vec<PathBuf>> {
     preflight_conflicts(sources, dest_dir, conflict, true)?;
     let mut moved = Vec::new();
+    let mut done: Vec<PathBuf> = Vec::new();
     for source in sources {
-        job.check()?;
-        refuse_into_itself(source, dest_dir)?;
+        job.check().map_err(|error| exists_after(error, &done))?;
+        refuse_into_itself(source, dest_dir).map_err(|error| exists_after(error, &done))?;
         if source.parent() == Some(dest_dir) {
             moved.push(source.clone());
+            done.push(source.clone());
             continue;
         }
-        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)? else {
+        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)
+            .map_err(|error| exists_after(error, &done))?
+        else {
             continue;
         };
         let same_device = match (fs::symlink_metadata(source), fs::metadata(dest_dir)) {
@@ -485,11 +505,12 @@ pub fn move_into(
             match rename_no_replace(source, &target) {
                 Ok(()) => {
                     moved.push(target);
+                    done.push(source.clone());
                     continue;
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
                 Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {
-                    return Err(OpError::Exists(target))
+                    return Err(exists_after(OpError::Exists(target), &done))
                 }
                 Err(error) => return Err(io_error(source)(error)),
             }
@@ -504,9 +525,10 @@ pub fn move_into(
             let _ = delete_permanently(&partial);
             return Err(error);
         }
-        commit(&partial, &target, replace)?;
+        commit(&partial, &target, replace).map_err(|error| exists_after(error, &done))?;
         delete_permanently(source)?;
         moved.push(target);
+        done.push(source.clone());
     }
     Ok(moved)
 }
@@ -597,6 +619,25 @@ mod tests {
         assert_eq!(job.fraction(), Some(1.0));
         // No partial leftovers.
         assert_eq!(names(dst.path()), ["tree"]);
+    }
+
+    #[test]
+    fn a_conflict_after_a_commit_carries_the_committed_sources() {
+        // Before anything is committed a conflict is a plain Exists; once a
+        // source has been committed it carries that source, so the retry skips it.
+        let target = PathBuf::from("/dst/b.txt");
+        let done = [PathBuf::from("/src/a.txt")];
+        assert!(matches!(
+            exists_after(OpError::Exists(target.clone()), &[]),
+            OpError::Exists(_)
+        ));
+        match exists_after(OpError::Exists(target.clone()), &done) {
+            OpError::ExistsAfter(path, committed) => {
+                assert_eq!(path, target);
+                assert_eq!(committed, done.to_vec());
+            }
+            other => panic!("expected ExistsAfter, got {other:?}"),
+        }
     }
 
     #[test]
