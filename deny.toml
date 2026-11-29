@@ -8,6 +8,14 @@ yanked = "deny"
 # (checked against the 0.18 sources). Remove this entry when GTK 3 is removed.
 ignore = [
   { id = "RUSTSEC-2024-0429", reason = "glib 0.18 is pinned by the GTK 3 bindings; the unsound VariantStrIter / array_iter_str API is not called from the dependency graph; the fix needs GTK 4 bindings" },
+  # users is pulled in by the pam crate (the lock screen's PAM client, with
+  # default features). pam calls it only in Client::open_session, to fill in
+  # USER, LOGNAME and HOME. The lock screen calls authenticate and acct_mgmt
+  # only, and no workspace crate calls the group listing that the advisory
+  # covers. pam-client (the MPL-2.0 alternative) is not on the license list.
+  # Remove these entries when pam stops depending on users.
+  { id = "RUSTSEC-2025-0040", reason = "users via pam (lock screen); affected group listing is not called; no patched users version" },
+  { id = "RUSTSEC-2023-0040", reason = "users via pam (lock screen); unmaintained; see RUSTSEC-2025-0040" },
 ]
 
 [bans]
