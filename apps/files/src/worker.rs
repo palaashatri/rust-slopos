@@ -94,8 +94,13 @@ fn stream_folder(
     let mut lister = match model::Lister::open(path) {
         Ok(lister) => lister,
         Err(error) => {
+            // Send before waking, as the page path does: a wake that arrives
+            // first would find no result and nothing would wake again.
+            if tx.send((seq, path.to_path_buf(), Err(error))).is_err() {
+                return false;
+            }
             wake(slot);
-            return tx.send((seq, path.to_path_buf(), Err(error))).is_ok();
+            return true;
         }
     };
     loop {
