@@ -12,6 +12,7 @@ slopos-core = { path = "../slopos-core" }
 thiserror.workspace = true
 tokio.workspace = true
 zbus.workspace = true
+async-io.workspace = true
 x11rb.workspace = true
 
 [dev-dependencies]
