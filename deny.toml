@@ -1,5 +1,14 @@
 [advisories]
 yanked = "deny"
+# RUSTSEC-2024-0429 is accepted, with its reason recorded here. The fix needs
+# glib >= 0.20, whose GTK bindings are GTK 4; the GTK 3 crates (glib 0.18) are
+# the legacy shell, which the roadmap replaces rather than ports. The unsound
+# API, glib's VariantStrIter / Variant::array_iter_str, is not called by any
+# workspace crate or by the gio/gtk/gdk/pango/cairo binding crates in the graph
+# (checked against the 0.18 sources). Remove this entry when GTK 3 is removed.
+ignore = [
+  { id = "RUSTSEC-2024-0429", reason = "glib 0.18 is pinned by the GTK 3 bindings; the unsound VariantStrIter / array_iter_str API is not called from the dependency graph; the fix needs GTK 4 bindings" },
+]
 
 [bans]
 multiple-versions = "warn"
