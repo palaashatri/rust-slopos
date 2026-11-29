@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use futures::StreamExt;
 use slopos_core::{capability::Availability, ipc::IpcObjectPath};
 use thiserror::Error;
 use tokio::{sync::mpsc, time::timeout};
@@ -259,16 +260,29 @@ impl BluetoothClient {
             .map_err(|_| BluetoothError::Timeout)?
     }
 
+    /// Snapshots as BlueZ changes: a property change, objects added or removed,
+    /// or BlueZ starting or stopping. Waits for those signals; it does not poll.
+    /// Sends a snapshot only when the adapters, devices or availability changed.
     pub fn watch(&self) -> BluetoothEventStream {
         let client = self.clone();
         let (sender, receiver) = mpsc::channel(4);
         tokio::spawn(async move {
+            // The signals come on the client's own connection, so the watch sees the bus
+            // the client was built for. The snapshot calls share that connection.
+            let signals_connection = client.connection.clone();
+            let mut changes =
+                match crate::signals::service_changes(&signals_connection, SERVICE).await {
+                    Ok(changes) => Box::pin(changes),
+                    Err(error) => {
+                        let _ = sender
+                            .send(Err(BluetoothError::MissingService(error)))
+                            .await;
+                        return;
+                    }
+                };
             let mut previous: Option<BluetoothSnapshot> = None;
             let mut unavailable = false;
-            let mut tick = tokio::time::interval(Duration::from_secs(2));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                tick.tick().await;
                 let result = client.snapshot().await;
                 let changed = match (&previous, &result) {
                     (_, Err(_)) => !unavailable,
@@ -288,6 +302,9 @@ impl BluetoothClient {
                     if sender.send(result).await.is_err() {
                         break;
                     }
+                }
+                if changes.next().await.is_none() {
+                    break;
                 }
             }
         });
@@ -1220,6 +1237,76 @@ mod tests {
             missing.availability(),
             Availability::MissingService,
             "{missing:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bluetooth_watch_reports_bluez_loss_instead_of_the_last_snapshot() {
+        let mut daemon = BusDaemon(
+            Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut address = String::new();
+        std::io::BufReader::new(daemon.0.stdout.as_mut().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let flag = |value| Arc::new(std::sync::atomic::AtomicBool::new(value));
+        let bluez = zbus::connection::Builder::address(address.trim())
+            .unwrap()
+            .name(SERVICE)
+            .unwrap()
+            .serve_at(
+                ROOT,
+                BluezFixture {
+                    removed: flag(true),
+                    powered: flag(true),
+                    discovering: flag(false),
+                    paired: flag(false),
+                    trusted: flag(false),
+                    connected: flag(false),
+                },
+            )
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let client = BluetoothClient {
+            connection: zbus::connection::Builder::address(address.trim())
+                .unwrap()
+                .build()
+                .await
+                .unwrap(),
+            revision: Arc::new(AtomicU64::new(0)),
+            pairings: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        };
+        let mut updates = client.watch();
+        let first = timeout(Duration::from_secs(3), updates.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.adapters.len(), 1);
+
+        drop(bluez);
+        let error = timeout(Duration::from_secs(6), async {
+            loop {
+                match updates.next().await {
+                    Some(Err(error)) => break error,
+                    Some(Ok(_)) => continue,
+                    None => panic!("watch stream ended without reporting the loss"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            error.availability(),
+            Availability::MissingService,
+            "{error:?}"
         );
     }
 

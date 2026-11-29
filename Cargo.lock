@@ -3628,9 +3628,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "slopos-screenshot"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "env_logger",
+ "image",
+ "slopos-ui",
+ "tempfile",
+ "thiserror 1.0.69",
+ "x11rb",
+]
+
+[[package]]
 name = "slopos-services"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "futures",
  "libc",
  "slopos-core",
@@ -3710,6 +3724,17 @@ dependencies = [
  "slopos-ui",
  "tempfile",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "slopos-system-monitor"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "libc",
+ "log",
+ "slopos-ui",
+ "tempfile",
 ]
 
 [[package]]

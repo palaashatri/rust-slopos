@@ -102,7 +102,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-volume-mixer)
+BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-volume-mixer slopos-screenshot slopos-system-monitor)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
@@ -116,7 +116,7 @@ install -Dm755 scripts/start-slopos-browser "$PREFIX/bin/start-slopos-browser"
 install -Dm755 scripts/install-browser-theme.sh "$PREFIX/bin/install-browser-theme.sh"
 install -Dm755 scripts/slopos-appearance "$PREFIX/bin/slopos-appearance"
 install -Dm755 scripts/slopos-recovery.sh "$PREFIX/bin/slopos-recovery"
-for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-volume-mixer; do
+for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-volume-mixer slopos-screenshot slopos-system-monitor; do
   install -Dm644 "packaging/$entry.desktop" "$PREFIX/share/applications/$entry.desktop"
 done
 
@@ -204,6 +204,7 @@ mkdir -p "$PREFIX/share/slopos-i/browser"
 cp -a packaging/browser/chromium "$PREFIX/share/slopos-i/browser/chromium"
 cp -a packaging/browser/firefox "$PREFIX/share/slopos-i/browser/firefox"
 install -Dm644 assets/slopos-logo.png "$PREFIX/share/slopos-i/slopos-logo.png"
+install -Dm644 assets/icons/notification.png "$PREFIX/share/slopos-i/icons/notification.png"
 
 if [[ $WITH_GREETER -eq 1 ]]; then
   if [[ "$DISTRO" == "arch" ]]; then
@@ -233,7 +234,9 @@ Binaries:
   $PREFIX/bin/slopos-media
   $PREFIX/bin/slopos-control-panels
   $PREFIX/bin/slopos-software
+  $PREFIX/bin/slopos-system-monitor
   $PREFIX/bin/slopos-volume-mixer
+  $PREFIX/bin/slopos-screenshot
   $PREFIX/bin/start-slopos-i
   $PREFIX/bin/slopos-appearance
   $PREFIX/bin/slopos-recovery

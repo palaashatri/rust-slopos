@@ -79,6 +79,10 @@ pub enum Event {
     CloseRequested,
     /// A timer started with [`crate::platform::Control::start_timer`] fired.
     Timer(u64),
+    /// The window was mapped (`true`) or unmapped (`false`): shown, hidden,
+    /// minimised or moved off the current workspace. An app that samples
+    /// something periodically stops while it is `false`.
+    Visibility(bool),
     /// Another thread called [`crate::platform::Proxy::wake`].
     Wake,
     /// An assistive technology asked for an action on a node.
@@ -110,6 +114,12 @@ pub enum Event {
         keysym: u32,
         modifiers: Modifiers,
     },
+    /// Composition or committed text from the input method (IBus). Text
+    /// fields apply it through [`crate::controls::text_field::TextField::handle`].
+    InputMethod(crate::input_method::InputMethodEvent),
+    /// Whether the input method is in use for this window. Sent once at
+    /// start-up, and again when the input method daemon disconnects.
+    InputMethodStatus(crate::input_method::InputMethodStatus),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
