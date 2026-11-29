@@ -377,7 +377,7 @@ pub fn extract(archive: &Path, job: &Job) -> OpResult<PathBuf> {
             flate2::read::MultiGzDecoder::new(BufReader::new(reader)),
             &mut unpacker,
         ),
-        Format::TarZst => match ruzstd::StreamingDecoder::new(BufReader::new(reader)) {
+        Format::TarZst => match ruzstd::decoding::StreamingDecoder::new(BufReader::new(reader)) {
             Ok(decoder) => unpack_tar(decoder, &mut unpacker),
             Err(error) => Err(OpError::NotArchive(archive.to_owned(), error.to_string())),
         },
