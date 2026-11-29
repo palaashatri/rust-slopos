@@ -83,6 +83,12 @@ impl Button {
         }
     }
 
+    /// Forget a press in progress, so a release does not activate the button
+    /// (used when the same button takes on another action).
+    pub fn reset_press(&mut self) {
+        self.pressed = false;
+    }
+
     pub fn handle(&mut self, event: &Event) -> ButtonOutcome {
         if !self.enabled {
             return ButtonOutcome::Ignored;
@@ -255,6 +261,22 @@ mod tests {
         assert_eq!(button.plate_state(), ButtonPlateState::Pressed);
         assert_eq!(button.handle(&release(20, 15)), ButtonOutcome::Activated);
         assert_eq!(button.plate_state(), ButtonPlateState::Rest);
+    }
+
+    #[test]
+    fn a_press_taken_back_by_reset_does_not_activate_on_release() {
+        let mut button = Button::new(1, "Save", ButtonPlateVariant::Regular).at(10, 10);
+        assert_eq!(button.handle(&press(20, 15)), ButtonOutcome::Changed);
+        button.reset_press();
+        assert_eq!(button.plate_state(), ButtonPlateState::Rest);
+        assert_ne!(
+            button.handle(&release(20, 15)),
+            ButtonOutcome::Activated,
+            "a release after a reset is not a click"
+        );
+        // A fresh press and release still activates it.
+        button.handle(&press(20, 15));
+        assert_eq!(button.handle(&release(20, 15)), ButtonOutcome::Activated);
     }
 
     #[test]

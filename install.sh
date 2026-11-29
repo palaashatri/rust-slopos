@@ -7,6 +7,7 @@ CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/slopos-i/c
 export CARGO_TARGET_DIR
 
 PREFIX="${PREFIX:-/usr/local}"
+SYSCONFDIR="${SYSCONFDIR:-/etc}"
 XSESSION_DIR="${XSESSION_DIR:-/usr/share/xsessions}"
 NO_DEPS=0
 NO_BUILD=0
@@ -16,13 +17,14 @@ DISTRO="auto"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) PREFIX="$2"; shift 2 ;;
+    --sysconfdir) SYSCONFDIR="$2"; shift 2 ;;
     --no-deps) NO_DEPS=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --with-greeter) WITH_GREETER=1; shift ;;
     --distro) DISTRO="$2"; shift 2 ;;
     -h|--help)
       cat <<EOF
-Usage: sudo ./install.sh [--prefix /usr/local] [--no-deps] [--no-build]
+Usage: sudo ./install.sh [--prefix /usr/local] [--sysconfdir /etc] [--no-deps] [--no-build]
                          [--with-greeter] [--distro auto|arch|ubuntu]
 
 Installs the X11-only SLOPOS-I desktop.
@@ -57,7 +59,7 @@ if [[ "$DISTRO" != "arch" && "$DISTRO" != "ubuntu" ]]; then
   exit 2
 fi
 
-for install_path_name in PREFIX XSESSION_DIR; do
+for install_path_name in PREFIX XSESSION_DIR SYSCONFDIR; do
   install_path_value="${!install_path_name}"
   case "$install_path_value" in
     /*) ;;
@@ -102,7 +104,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor)
+BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-lock slopos-portal slopos-file-chooser slopos-screenshot)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
@@ -112,11 +114,28 @@ for name in "${BINARIES[@]}"; do
   install -Dm755 "$src" "$PREFIX/bin/$name"
 done
 install -Dm755 scripts/start-slopos-i "$PREFIX/bin/start-slopos-i"
+# The lock checks passwords through PAM service slopos-lock; without this file
+# slopos-lock refuses to cover the screen.
+if [[ "$DISTRO" == "arch" ]]; then
+  install -Dm644 packaging/pam/slopos-lock.arch "$SYSCONFDIR/pam.d/slopos-lock"
+else
+  install -Dm644 packaging/pam/slopos-lock.debian "$SYSCONFDIR/pam.d/slopos-lock"
+fi
 install -Dm755 scripts/start-slopos-browser "$PREFIX/bin/start-slopos-browser"
 install -Dm755 scripts/install-browser-theme.sh "$PREFIX/bin/install-browser-theme.sh"
 install -Dm755 scripts/slopos-appearance "$PREFIX/bin/slopos-appearance"
 install -Dm755 scripts/slopos-recovery.sh "$PREFIX/bin/slopos-recovery"
-for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor; do
+# The FileChooser backend: routing config, D-Bus activation and the portal descriptor.
+install -Dm644 packaging/slopos-portals.conf "$PREFIX/share/xdg-desktop-portal/slopos-portals.conf"
+# The D-Bus service starts the portal binary from this prefix, so its Exec line
+# is written for the prefix. Package installs keep the packaged /usr/bin path.
+service_tmp="$(mktemp)"
+sed "s|^Exec=.*|Exec=$PREFIX/bin/slopos-portal|" packaging/org.freedesktop.impl.portal.desktop.slopos.service > "$service_tmp"
+install -Dm644 "$service_tmp" "$PREFIX/share/dbus-1/services/org.freedesktop.impl.portal.desktop.slopos.service"
+rm -f "$service_tmp"
+# xdg-desktop-portal loads .portal descriptors from its data directory (usually /usr/share), not from PREFIX.
+install -Dm644 packaging/slopos.portal "/usr/share/xdg-desktop-portal/portals/slopos.portal"
+for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-screenshot slopos-text-editor; do
   install -Dm644 "packaging/$entry.desktop" "$PREFIX/share/applications/$entry.desktop"
 done
 
@@ -204,6 +223,7 @@ mkdir -p "$PREFIX/share/slopos-i/browser"
 cp -a packaging/browser/chromium "$PREFIX/share/slopos-i/browser/chromium"
 cp -a packaging/browser/firefox "$PREFIX/share/slopos-i/browser/firefox"
 install -Dm644 assets/slopos-logo.png "$PREFIX/share/slopos-i/slopos-logo.png"
+install -Dm644 assets/icons/notification.png "$PREFIX/share/slopos-i/icons/notification.png"
 
 if [[ $WITH_GREETER -eq 1 ]]; then
   if [[ "$DISTRO" == "arch" ]]; then
@@ -236,7 +256,10 @@ Binaries:
   $PREFIX/bin/slopos-system-monitor
   $PREFIX/bin/slopos-volume-mixer
   $PREFIX/bin/slopos-text-editor
+  $PREFIX/bin/slopos-lock
+  $PREFIX/bin/slopos-screenshot
   $PREFIX/bin/start-slopos-i
+  $SYSCONFDIR/pam.d/slopos-lock
   $PREFIX/bin/slopos-appearance
   $PREFIX/bin/slopos-recovery
 

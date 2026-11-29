@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential dpkg-dev debhelper cargo pkg-config \
-            libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev libssl-dev libdbus-1-dev \
+            libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev libssl-dev libdbus-1-dev libpam0g-dev libclang-dev \
             gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good
       - name: Stage canonical Debian build metadata
         shell: bash
@@ -90,6 +90,7 @@ jobs:
             './usr/share/applications/slopos-software.desktop'
             './usr/share/applications/slopos-volume-mixer.desktop'
             './usr/bin/slopos-software'
+            './usr/bin/slopos-files'
             './usr/bin/slopos-volume-mixer'
             './usr/share/slopos-i/openbox/rc.xml'
             './usr/share/slopos-i/openbox/rc-graphite.xml'
@@ -118,7 +119,7 @@ jobs:
           root="$RUNNER_TEMP/slopos-deb-root"
           mkdir -p "$root"
           dpkg-deb --extract artifacts/debian-package/slopos-i.deb "$root"
-          for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-text-editor slopos-catalogue slopos-settings start-slopos-i start-slopos-browser slopos-appearance slopos-recovery; do
+          for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-text-editor slopos-catalogue slopos-settings start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-files; do
             test -x "$root/usr/bin/$binary"
           done
           grep -Fqx platinum "$root/usr/share/slopos-i/recovery/appearance"

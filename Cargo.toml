@@ -14,6 +14,7 @@ members = [
     "crates/slopos-topbar",
     "crates/slopos-desktop",
     "crates/slopos-mixer",
+    "crates/slopos-portal",
     "apps/calculator",
     "apps/image-viewer",
     "apps/software",
@@ -23,6 +24,8 @@ members = [
     "apps/volume-mixer",
     "apps/terminal",
     "apps/text-editor",
+    "apps/polkit-agent",
+    "apps/screenshot",
     "apps/system-monitor",
 ]
 
@@ -48,11 +51,14 @@ thiserror = "1"
 log = "0.4"
 env_logger = "0.11"
 zbus = "4.0"
+async-io = "2.6"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 image = { version = "0.25", default-features = false }
 futures = "0.3"
 libc = "0.2"
+zeroize = "1"
+pam = "0.8"
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
