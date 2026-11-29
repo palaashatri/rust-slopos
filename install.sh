@@ -102,7 +102,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer)
+BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-portal slopos-file-chooser)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
@@ -116,6 +116,10 @@ install -Dm755 scripts/start-slopos-browser "$PREFIX/bin/start-slopos-browser"
 install -Dm755 scripts/install-browser-theme.sh "$PREFIX/bin/install-browser-theme.sh"
 install -Dm755 scripts/slopos-appearance "$PREFIX/bin/slopos-appearance"
 install -Dm755 scripts/slopos-recovery.sh "$PREFIX/bin/slopos-recovery"
+# The FileChooser backend: routing config, D-Bus activation and the portal descriptor.
+install -Dm644 packaging/slopos-portals.conf "$PREFIX/share/xdg-desktop-portal/slopos-portals.conf"
+install -Dm644 packaging/org.freedesktop.impl.portal.desktop.slopos.service "$PREFIX/share/dbus-1/services/org.freedesktop.impl.portal.desktop.slopos.service"
+install -Dm644 packaging/org.freedesktop.impl.portal.desktop.slopos.portal "$PREFIX/share/xdg-desktop-portal/portals/org.freedesktop.impl.portal.desktop.slopos.portal"
 for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer; do
   install -Dm644 "packaging/$entry.desktop" "$PREFIX/share/applications/$entry.desktop"
 done

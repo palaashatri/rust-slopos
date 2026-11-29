@@ -90,8 +90,11 @@ fn extension_in(name: &str, extensions: &[String]) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChooserEntry {
+    /// The name shown and matched, lossy for names that are not UTF-8.
     pub name: String,
     pub is_dir: bool,
+    /// The entry's real path, so a selection keeps the name's exact bytes.
+    pub path: PathBuf,
 }
 
 /// List `dir` for the chooser: sorted, hidden entries skipped. Files must be
@@ -120,7 +123,11 @@ pub fn list_entries(
             truncated = true;
             break;
         }
-        entries.push(ChooserEntry { name, is_dir });
+        entries.push(ChooserEntry {
+            name,
+            is_dir,
+            path: entry.path(),
+        });
     }
     entries.sort_by(|a, b| {
         b.is_dir
@@ -195,13 +202,19 @@ pub enum SaveTarget {
 }
 
 /// Classify the save target at `path` without writing anything. A dangling
-/// symlink counts as something a save would replace.
-pub fn classify_save_target(path: &Path) -> SaveTarget {
+/// symlink counts as something a save would replace. Only a path that is
+/// confirmed missing is `New`: any other error (such as permission denied)
+/// is returned, so the dialog can say so instead of saving blind.
+pub fn classify_save_target(path: &Path) -> io::Result<SaveTarget> {
     match fs::metadata(path) {
-        Ok(meta) if meta.is_dir() => SaveTarget::FolderInTheWay,
-        Ok(_) => SaveTarget::Replace,
-        Err(_) if fs::symlink_metadata(path).is_ok() => SaveTarget::Replace,
-        Err(_) => SaveTarget::New,
+        Ok(meta) if meta.is_dir() => Ok(SaveTarget::FolderInTheWay),
+        Ok(_) => Ok(SaveTarget::Replace),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
+            Ok(_) => Ok(SaveTarget::Replace),
+            Err(link) if link.kind() == io::ErrorKind::NotFound => Ok(SaveTarget::New),
+            Err(link) => Err(link),
+        },
+        Err(error) => Err(error),
     }
 }
 
@@ -273,14 +286,16 @@ impl FileChooser {
         Self::build(id, title, dir, ChooserKind::Open, multiple, filters, None)
     }
 
-    /// A dialog that chooses a folder.
-    pub fn select_folder(id: u64, title: &str, dir: &Path) -> Self {
+    /// A dialog that chooses a folder. With `multiple`, several folders in
+    /// the shown folder can be selected; with none selected, the shown folder
+    /// is the answer.
+    pub fn select_folder(id: u64, title: &str, dir: &Path, multiple: bool) -> Self {
         Self::build(
             id,
             title,
             dir,
             ChooserKind::OpenFolder,
-            false,
+            multiple,
             Vec::new(),
             None,
         )
@@ -359,6 +374,7 @@ impl FileChooser {
             bounds: Rect::default(),
             accept_label: accept_label.to_owned(),
         };
+        chooser.list.multiple = multiple;
         if let Some(name) = suggested_name {
             chooser.name.set_text(name);
         }
@@ -393,6 +409,11 @@ impl FileChooser {
         self.name.text()
     }
 
+    /// The index of the active filter (0 when there are none).
+    pub fn active_filter_index(&self) -> usize {
+        self.active_filter
+    }
+
     /// The active filter's label, if there are filters.
     pub fn filter_label(&self) -> Option<&str> {
         self.filters
@@ -416,7 +437,18 @@ impl FileChooser {
         self.relist();
     }
 
+    /// The filter button names the active filter, so the listing's filter is
+    /// visible and exposed to assistive technology.
+    fn sync_filter_label(&mut self) {
+        let label = match self.filter_label() {
+            Some(label) => format!("Filter: {label}"),
+            None => "Filter".to_owned(),
+        };
+        self.filter_button.label = label;
+    }
+
     fn relist(&mut self) {
+        self.sync_filter_label();
         let filter = self.filters.get(self.active_filter).cloned();
         let accepts = |name: &str| filter.as_ref().is_none_or(|f| f.accepts(name));
         let dirs_only = self.kind == ChooserKind::OpenFolder;
@@ -451,12 +483,16 @@ impl FileChooser {
         let Some(entry) = self.entries.get(index).cloned() else {
             return ChooserOutcome::Changed;
         };
-        let path = self.dir.join(&entry.name);
         if entry.is_dir {
-            self.navigate(&path);
+            self.navigate(&entry.path);
             ChooserOutcome::Changed
+        } else if self.kind == ChooserKind::Save {
+            // A file picked in a save dialog is a name to save: it goes through
+            // the same checks and overwrite question as a typed name.
+            self.name.set_text(&entry.name);
+            self.request_save()
         } else {
-            ChooserOutcome::Chosen(path)
+            ChooserOutcome::Chosen(entry.path)
         }
     }
 
@@ -467,6 +503,9 @@ impl FileChooser {
         } else {
             self.dir.join(typed)
         };
+        if self.kind == ChooserKind::Save {
+            return self.save_typed_path(path);
+        }
         match fs::metadata(&path) {
             Ok(meta) if meta.is_dir() => {
                 self.navigate(&path);
@@ -482,6 +521,30 @@ impl FileChooser {
                 ChooserOutcome::Changed
             }
         }
+    }
+
+    /// A typed path in a save dialog: a folder is entered; anything else
+    /// names a file in its parent folder, saved through the usual checks.
+    fn save_typed_path(&mut self, path: PathBuf) -> ChooserOutcome {
+        if fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+            self.navigate(&path);
+            return ChooserOutcome::Changed;
+        }
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            self.status = Some(format!("{} is not a file name", path.display()));
+            return ChooserOutcome::Changed;
+        };
+        let parent = parent.to_path_buf();
+        if !fs::metadata(&parent).is_ok_and(|meta| meta.is_dir()) {
+            self.status = Some(format!("{} is not a folder", parent.display()));
+            return ChooserOutcome::Changed;
+        }
+        let name = name.to_string_lossy().into_owned();
+        if parent != self.dir {
+            self.navigate(&parent);
+        }
+        self.name.set_text(&name);
+        self.request_save()
     }
 
     fn go_up(&mut self) {
@@ -502,13 +565,42 @@ impl FileChooser {
     /// The accept button in browsing mode.
     fn accept(&mut self) -> ChooserOutcome {
         match self.kind {
-            ChooserKind::OpenFolder => ChooserOutcome::Chosen(self.dir.clone()),
+            ChooserKind::OpenFolder if self.multiple => self.accept_folders(),
+            ChooserKind::OpenFolder => self.accept_shown_folder(),
             ChooserKind::Save => self.request_save(),
             ChooserKind::Open if self.multiple => self.accept_selection(),
             ChooserKind::Open => match self.list.cursor() {
                 Some(index) => self.open_entry(index),
                 None => self.open_typed_path(),
             },
+        }
+    }
+
+    /// The shown folder is the answer, if it is still a folder when accepted.
+    fn accept_shown_folder(&mut self) -> ChooserOutcome {
+        if self.dir.is_dir() {
+            ChooserOutcome::Chosen(self.dir.clone())
+        } else {
+            self.status = Some(format!("{} is no longer a folder", self.dir.display()));
+            ChooserOutcome::Changed
+        }
+    }
+
+    /// The selected folders of a multiple-folder dialog; with none selected,
+    /// the shown folder, as in single-folder mode.
+    fn accept_folders(&mut self) -> ChooserOutcome {
+        let folders: Vec<PathBuf> = self
+            .list
+            .selection()
+            .into_iter()
+            .filter_map(|index| self.entries.get(index))
+            .filter(|entry| entry.is_dir)
+            .map(|entry| entry.path.clone())
+            .collect();
+        match folders.len() {
+            0 => self.accept_shown_folder(),
+            1 => ChooserOutcome::Chosen(folders.into_iter().next().unwrap_or_default()),
+            _ => ChooserOutcome::ChosenMany(folders),
         }
     }
 
@@ -523,7 +615,7 @@ impl FileChooser {
             .into_iter()
             .filter_map(|index| self.entries.get(index))
             .filter(|entry| !entry.is_dir)
-            .map(|entry| self.dir.join(&entry.name))
+            .map(|entry| entry.path.clone())
             .collect();
         match files.len() {
             0 => match self.list.cursor() {
@@ -542,7 +634,14 @@ impl FileChooser {
             return ChooserOutcome::Changed;
         }
         let target = self.dir.join(&name);
-        match classify_save_target(&target) {
+        let class = match classify_save_target(&target) {
+            Ok(class) => class,
+            Err(error) => {
+                self.status = Some(format!("Can't check “{name}”: {error}"));
+                return ChooserOutcome::Changed;
+            }
+        };
+        match class {
             SaveTarget::New => ChooserOutcome::Chosen(target),
             SaveTarget::Replace => {
                 self.status = None;
@@ -561,12 +660,14 @@ impl FileChooser {
     /// Cancel, so Enter does not replace by accident.
     fn enter_confirm(&mut self) {
         self.accept.label = "Replace".into();
+        self.accept.reset_press();
         self.rebuild_focus(self.id + ID_CANCEL);
     }
 
     fn leave_confirm(&mut self) {
         self.confirm = None;
         self.accept.label = self.accept_label.clone();
+        self.accept.reset_press();
         self.rebuild_focus(self.id + ID_NAME);
     }
 
@@ -635,8 +736,16 @@ impl FileChooser {
         let list_top = y + 60;
         let buttons_y = y + height as i32 - 32;
         let status_space = 18;
+        // The filter button has its own row above the action buttons, so it
+        // can never overlap Cancel however narrow the dialog is.
+        let filter_y = buttons_y - 26;
         // Save mode puts the name field between the list and the buttons.
-        let name_y = buttons_y - 28;
+        let name_row = if self.has_filter_button() {
+            filter_y
+        } else {
+            buttons_y
+        };
+        let name_y = name_row - 28;
         self.name.bounds = Rect {
             x: inner_x,
             y: name_y,
@@ -646,7 +755,7 @@ impl FileChooser {
         let list_bottom = if self.kind == ChooserKind::Save {
             name_y
         } else {
-            buttons_y
+            name_row
         } - status_space;
         self.list.set_bounds(Rect {
             x: inner_x + 1,
@@ -656,7 +765,7 @@ impl FileChooser {
         });
         self.filter_button.bounds = Rect {
             x: inner_x,
-            y: buttons_y,
+            y: filter_y,
             width: FILTER_WIDTH,
             height: 20,
         };
@@ -953,7 +1062,12 @@ impl FileChooser {
         dialog.set_label(self.title.as_str());
         dialog.set_modal();
         dialog.set_bounds(super::bounds_of(self.bounds));
-        if self.confirm.is_some() {
+        if let Some(target) = &self.confirm {
+            let file = target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            dialog.set_description(format!("Replace “{file}”? It already exists."));
             let nodes = vec![
                 (self.cancel.id, self.cancel.accessibility_node()),
                 (self.accept.id, self.accept.accessibility_node()),
@@ -1103,22 +1217,25 @@ mod tests {
     fn save_targets_are_classified_without_writing() {
         let dir = fixture();
         assert_eq!(
-            classify_save_target(&dir.path().join("new.txt")),
+            classify_save_target(&dir.path().join("new.txt")).unwrap(),
             SaveTarget::New
         );
         assert_eq!(
-            classify_save_target(&dir.path().join("notes.txt")),
+            classify_save_target(&dir.path().join("notes.txt")).unwrap(),
             SaveTarget::Replace
         );
         assert_eq!(
-            classify_save_target(&dir.path().join("Photos")),
+            classify_save_target(&dir.path().join("Photos")).unwrap(),
             SaveTarget::FolderInTheWay
         );
+        // A path under a file is not a missing file: the error is reported,
+        // not treated as a new name.
+        assert!(classify_save_target(&dir.path().join("notes.txt").join("x")).is_err());
         #[cfg(unix)]
         {
             let link = dir.path().join("dangling");
             std::os::unix::fs::symlink(dir.path().join("nowhere"), &link).unwrap();
-            assert_eq!(classify_save_target(&link), SaveTarget::Replace);
+            assert_eq!(classify_save_target(&link).unwrap(), SaveTarget::Replace);
         }
     }
 
@@ -1290,7 +1407,7 @@ mod tests {
     #[test]
     fn select_folder_answers_with_the_shown_folder() {
         let dir = fixture();
-        let mut chooser = FileChooser::select_folder(500, "Choose Folder", dir.path());
+        let mut chooser = FileChooser::select_folder(500, "Choose Folder", dir.path(), false);
         chooser.layout((640, 480));
         assert_eq!(
             chooser.entries().len(),
@@ -1318,5 +1435,156 @@ mod tests {
             chooser.handle(&click(600 + ID_ACCEPT), Modifiers::default()),
             ChooserOutcome::ChosenMany(vec![dir.path().join("A.jpg"), dir.path().join("b.png")])
         );
+    }
+
+    #[test]
+    fn save_mode_picking_an_existing_file_asks_before_replacing() {
+        let dir = fixture();
+        let mut chooser = FileChooser::save(800, "Save", dir.path(), Vec::new(), "");
+        chooser.layout((640, 480));
+        let index = chooser
+            .entries()
+            .iter()
+            .position(|entry| entry.name == "notes.txt")
+            .expect("notes.txt is listed");
+        assert_eq!(chooser.open_entry(index), ChooserOutcome::Changed);
+        assert!(
+            chooser.is_confirming_overwrite(),
+            "the overwrite question opens"
+        );
+        assert_eq!(chooser.file_name(), "notes.txt");
+    }
+
+    #[test]
+    fn save_mode_typed_paths_go_through_the_same_checks() {
+        let dir = fixture();
+        let mut chooser = FileChooser::save(810, "Save", dir.path(), Vec::new(), "");
+        chooser.layout((640, 480));
+        chooser
+            .path
+            .set_text(&dir.path().join("notes.txt").to_string_lossy());
+        assert_eq!(chooser.open_typed_path(), ChooserOutcome::Changed);
+        assert!(chooser.is_confirming_overwrite());
+
+        let mut chooser = FileChooser::save(811, "Save", dir.path(), Vec::new(), "");
+        chooser.layout((640, 480));
+        chooser
+            .path
+            .set_text(&dir.path().join("fresh.txt").to_string_lossy());
+        assert_eq!(
+            chooser.open_typed_path(),
+            ChooserOutcome::Chosen(dir.path().join("fresh.txt"))
+        );
+    }
+
+    #[test]
+    fn the_overwrite_question_is_exposed_to_assistive_technology() {
+        let dir = fixture();
+        let mut chooser = FileChooser::save(812, "Save", dir.path(), Vec::new(), "notes.txt");
+        chooser.layout((640, 480));
+        assert_eq!(
+            chooser.handle(&click(812 + ID_ACCEPT), Modifiers::default()),
+            ChooserOutcome::Changed
+        );
+        assert!(chooser.is_confirming_overwrite());
+        let dialog = chooser
+            .accessibility_nodes()
+            .into_iter()
+            .find(|(id, _)| *id == 812)
+            .expect("the dialog node")
+            .1;
+        assert!(
+            dialog
+                .description()
+                .unwrap_or_default()
+                .contains("notes.txt"),
+            "the question names the file"
+        );
+    }
+
+    #[test]
+    fn a_non_utf8_file_name_keeps_its_exact_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = fixture();
+        let name = OsStr::from_bytes(b"bad\xff.txt");
+        std::fs::write(dir.path().join(name), b"x").unwrap();
+        let (entries, _) = list_entries(dir.path(), &|_| true, false).unwrap();
+        let entry = entries
+            .iter()
+            .find(|entry| entry.path.file_name() == Some(name))
+            .expect("the file is listed");
+        assert_eq!(entry.path, dir.path().join(name), "the bytes are kept");
+    }
+
+    #[test]
+    fn folder_mode_with_multiple_chooses_the_highlighted_folders() {
+        let dir = fixture();
+        let mut chooser = FileChooser::select_folder(820, "Folders", dir.path(), true);
+        chooser.layout((640, 480));
+        // The first folder is highlighted by default, so it is the selection.
+        assert_eq!(
+            chooser.handle(&click(820 + ID_ACCEPT), Modifiers::default()),
+            ChooserOutcome::Chosen(dir.path().join("Photos"))
+        );
+        // A shown folder with no folders in it answers with itself.
+        let empty = dir.path().join("Photos");
+        let mut chooser = FileChooser::select_folder(821, "Folders", &empty, true);
+        chooser.layout((640, 480));
+        assert_eq!(
+            chooser.handle(&click(821 + ID_ACCEPT), Modifiers::default()),
+            ChooserOutcome::Chosen(empty)
+        );
+    }
+
+    #[test]
+    fn a_shown_folder_that_is_gone_is_not_returned() {
+        let dir = fixture();
+        let shown = dir.path().join("vanishing");
+        std::fs::create_dir(&shown).unwrap();
+        let mut chooser = FileChooser::select_folder(830, "Folder", &shown, false);
+        chooser.layout((640, 480));
+        std::fs::remove_dir(&shown).unwrap();
+        let outcome = chooser.handle(&click(830 + ID_ACCEPT), Modifiers::default());
+        assert_eq!(outcome, ChooserOutcome::Changed, "the dialog stays open");
+        assert!(chooser
+            .status()
+            .is_some_and(|status| status.contains("no longer a folder")));
+    }
+
+    #[test]
+    fn the_filter_button_names_the_active_filter() {
+        let dir = fixture();
+        let filters = vec![
+            ChooserFilter::new("Images", |_| true),
+            ChooserFilter::new("Text", |_| true),
+        ];
+        let mut chooser = FileChooser::open_with_filters(840, "Open", dir.path(), filters, false);
+        chooser.layout((640, 480));
+        assert_eq!(chooser.filter_button.label, "Filter: Images");
+        chooser.cycle_filter();
+        assert_eq!(chooser.filter_button.label, "Filter: Text");
+    }
+
+    #[test]
+    fn the_filter_button_never_overlaps_the_action_buttons() {
+        let dir = fixture();
+        let filters = vec![
+            ChooserFilter::new("Images", |_| true),
+            ChooserFilter::new("Text", |_| true),
+        ];
+        for size in [(240, 200), (280, 220), (640, 480)] {
+            let mut chooser =
+                FileChooser::open_with_filters(850, "Open", dir.path(), filters.clone(), false);
+            chooser.layout(size);
+            let filter = chooser.filter_button.bounds;
+            for other in [chooser.cancel.bounds, chooser.accept.bounds] {
+                let apart = filter.x + filter.width as i32 <= other.x
+                    || other.x + other.width as i32 <= filter.x
+                    || filter.y + filter.height as i32 <= other.y
+                    || other.y + other.height as i32 <= filter.y;
+                assert!(apart, "filter {filter:?} overlaps {other:?} at {size:?}");
+            }
+        }
     }
 }

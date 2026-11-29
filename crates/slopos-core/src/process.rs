@@ -104,9 +104,11 @@ pub fn launch(program: &str, args: &[&str]) -> Result<u32, String> {
 /// needs. Unlike [`spawn_detached`] it stays in the caller's session: it is
 /// the caller's child, and the caller is responsible for its reply.
 ///
-/// Reaping is guaranteed either way: [`CapturedChild::wait_with_output`]
-/// waits for the program, and dropping the value without waiting hands the
-/// child to a background thread that waits for it.
+/// Reaping is best effort when the value is dropped: [`CapturedChild::wait_with_output`]
+/// and [`CapturedChild::wait`] reap the program, but dropping an unwaited
+/// value hands the child to a background thread that waits for it. If that
+/// thread cannot start, the child is left unreaped (a zombie) until this
+/// process exits.
 #[derive(Debug)]
 pub struct CapturedChild {
     child: Option<Child>,
@@ -159,13 +161,25 @@ impl CapturedChild {
         }
     }
 
-    /// Reap the program and return its exit status. After this its pid may be
-    /// reused by another process.
-    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+    /// Stop the program. It still has to be waited for.
+    pub fn kill(&mut self) -> io::Result<()> {
         match self.child.as_mut() {
-            Some(child) => child.wait(),
+            Some(child) => child.kill(),
             None => Err(io::Error::other("the child was already waited for")),
         }
+    }
+
+    /// Reap the program and return its exit status. After this its pid may be
+    /// reused by another process, and [`CapturedChild::id`] reports 0. If the
+    /// wait fails the child is kept, so cleanup can still reap it.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        let child = self
+            .child
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the child was already waited for"))?;
+        let status = child.wait()?;
+        self.child = None;
+        Ok(status)
     }
 
     /// Wait for the program to exit and collect what it wrote to stdout.
@@ -180,9 +194,9 @@ impl CapturedChild {
 impl Drop for CapturedChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            // Nobody waits for it any more, so reap it on a thread. If the
-            // thread cannot start, the child is dropped unwaited and stays a
-            // zombie until this process exits.
+            // Nobody waits for it any more, so reap it on a thread. Best
+            // effort: if the thread cannot start, the child is dropped
+            // unwaited and stays a zombie until this process exits.
             let _ = thread::Builder::new()
                 .name(format!("reap-{}", child.id()))
                 .spawn(move || {
@@ -399,6 +413,31 @@ mod tests {
             thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("dropped child {pid} was not reaped");
+    }
+
+    #[test]
+    fn a_waited_child_reports_no_pid_and_keeps_its_status() {
+        let args: &[&str] = &["-c", "exit 3"];
+        let candidates: &[(&str, &[&str])] = &[("/bin/sh", args)];
+        let mut child = launch_captured(candidates).expect("sh is installed");
+        assert_ne!(child.id(), 0);
+        let status = child.wait().expect("wait");
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(child.id(), 0, "a reaped child names no process");
+        assert!(
+            child.wait().is_err(),
+            "a second wait is an error, not a reap"
+        );
+    }
+
+    #[test]
+    fn a_child_can_be_killed_and_then_reaped() {
+        let args: &[&str] = &["-c", "exec sleep 30"];
+        let candidates: &[(&str, &[&str])] = &[("/bin/sh", args)];
+        let mut child = launch_captured(candidates).expect("sh is installed");
+        child.kill().expect("kill");
+        let status = child.wait().expect("wait");
+        assert!(!status.success());
     }
 
     #[test]

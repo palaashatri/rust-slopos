@@ -11,13 +11,20 @@ pub const SUCCESS: u32 = 0;
 pub const CANCELLED: u32 = 1;
 pub const OTHER: u32 = 2;
 
-/// The portal response code for `reply`.
+/// The portal response code for `reply`. A choice that names no file, or
+/// one whose paths cannot all be written as URIs, is a failure: the caller
+/// must never receive a success without the destinations it asked for.
 pub fn response_code(reply: &ChooserReply) -> u32 {
     match reply {
-        ChooserReply::Chosen { .. } => SUCCESS,
+        ChooserReply::Chosen { paths, .. } if chosen_uris_are_complete(paths) => SUCCESS,
+        ChooserReply::Chosen { .. } | ChooserReply::Failed { .. } => OTHER,
         ChooserReply::Cancelled => CANCELLED,
-        ChooserReply::Failed { .. } => OTHER,
     }
+}
+
+/// True when `paths` is not empty and every path becomes a URI.
+pub fn chosen_uris_are_complete(paths: &[impl AsRef<Path>]) -> bool {
+    !paths.is_empty() && uris(paths).len() == paths.len()
 }
 
 /// The `uris` result for chosen paths: one `file://` URI per path. Paths
@@ -57,7 +64,8 @@ mod tests {
     fn codes_follow_the_portal_specification() {
         assert_eq!(
             response_code(&ChooserReply::Chosen {
-                paths: vec![PathBuf::from("/a")]
+                paths: vec![PathBuf::from("/a")],
+                filter: None,
             }),
             SUCCESS
         );
@@ -78,6 +86,20 @@ mod tests {
         );
         assert_eq!(file_uri(Path::new("/")).unwrap(), "file:///");
         assert_eq!(file_uri(Path::new("relative/path")), None);
+    }
+
+    #[test]
+    fn a_choice_with_an_unencodable_path_is_a_failure() {
+        let relative = ChooserReply::Chosen {
+            paths: vec![PathBuf::from("/ok"), PathBuf::from("draft.txt")],
+            filter: None,
+        };
+        assert_eq!(response_code(&relative), OTHER);
+        let empty = ChooserReply::Chosen {
+            paths: Vec::new(),
+            filter: None,
+        };
+        assert_eq!(response_code(&empty), OTHER);
     }
 
     #[test]

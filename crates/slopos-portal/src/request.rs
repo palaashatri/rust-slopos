@@ -44,6 +44,13 @@ pub fn parse_options(
     }
     spec.filters = filters(options)?;
     spec.current_filter = current_filter(options)?;
+    if spec.filters.is_empty() {
+        // The specification lets `current_filter` act as the only filter.
+        if let Some(only) = current_filter_spec(options)? {
+            spec.filters.push(only);
+            spec.current_filter = Some(0);
+        }
+    }
     if let Some(folder) = folder(options)? {
         spec.folder = Some(folder);
     }
@@ -113,8 +120,8 @@ fn filters(options: &OptionMap<'_>) -> Result<Vec<FilterSpec>, String> {
     wire.into_iter().map(filter_from_wire).collect()
 }
 
-/// The index of `current_filter` within `filters`, when it names one of them.
-fn current_filter(options: &OptionMap<'_>) -> Result<Option<usize>, String> {
+/// The filter named by `current_filter`, if the request has one.
+fn current_filter_spec(options: &OptionMap<'_>) -> Result<Option<FilterSpec>, String> {
     let Some(value) = options.get("current_filter") else {
         return Ok(None);
     };
@@ -124,7 +131,14 @@ fn current_filter(options: &OptionMap<'_>) -> Result<Option<usize>, String> {
             .map_err(|e| format!("current_filter: {e}"))?,
     )
     .map_err(|_| "current_filter must be (sa(us))".to_owned())?;
-    let wanted = filter_from_wire(wire)?;
+    filter_from_wire(wire).map(Some)
+}
+
+/// The index of `current_filter` within `filters`, when it names one of them.
+fn current_filter(options: &OptionMap<'_>) -> Result<Option<usize>, String> {
+    let Some(wanted) = current_filter_spec(options)? else {
+        return Ok(None);
+    };
     let all = filters(options)?;
     Ok(all.iter().position(|filter| *filter == wanted))
 }
@@ -149,6 +163,37 @@ fn folder(options: &OptionMap<'_>) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     }
     Ok(Some(PathBuf::from(std::ffi::OsString::from_vec(bytes))))
+}
+
+/// The file names of a `SaveFiles` request (`files`, `aay`): each one a
+/// single file name in filesystem bytes. A name with a separator, a NUL or
+/// a dot component is refused, so each result stays inside the chosen folder.
+pub fn save_file_names(options: &OptionMap<'_>) -> Result<Vec<PathBuf>, String> {
+    use std::os::unix::ffi::OsStringExt;
+    let Some(value) = options.get("files") else {
+        return Err("files is required for SaveFiles".to_owned());
+    };
+    let names = Vec::<Vec<u8>>::try_from(value.try_clone().map_err(|e| format!("files: {e}"))?)
+        .map_err(|_| "files must be aay".to_owned())?;
+    if names.is_empty() {
+        return Err("files must name at least one file".to_owned());
+    }
+    names
+        .into_iter()
+        .map(|bytes| {
+            let valid = !bytes.is_empty()
+                && bytes.len() <= 255
+                && !bytes.contains(&0)
+                && !bytes.contains(&b'/')
+                && bytes != b"."
+                && bytes != b"..";
+            if valid {
+                Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+            } else {
+                Err("files must be single file names".to_owned())
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -252,6 +297,49 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec.current_filter, Some(1));
+    }
+
+    #[test]
+    fn current_filter_alone_is_the_only_filter() {
+        let filter = ("Text".to_owned(), vec![(0u32, "*.txt".to_owned())]);
+        let spec = parse_options(
+            Kind::Open,
+            "Open",
+            &options(vec![("current_filter", Value::from(filter))]),
+        )
+        .unwrap();
+        assert_eq!(spec.filters.len(), 1);
+        assert_eq!(spec.current_filter, Some(0));
+        assert!(spec.accepts("notes.txt"));
+        assert!(!spec.accepts("image.png"), "the text filter is applied");
+    }
+
+    #[test]
+    fn save_files_names_are_single_file_names() {
+        let names = |list: Vec<Vec<u8>>| {
+            let mut options = OptionMap::new();
+            options.insert("files", Value::from(list));
+            save_file_names(&options)
+        };
+        assert_eq!(
+            names(vec![b"a.txt".to_vec(), b"b.txt".to_vec()]).unwrap(),
+            vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")]
+        );
+        for bad in [
+            b"../escape".to_vec(),
+            b"sub/name".to_vec(),
+            b".".to_vec(),
+            b"..".to_vec(),
+            Vec::new(),
+            b"nul\0byte".to_vec(),
+        ] {
+            assert!(names(vec![bad.clone()]).is_err(), "{bad:?} must be refused");
+        }
+        assert!(names(Vec::new()).is_err(), "no names is an error");
+        assert!(
+            save_file_names(&OptionMap::new()).is_err(),
+            "files is required"
+        );
     }
 
     #[test]

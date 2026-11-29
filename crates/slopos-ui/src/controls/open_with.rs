@@ -171,6 +171,16 @@ impl OpenWithChooser {
                 key: Key::Escape, ..
             } => return OpenWithOutcome::Cancelled,
             Event::Accessibility(AccessibilityRequest::Focus(id)) => {
+                // A row asked for by assistive technology becomes the cursor
+                // row, so Open chooses the application that was asked for.
+                if let Some(index) = self.list.row_for_node(*id) {
+                    if index < self.items.len() {
+                        self.list.select_only(index);
+                        self.focus.focus(self.list.id);
+                        self.sync_focus();
+                    }
+                    return OpenWithOutcome::Changed;
+                }
                 if self.focus.focus(*id) {
                     self.sync_focus();
                 }
@@ -299,6 +309,13 @@ impl OpenWithChooser {
     pub fn accessibility_nodes(&self) -> Vec<(u64, accesskit::Node)> {
         let mut dialog = accesskit::Node::new(accesskit::Role::Dialog);
         dialog.set_label(self.title.as_str());
+        // The prompt and the status are what paint shows; assistive technology
+        // hears them too, so the file being opened is named.
+        let prompt = match &self.status {
+            Some(status) => format!("Open “{}” with. {status}", self.subject),
+            None => format!("Open “{}” with.", self.subject),
+        };
+        dialog.set_description(prompt);
         dialog.set_modal();
         dialog.set_bounds(super::bounds_of(self.bounds));
         let labels = self.labels();
@@ -374,6 +391,95 @@ mod tests {
         for factor in [1, 2] {
             let surface = RasterSurface::new(480, 360, Scale::new(factor).unwrap()).unwrap();
             chooser.paint(&surface).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_focus_request_for_a_row_selects_that_application() {
+        let mut chooser = OpenWithChooser::new(700, "Open With", "a.png", items());
+        chooser.layout((480, 360));
+        assert_eq!(chooser.list.cursor(), Some(1), "starts on the default");
+        let viewer_row = chooser.list.row_node_id(0);
+        chooser.handle(
+            &Event::Accessibility(AccessibilityRequest::Focus(viewer_row)),
+            Modifiers::default(),
+        );
+        assert_eq!(
+            chooser.list.cursor(),
+            Some(0),
+            "the requested row is selected"
+        );
+        assert_eq!(chooser.focus.focused(), Some(chooser.list.id));
+        assert_eq!(
+            chooser.handle(&key(Key::Enter), Modifiers::default()),
+            OpenWithOutcome::Chosen(0),
+            "Open chooses the application that was asked for"
+        );
+    }
+
+    #[test]
+    fn the_prompt_and_status_are_exposed_to_assistive_technology() {
+        let chooser = OpenWithChooser::new(700, "Open With", "a.bin", items());
+        let dialog = chooser
+            .accessibility_nodes()
+            .into_iter()
+            .find(|(id, _)| *id == 700)
+            .expect("the dialog node")
+            .1;
+        let text = dialog.description().unwrap_or_default().to_owned();
+        assert!(text.contains("a.bin"), "{text}");
+
+        let empty = OpenWithChooser::new(701, "Open With", "a.bin", Vec::new());
+        let dialog = empty
+            .accessibility_nodes()
+            .into_iter()
+            .find(|(id, _)| *id == 701)
+            .expect("the dialog node")
+            .1;
+        let text = dialog.description().unwrap_or_default().to_owned();
+        assert!(
+            text.contains("a.bin") && text.contains("No application"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn paint_matches_reference_pixels_and_survives_malformed_sizes() {
+        let mut chooser = OpenWithChooser::new(700, "Open With", "a.png", items());
+        chooser.layout((480, 360));
+        let scale = Scale::new(1).unwrap();
+        let surface = RasterSurface::new(480, 360, scale).unwrap();
+        chooser.paint(&surface).unwrap();
+        // The scrim covers the window outside the dialog: a reference pixel
+        // from a surface filled with the same scrim colour.
+        let reference = RasterSurface::new(480, 360, scale).unwrap();
+        reference
+            .fill_rect(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 480,
+                    height: 360,
+                },
+                palette().scrim,
+            )
+            .unwrap();
+        assert_eq!(surface.pixel(2, 2), reference.pixel(2, 2));
+        // The dialog's centre is not scrim.
+        let centre = chooser.bounds;
+        let (cx, cy) = (
+            (centre.x + centre.width as i32 / 2) as u32,
+            (centre.y + centre.height as i32 / 2) as u32,
+        );
+        assert_ne!(surface.pixel(cx, cy), reference.pixel(cx, cy));
+
+        // Malformed sizes: a zero or tiny window lays out and paints without
+        // panicking, and a surface that cannot exist is an error, not a crash.
+        for size in [(0, 0), (1, 1), (40, 20)] {
+            chooser.layout(size);
+            if let Ok(tiny) = RasterSurface::new(size.0.max(1), size.1.max(1), scale) {
+                chooser.paint(&tiny).unwrap();
+            }
         }
     }
 

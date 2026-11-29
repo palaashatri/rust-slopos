@@ -9,13 +9,14 @@
 //!   default-application writer exists yet). Prints the outcome as JSON.
 //! - `open-with --snapshot OUT.png FILE`: render the Open With dialog to a PNG.
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
 use slopos_core::mime;
-use slopos_portal::spec::{resolve_folder, ChooserReply, ChooserSpec, Kind};
+use slopos_portal::spec::{resolve_folder, ChooserReply, ChooserSpec, FilterSpec, Kind};
 use slopos_ui::accessibility::window_tree;
 use slopos_ui::controls::file_chooser::{ChooserFilter, ChooserOutcome, FileChooser};
 use slopos_ui::controls::open_with::{OpenWithChooser, OpenWithItem, OpenWithOutcome};
@@ -33,21 +34,29 @@ fn main() -> ExitCode {
     if std::env::var_os("RUST_LOG").is_some() {
         let _ = env_logger::try_init();
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
+    // Arguments are read as OS strings: a file name need not be UTF-8.
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    match args.first().and_then(|arg| arg.to_str()) {
         Some("open-with") => open_with(&args[1..]),
         Some("--snapshot") => snapshot_chooser(&args[1..]),
         Some(other) => {
             eprintln!("slopos-file-chooser: unknown argument {other:?}");
             ExitCode::FAILURE
         }
-        None => run_chooser(),
+        None if args.is_empty() => run_chooser(),
+        None => {
+            eprintln!("slopos-file-chooser: unknown argument {:?}", args[0]);
+            ExitCode::FAILURE
+        }
     }
 }
 
+/// The folder a dialog starts in when the request names none. Only an
+/// absolute `HOME` is used, so a reply never carries a relative path.
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
@@ -67,7 +76,9 @@ fn chooser_from_spec(spec: &ChooserSpec) -> FileChooser {
         Kind::Open => {
             FileChooser::open_with_filters(CHOOSER_ID, &spec.title, &dir, filters, spec.multiple)
         }
-        Kind::OpenFolder => FileChooser::select_folder(CHOOSER_ID, &spec.title, &dir),
+        Kind::OpenFolder => {
+            FileChooser::select_folder(CHOOSER_ID, &spec.title, &dir, spec.multiple)
+        }
         Kind::Save => FileChooser::save(
             CHOOSER_ID,
             &spec.title,
@@ -88,8 +99,19 @@ fn chooser_from_spec(spec: &ChooserSpec) -> FileChooser {
 
 struct ChooserApp {
     chooser: FileChooser,
+    /// The request's filters, in the order the dialog lists them.
+    filters: Vec<FilterSpec>,
     window: (u32, u32),
     reply: Arc<Mutex<Option<ChooserReply>>>,
+}
+
+impl ChooserApp {
+    /// The filter that is active now, for the reply.
+    fn active_filter(&self) -> Option<FilterSpec> {
+        self.filters
+            .get(self.chooser.active_filter_index())
+            .cloned()
+    }
 }
 
 impl ChooserApp {
@@ -112,10 +134,18 @@ impl App for ChooserApp {
             Event::Wake => {}
             _ => match self.chooser.handle(event, control.modifiers()) {
                 ChooserOutcome::Chosen(path) => {
-                    return self.finish(ChooserReply::Chosen { paths: vec![path] }, control)
+                    let filter = self.active_filter();
+                    return self.finish(
+                        ChooserReply::Chosen {
+                            paths: vec![path],
+                            filter,
+                        },
+                        control,
+                    );
                 }
                 ChooserOutcome::ChosenMany(paths) => {
-                    return self.finish(ChooserReply::Chosen { paths }, control)
+                    let filter = self.active_filter();
+                    return self.finish(ChooserReply::Chosen { paths, filter }, control);
                 }
                 ChooserOutcome::Cancelled => return self.finish(ChooserReply::Cancelled, control),
                 ChooserOutcome::Copy(text) => control.set_clipboard(&text),
@@ -157,6 +187,7 @@ fn run_chooser() -> ExitCode {
     let reply = Arc::new(Mutex::new(None));
     let app = ChooserApp {
         chooser: chooser_from_spec(&spec),
+        filters: spec.filters.clone(),
         window: (WIDTH, HEIGHT),
         reply: reply.clone(),
     };
@@ -172,10 +203,16 @@ fn run_chooser() -> ExitCode {
         .unwrap_or(ChooserReply::Cancelled);
     match serde_json::to_string(&reply) {
         Ok(json) => {
+            // The reply is the answer: a write that fails is a failure here,
+            // not a success with no reply.
             let mut stdout = std::io::stdout();
-            let _ = writeln!(stdout, "{json}");
-            let _ = stdout.flush();
-            ExitCode::SUCCESS
+            match writeln!(stdout, "{json}").and_then(|()| stdout.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("slopos-file-chooser: could not write the reply: {error}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Err(error) => {
             eprintln!("slopos-file-chooser: could not encode the reply: {error}");
@@ -184,35 +221,40 @@ fn run_chooser() -> ExitCode {
     }
 }
 
-fn snapshot_chooser(args: &[String]) -> ExitCode {
+fn snapshot_chooser(args: &[OsString]) -> ExitCode {
     let Some(output) = args.first() else {
         eprintln!("usage: slopos-file-chooser --snapshot OUT.png [SPEC.json]");
         return ExitCode::FAILURE;
     };
+    let output = output.to_string_lossy().into_owned();
     let spec = match args.get(1) {
         Some(path) => match std::fs::read_to_string(path).map(|text| serde_json::from_str(&text)) {
             Ok(Ok(spec)) => spec,
             _ => {
-                eprintln!("slopos-file-chooser: cannot read the spec {path}");
+                eprintln!(
+                    "slopos-file-chooser: cannot read the spec {}",
+                    path.to_string_lossy()
+                );
                 return ExitCode::FAILURE;
             }
         },
         None => ChooserSpec::new(Kind::Open, "Open File"),
     };
     let mut chooser = chooser_from_spec(&spec);
-    write_snapshot(&mut |surface| chooser.paint(surface), output)
+    write_snapshot(&mut |surface| chooser.paint(surface), &output)
 }
 
-fn open_with(args: &[String]) -> ExitCode {
+fn open_with(args: &[OsString]) -> ExitCode {
+    let is_snapshot = args.first().is_some_and(|arg| arg == "--snapshot");
     let (snapshot, file) = match args {
-        [flag, out, file] if flag == "--snapshot" => (Some(out.clone()), file.clone()),
-        [file] => (None, file.clone()),
+        [flag, out, file] if is_snapshot => (Some(out.to_string_lossy().into_owned()), file),
+        [file] if !is_snapshot => (None, file),
         _ => {
             eprintln!("usage: slopos-file-chooser open-with [--snapshot OUT.png] FILE");
             return ExitCode::FAILURE;
         }
     };
-    let path = PathBuf::from(&file);
+    let path = PathBuf::from(file);
     let associations = mime::native_applications_for(&mime::guess(&path));
     let items: Vec<OpenWithItem> = associations
         .iter()
@@ -224,7 +266,7 @@ fn open_with(args: &[String]) -> ExitCode {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| file.clone());
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
     let mut chooser = OpenWithChooser::new(OPEN_WITH_ID, "Open With", &file_name, items);
     chooser.layout((WIDTH, HEIGHT));
     if let Some(output) = snapshot {

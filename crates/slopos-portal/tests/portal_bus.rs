@@ -103,6 +103,15 @@ fn call(
     })
 }
 
+/// The unique name that owns the frontend name, if any.
+fn frontend_owner(conn: &Connection) -> Option<String> {
+    DBusProxy::new(conn)
+        .expect("bus proxy")
+        .get_name_owner(FRONTEND_BUS.try_into().expect("a bus name"))
+        .ok()
+        .map(|owner| owner.to_string())
+}
+
 /// Subscribe to the Request object at `handle` before the call that exports
 /// it, so the `Created` signal is not missed. The match rule is added on the
 /// bus, so it runs under [`within_wait`] too.
@@ -127,8 +136,12 @@ fn file_chooser_backend_answers_through_the_request_object_on_the_bus() {
     std::fs::write(folder.path().join("a.png"), b"x").unwrap();
     let empty = tempfile::tempdir().expect("empty folder");
 
-    let service = start_service("--test-first-file");
+    // An existing frontend (a desktop that already runs xdg-desktop-portal)
+    // may own the frontend name. The check is that the backend leaves its
+    // owner unchanged, not that the name is unowned.
     let conn = Connection::session().expect("session bus");
+    let frontend_owner_before = frontend_owner(&conn);
+    let service = start_service("--test-first-file");
 
     // The backend owns its own name and leaves the frontend's name alone.
     let bus = conn.clone();
@@ -145,9 +158,10 @@ fn file_chooser_backend_answers_through_the_request_object_on_the_bus() {
         names.iter().any(|name| name == BUS),
         "the backend name is owned"
     );
-    assert!(
-        !names.iter().any(|name| name == FRONTEND_BUS),
-        "the backend must not claim the frontend name"
+    assert_eq!(
+        frontend_owner(&conn),
+        frontend_owner_before,
+        "the backend must not change the frontend name's owner"
     );
 
     // OpenFile: the test backend picks the first file (directories first,
@@ -189,13 +203,31 @@ fn file_chooser_backend_answers_through_the_request_object_on_the_bus() {
         vec![file_uri(&folder.path().join("new.txt")).unwrap()]
     );
 
-    // SaveFiles answers with the folder itself.
+    // SaveFiles chooses a folder and answers with one URI for each name in
+    // `files`, inside that folder, in the order requested.
     let handle = "/org/freedesktop/portal/desktop/request/xdgtest/folder_token";
     let mut options: HashMap<&str, Value<'_>> = HashMap::new();
     options.insert("current_folder", Value::from(nul_terminated(folder.path())));
+    options.insert(
+        "files",
+        Value::from(vec![b"one.txt".to_vec(), b"two.txt".to_vec()]),
+    );
     let (code, results) = call(&conn, "SaveFiles", handle, "Folder", options).expect("SaveFiles");
     assert_eq!(code, 0);
-    assert_eq!(uris_of(&results), vec![file_uri(folder.path()).unwrap()]);
+    assert_eq!(
+        uris_of(&results),
+        vec![
+            file_uri(&folder.path().join("one.txt")).unwrap(),
+            file_uri(&folder.path().join("two.txt")).unwrap(),
+        ]
+    );
+
+    // A name with a separator is refused before any dialog starts.
+    let handle = "/org/freedesktop/portal/desktop/request/xdgtest/nested_token";
+    let mut options: HashMap<&str, Value<'_>> = HashMap::new();
+    options.insert("current_folder", Value::from(nul_terminated(folder.path())));
+    options.insert("files", Value::from(vec![b"../escape".to_vec()]));
+    assert!(call(&conn, "SaveFiles", handle, "Folder", options).is_err());
 
     // An empty folder has nothing to pick: the other-failure response code,
     // and no results.

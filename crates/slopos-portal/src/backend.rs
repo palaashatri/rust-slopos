@@ -79,19 +79,43 @@ impl Backend for ProcessBackend {
         // cannot keep the chooser from exiting while the wait below blocks.
         let stdin = child.take_stdin();
         let stdout = child.take_stdout();
-        let writer = thread::spawn(move || {
-            if let Some(mut stdin) = stdin {
-                // A chooser that exits early closes stdin; its reply decides.
-                let _ = stdin.write_all(&request);
+        let writer = match thread::Builder::new()
+            .name("portal-request-writer".into())
+            .spawn(move || {
+                if let Some(mut stdin) = stdin {
+                    // A chooser that exits early closes stdin; its reply decides.
+                    let _ = stdin.write_all(&request);
+                }
+            }) {
+            Ok(writer) => writer,
+            Err(error) => {
+                return abandon(
+                    child,
+                    exiting,
+                    None,
+                    &format!("could not start a thread: {error}"),
+                )
             }
-        });
-        let reader = thread::spawn(move || {
-            let mut reply = Vec::new();
-            match stdout {
-                Some(mut stdout) => stdout.read_to_end(&mut reply).map(|_| reply),
-                None => Ok(reply),
+        };
+        let reader = match thread::Builder::new()
+            .name("portal-reply-reader".into())
+            .spawn(move || {
+                let mut reply = Vec::new();
+                match stdout {
+                    Some(mut stdout) => stdout.read_to_end(&mut reply).map(|_| reply),
+                    None => Ok(reply),
+                }
+            }) {
+            Ok(reader) => reader,
+            Err(error) => {
+                return abandon(
+                    child,
+                    exiting,
+                    Some(writer),
+                    &format!("could not start a thread: {error}"),
+                )
             }
-        });
+        };
         // Wait for the exit without reaping it, so the pid still names this child.
         let waited = child.wait_for_exit();
         exiting();
@@ -121,6 +145,26 @@ impl Backend for ProcessBackend {
                 message: "reading the file chooser's reply failed".into(),
             },
         }
+    }
+}
+
+/// Stop a chooser whose I/O threads could not all start: kill it, tell the
+/// caller its pid is no longer valid, reap it, and join the writer if one
+/// was started. Returns the failure as the reply.
+fn abandon(
+    mut child: slopos_core::process::CapturedChild,
+    exiting: &dyn Fn(),
+    writer: Option<thread::JoinHandle<()>>,
+    detail: &str,
+) -> ChooserReply {
+    let _ = child.kill();
+    exiting();
+    let _ = child.wait();
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    ChooserReply::Failed {
+        message: format!("the file chooser could not run: {detail}"),
     }
 }
 
@@ -165,6 +209,7 @@ fn first_choice(spec: &ChooserSpec, folder: &Path) -> Result<ChooserReply, Strin
     match spec.kind {
         Kind::OpenFolder => Ok(ChooserReply::Chosen {
             paths: vec![folder.to_path_buf()],
+            filter: None,
         }),
         Kind::Save => {
             let name = spec
@@ -173,6 +218,7 @@ fn first_choice(spec: &ChooserSpec, folder: &Path) -> Result<ChooserReply, Strin
                 .ok_or_else(|| "no name to save as".to_owned())?;
             Ok(ChooserReply::Chosen {
                 paths: vec![folder.join(name)],
+                filter: None,
             })
         }
         Kind::Open => {
@@ -180,7 +226,8 @@ fn first_choice(spec: &ChooserSpec, folder: &Path) -> Result<ChooserReply, Strin
                 .map_err(|error| format!("{}: {error}", folder.display()))?;
             match entries.into_iter().find(|entry| !entry.is_dir) {
                 Some(entry) => Ok(ChooserReply::Chosen {
-                    paths: vec![folder.join(entry.name)],
+                    paths: vec![entry.path],
+                    filter: None,
                 }),
                 None => Err(format!("no file in {}", folder.display())),
             }
@@ -212,7 +259,8 @@ mod tests {
         assert_eq!(
             FirstFileBackend.choose(&spec, &|_| {}, &|| {}),
             ChooserReply::Chosen {
-                paths: vec![dir.path().join("a.png")]
+                paths: vec![dir.path().join("a.png")],
+                filter: None,
             }
         );
         spec.filters.push(FilterSpec {
@@ -222,7 +270,8 @@ mod tests {
         assert_eq!(
             FirstFileBackend.choose(&spec, &|_| {}, &|| {}),
             ChooserReply::Chosen {
-                paths: vec![dir.path().join("b.txt")]
+                paths: vec![dir.path().join("b.txt")],
+                filter: None,
             }
         );
     }
@@ -235,7 +284,8 @@ mod tests {
         assert_eq!(
             FirstFileBackend.choose(&folder, &|_| {}, &|| {}),
             ChooserReply::Chosen {
-                paths: vec![dir.path().to_path_buf()]
+                paths: vec![dir.path().to_path_buf()],
+                filter: None,
             }
         );
         let mut save = ChooserSpec::new(Kind::Save, "Save");
@@ -248,7 +298,8 @@ mod tests {
         assert_eq!(
             FirstFileBackend.choose(&save, &|_| {}, &|| {}),
             ChooserReply::Chosen {
-                paths: vec![dir.path().join("new.txt")]
+                paths: vec![dir.path().join("new.txt")],
+                filter: None,
             }
         );
         let empty = tempfile::tempdir().unwrap();
@@ -280,6 +331,7 @@ mod tests {
         // A stand-in chooser: it reads the request on stdin and prints a reply.
         let reply = ChooserReply::Chosen {
             paths: vec![PathBuf::from("/picked/file.txt")],
+            filter: None,
         };
         let json = serde_json::to_string(&reply).unwrap();
         let script: &'static str =

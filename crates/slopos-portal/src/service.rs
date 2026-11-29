@@ -32,13 +32,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use zbus::message::Header;
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{fdo, interface, Connection, SignalContext};
 
 use crate::backend::Backend;
-use crate::request::{parse_options, OptionMap};
-use crate::response::{response_code, uris, CANCELLED};
-use crate::spec::{ChooserReply, Kind};
+use crate::request::{parse_options, save_file_names, OptionMap};
+use crate::response::{response_code, uris, CANCELLED, SUCCESS};
+use crate::spec::{ChooserReply, Kind, Pattern};
 
 /// The well-known name SLOPOS owns on the session bus.
 pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.slopos";
@@ -50,7 +51,9 @@ pub const FILE_CHOOSER_INTERFACE: &str = "org.freedesktop.impl.portal.FileChoose
 /// The backend interface every exported Request implements.
 pub const REQUEST_INTERFACE: &str = "org.freedesktop.impl.portal.Request";
 
-/// A method reply: the `response` code and the `results` vardict.
+/// A method reply: the `response` code and the `results` vardict. The exported
+/// methods spell this tuple out, because zbus reads the out arguments from the
+/// written return type.
 pub type Answer = (u32, HashMap<&'static str, Value<'static>>);
 
 /// State shared by a Request object and the thread that runs its chooser.
@@ -112,14 +115,24 @@ fn terminate(pid: u32) {
 /// for as long as the user interaction lasts.
 pub struct RequestObject {
     state: Arc<RequestState>,
+    /// The bus name that made the call which created this object. Only that
+    /// caller may close it.
+    creator: Option<String>,
 }
 
 #[interface(name = "org.freedesktop.impl.portal.Request")]
 impl RequestObject {
     /// Ends the user interaction: the dialog program is stopped and the call
-    /// that created this object replies with response 1.
-    async fn close(&self) {
+    /// that created this object replies with response 1. Only the caller
+    /// that created the Request may close it.
+    async fn close(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
+        if header.sender().map(|sender| sender.as_str()) != self.creator.as_deref() {
+            return Err(fdo::Error::AccessDenied(
+                "only the application that made the request may close it".into(),
+            ));
+        }
         self.state.close();
+        Ok(())
     }
 
     /// Emitted once the object is exported and ready to receive calls.
@@ -139,12 +152,24 @@ pub struct RequestSlot(Arc<AtomicUsize>);
 
 impl RequestSlot {
     /// Take a slot, or `None` when [`MAX_ACTIVE_REQUESTS`] are already running.
+    /// The count only rises while it is below the bound, so a refused caller
+    /// never changes it.
     pub fn reserve(active: &Arc<AtomicUsize>) -> Option<Self> {
-        if active.fetch_add(1, Ordering::SeqCst) >= MAX_ACTIVE_REQUESTS {
-            active.fetch_sub(1, Ordering::SeqCst);
-            return None;
+        let mut current = active.load(Ordering::SeqCst);
+        loop {
+            if current >= MAX_ACTIVE_REQUESTS {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(Self(active.clone())),
+                Err(actual) => current = actual,
+            }
         }
-        Some(Self(active.clone()))
     }
 }
 
@@ -174,15 +199,25 @@ impl FileChooserPortal {
     async fn answer(
         &self,
         connection: &Connection,
+        header: &Header<'_>,
         handle: &OwnedObjectPath,
-        kind: Kind,
-        title: &str,
-        options: &OptionMap<'_>,
+        request: Call<'_>,
     ) -> fdo::Result<Answer> {
+        let Call {
+            kind,
+            title,
+            options,
+            save_names,
+        } = request;
         let _slot = RequestSlot::reserve(&self.active).ok_or_else(|| {
             fdo::Error::LimitsExceeded("too many file chooser requests are running".into())
         })?;
         let spec = parse_options(kind, title, options).map_err(fdo::Error::InvalidArgs)?;
+        let names = match save_names {
+            true => Some(save_file_names(options).map_err(fdo::Error::InvalidArgs)?),
+            false => None,
+        };
+        let creator = header.sender().map(|sender| sender.as_str().to_owned());
         let state = Arc::new(RequestState::default());
         let object_server = connection.object_server();
         let added = object_server
@@ -190,6 +225,7 @@ impl FileChooserPortal {
                 handle.as_ref(),
                 RequestObject {
                     state: state.clone(),
+                    creator,
                 },
             )
             .await
@@ -223,6 +259,16 @@ impl FileChooserPortal {
             message: "the file chooser thread ended without a reply".into(),
         });
         self.unexport(connection, handle).await;
+        let reply = match (names, reply) {
+            // SaveFiles answers with the folder; each file name goes in it.
+            (Some(names), ChooserReply::Chosen { paths, filter }) if paths.len() == 1 => {
+                ChooserReply::Chosen {
+                    paths: names.iter().map(|name| paths[0].join(name)).collect(),
+                    filter,
+                }
+            }
+            (_, reply) => reply,
+        };
         Ok(answer_for(&reply, state.is_closed()))
     }
 
@@ -241,57 +287,127 @@ pub fn answer_for(reply: &ChooserReply, closed: bool) -> Answer {
         return (CANCELLED, HashMap::new());
     }
     let mut results = HashMap::new();
-    if let ChooserReply::Chosen { paths } = reply {
-        results.insert("uris", Value::from(uris(paths)));
+    if let ChooserReply::Chosen { paths, filter } = reply {
+        if response_code(reply) == SUCCESS {
+            results.insert("uris", Value::from(uris(paths)));
+            if let Some(filter) = filter {
+                // `current_filter` is `(sa(us))`: the name and its patterns.
+                let patterns: Vec<(u32, String)> = filter
+                    .patterns
+                    .iter()
+                    .map(|pattern| match pattern {
+                        Pattern::Glob(glob) => (0, glob.clone()),
+                        Pattern::Mime(mime) => (1, mime.clone()),
+                    })
+                    .collect();
+                results.insert(
+                    "current_filter",
+                    Value::from((filter.name.clone(), patterns)),
+                );
+            }
+        }
     }
     (response_code(reply), results)
+}
+
+/// What one FileChooser method asks the dialog for.
+struct Call<'a> {
+    kind: Kind,
+    title: &'a str,
+    options: &'a OptionMap<'a>,
+    /// True for `SaveFiles`: the dialog chooses a folder and `files` names
+    /// the results inside it.
+    save_names: bool,
 }
 
 #[interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl FileChooserPortal {
     /// Show an open dialog. The reply carries the response and `uris`.
+    // The argument list is fixed by the FileChooser interface; the header
+    // is the caller's bus name, needed to bind Close to the creating caller.
+    #[allow(clippy::too_many_arguments)]
     async fn open_file(
         &self,
         #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
         handle: OwnedObjectPath,
         app_id: &str,
         parent_window: &str,
         title: &str,
         options: OptionMap<'_>,
-    ) -> fdo::Result<Answer> {
+    ) -> fdo::Result<(u32, HashMap<&'static str, Value<'static>>)> {
         log::debug!("OpenFile for {app_id:?} from window {parent_window:?}");
-        self.answer(connection, &handle, Kind::Open, title, &options)
-            .await
+        self.answer(
+            connection,
+            &header,
+            &handle,
+            Call {
+                kind: Kind::Open,
+                title,
+                options: &options,
+                save_names: false,
+            },
+        )
+        .await
     }
 
     /// Show a save dialog. The reply carries the response and `uris`.
+    // The argument list is fixed by the FileChooser interface; the header
+    // is the caller's bus name, needed to bind Close to the creating caller.
+    #[allow(clippy::too_many_arguments)]
     async fn save_file(
         &self,
         #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
         handle: OwnedObjectPath,
         app_id: &str,
         parent_window: &str,
         title: &str,
         options: OptionMap<'_>,
-    ) -> fdo::Result<Answer> {
+    ) -> fdo::Result<(u32, HashMap<&'static str, Value<'static>>)> {
         log::debug!("SaveFile for {app_id:?} from window {parent_window:?}");
-        self.answer(connection, &handle, Kind::Save, title, &options)
-            .await
+        self.answer(
+            connection,
+            &header,
+            &handle,
+            Call {
+                kind: Kind::Save,
+                title,
+                options: &options,
+                save_names: false,
+            },
+        )
+        .await
     }
 
-    /// Choose the folder the files are saved into; the answer is that folder.
+    /// Choose the folder the files are saved into; the reply carries one URI
+    /// for each name in `files`, inside that folder.
+    // The argument list is fixed by the FileChooser interface; the header
+    // is the caller's bus name, needed to bind Close to the creating caller.
+    #[allow(clippy::too_many_arguments)]
     async fn save_files(
         &self,
         #[zbus(connection)] connection: &Connection,
+        #[zbus(header)] header: Header<'_>,
         handle: OwnedObjectPath,
         app_id: &str,
         parent_window: &str,
         title: &str,
         options: OptionMap<'_>,
-    ) -> fdo::Result<Answer> {
+    ) -> fdo::Result<(u32, HashMap<&'static str, Value<'static>>)> {
         log::debug!("SaveFiles for {app_id:?} from window {parent_window:?}");
-        self.answer(connection, &handle, Kind::OpenFolder, title, &options)
-            .await
+        self.answer(
+            connection,
+            &header,
+            &handle,
+            Call {
+                kind: Kind::OpenFolder,
+                title,
+                options: &options,
+                save_names: true,
+            },
+        )
+        .await
     }
 }
 
@@ -317,6 +433,7 @@ mod tests {
     fn a_finished_chooser_maps_onto_the_response_and_results() {
         let chosen = ChooserReply::Chosen {
             paths: vec![PathBuf::from("/a b")],
+            filter: None,
         };
         let (code, results) = answer_for(&chosen, false);
         assert_eq!(code, 0);
@@ -337,6 +454,7 @@ mod tests {
     fn a_closed_request_answers_cancelled_unless_a_choice_was_made() {
         let chosen = ChooserReply::Chosen {
             paths: vec![PathBuf::from("/a")],
+            filter: None,
         };
         assert_eq!(
             answer_for(&chosen, true).0,
