@@ -142,11 +142,14 @@ menubar > menuitem:active {
 }
 
 /* The menu item's label is its own widget, so it needs the selected colour
- * too; the universal selector would keep it dark on the dark highlight. */
-.slopos-menu-bar > menuitem:hover label,
-menubar > menuitem:hover label,
-.slopos-menu-bar > menuitem:active label,
-menubar > menuitem:active label {
+ * too; the universal selector would keep it dark on the dark highlight. Use
+ * the child combinator: while a menu is open its title item stays :active,
+ * and a descendant selector would also turn the labels of the open dropdown
+ * white on the light menu surface. */
+.slopos-menu-bar > menuitem:hover > label,
+menubar > menuitem:hover > label,
+.slopos-menu-bar > menuitem:active > label,
+menubar > menuitem:active > label {
   color: @slopos_light;
 }
 
