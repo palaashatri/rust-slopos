@@ -1,5 +1,5 @@
 # SLOPOS-I Graphite GTK2 Theme — Sleek Dark Charcoal with Black Borders
-gtk-color-scheme = "fg_color:#F0F0F0\nbg_color:#2B2D30\nbase_color:#1E1F22\ntext_color:#F0F0F0\nselected_bg_color:#627DBA\nselected_fg_color:#FFFFFF\ntooltip_bg_color:#1E1F22\ntooltip_fg_color:#F0F0F0"
+gtk-color-scheme = "fg_color:#F0F0F0\nbg_color:#2B2D30\nbase_color:#1E1F22\ntext_color:#F0F0F0\nselected_bg_color:#4F6AA6\nselected_fg_color:#FFFFFF\ntooltip_bg_color:#1E1F22\ntooltip_fg_color:#F0F0F0"
 
 style "default" {
   xthickness = 2
