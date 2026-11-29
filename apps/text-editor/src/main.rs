@@ -725,7 +725,9 @@ impl TextEditorApp {
                     self.start_open(path);
                     true
                 }
-                ChooserOutcome::Cancelled => {
+                // The editor opens one file, so its chooser never allows several.
+                // If one arrives anyway, close the chooser rather than guess.
+                ChooserOutcome::Cancelled | ChooserOutcome::ChosenMany(_) => {
                     self.chooser = None;
                     true
                 }

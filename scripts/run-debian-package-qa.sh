@@ -89,7 +89,7 @@ root="/tmp/slopos-deb-root"
 mkdir -p "$root"
 dpkg-deb --extract artifacts/debian-package/slopos-i.deb "$root"
 
-for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-text-editor slopos-catalogue slopos-settings slopos-software slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-lock slopos-files; do
+for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-catalogue slopos-settings slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor slopos-lock; do
   test -x "$root/usr/bin/$binary"
 done
 

@@ -807,6 +807,17 @@ pub fn run<A: App>(
     Ok(())
 }
 
+/// Hand the input method's updates to the app as events.
+fn deliver_input<A: App>(app: &mut A, updates: Vec<InputUpdate>, control: &mut Control) {
+    for update in updates {
+        let event = match update {
+            InputUpdate::Input(event) => Event::InputMethod(event),
+            InputUpdate::Status(status) => Event::InputMethodStatus(status),
+        };
+        app.event(&event, control);
+    }
+}
+
 /// Take the pointer and keyboard for the screen lock. Another client may hold
 /// a grab for a moment (a menu closing), so a refused grab is retried a few
 /// times; if it stays refused, the window must not pretend to lock the screen.
@@ -850,17 +861,6 @@ fn grab_for_lock(conn: &RustConnection, window: u32) -> Result<(), PlatformError
         }
     }
     Err(PlatformError::Grab)
-}
-
-/// Hand the input method's updates to the app as events.
-fn deliver_input<A: App>(app: &mut A, updates: Vec<InputUpdate>, control: &mut Control) {
-    for update in updates {
-        let event = match update {
-            InputUpdate::Input(event) => Event::InputMethod(event),
-            InputUpdate::Status(status) => Event::InputMethodStatus(status),
-        };
-        app.event(&event, control);
-    }
 }
 
 /// Grab each global shortcut on the root window under every lock state.

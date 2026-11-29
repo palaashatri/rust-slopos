@@ -24,9 +24,9 @@ members = [
     "apps/volume-mixer",
     "apps/terminal",
     "apps/text-editor",
-    "apps/polkit-agent",
     "apps/screenshot",
     "apps/system-monitor",
+    "apps/polkit-agent",
 ]
 
 [workspace.dependencies]

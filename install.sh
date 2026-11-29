@@ -104,7 +104,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-lock slopos-portal slopos-file-chooser slopos-screenshot)
+BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-screenshot slopos-lock)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
@@ -125,17 +125,7 @@ install -Dm755 scripts/start-slopos-browser "$PREFIX/bin/start-slopos-browser"
 install -Dm755 scripts/install-browser-theme.sh "$PREFIX/bin/install-browser-theme.sh"
 install -Dm755 scripts/slopos-appearance "$PREFIX/bin/slopos-appearance"
 install -Dm755 scripts/slopos-recovery.sh "$PREFIX/bin/slopos-recovery"
-# The FileChooser backend: routing config, D-Bus activation and the portal descriptor.
-install -Dm644 packaging/slopos-portals.conf "$PREFIX/share/xdg-desktop-portal/slopos-portals.conf"
-# The D-Bus service starts the portal binary from this prefix, so its Exec line
-# is written for the prefix. Package installs keep the packaged /usr/bin path.
-service_tmp="$(mktemp)"
-sed "s|^Exec=.*|Exec=$PREFIX/bin/slopos-portal|" packaging/org.freedesktop.impl.portal.desktop.slopos.service > "$service_tmp"
-install -Dm644 "$service_tmp" "$PREFIX/share/dbus-1/services/org.freedesktop.impl.portal.desktop.slopos.service"
-rm -f "$service_tmp"
-# xdg-desktop-portal loads .portal descriptors from its data directory (usually /usr/share), not from PREFIX.
-install -Dm644 packaging/slopos.portal "/usr/share/xdg-desktop-portal/portals/slopos.portal"
-for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-screenshot slopos-text-editor; do
+for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-screenshot; do
   install -Dm644 "packaging/$entry.desktop" "$PREFIX/share/applications/$entry.desktop"
 done
 
@@ -256,8 +246,8 @@ Binaries:
   $PREFIX/bin/slopos-system-monitor
   $PREFIX/bin/slopos-volume-mixer
   $PREFIX/bin/slopos-text-editor
-  $PREFIX/bin/slopos-lock
   $PREFIX/bin/slopos-screenshot
+  $PREFIX/bin/slopos-lock
   $PREFIX/bin/start-slopos-i
   $SYSCONFDIR/pam.d/slopos-lock
   $PREFIX/bin/slopos-appearance
