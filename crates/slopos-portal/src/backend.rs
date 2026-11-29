@@ -6,8 +6,9 @@
 //! JSON. [`FirstFileBackend`] is the test mode: it answers with the first
 //! matching entry of the folder and never shows a window.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use slopos_core::process::{launch_captured, FILE_CHOOSERS};
 use slopos_ui::controls::file_chooser::list_entries;
@@ -15,9 +16,12 @@ use slopos_ui::controls::file_chooser::list_entries;
 use crate::spec::{ChooserReply, ChooserSpec, Kind};
 
 /// Runs one chooser. `started` is called with the child's process id as
-/// soon as a child exists, so the caller can close the request.
+/// soon as a child exists, so the caller can close the request. `exiting` is
+/// called once the child has exited but before it is reaped: from then on its
+/// pid may be reused, so the caller must stop signalling it.
 pub trait Backend: Send + Sync {
-    fn choose(&self, spec: &ChooserSpec, started: &dyn Fn(u32)) -> ChooserReply;
+    fn choose(&self, spec: &ChooserSpec, started: &dyn Fn(u32), exiting: &dyn Fn())
+        -> ChooserReply;
 }
 
 /// Candidate programs in preference order, in the shape of
@@ -47,7 +51,12 @@ impl ProcessBackend {
 }
 
 impl Backend for ProcessBackend {
-    fn choose(&self, spec: &ChooserSpec, started: &dyn Fn(u32)) -> ChooserReply {
+    fn choose(
+        &self,
+        spec: &ChooserSpec,
+        started: &dyn Fn(u32),
+        exiting: &dyn Fn(),
+    ) -> ChooserReply {
         let request = match serde_json::to_vec(spec) {
             Ok(request) => request,
             Err(error) => {
@@ -56,8 +65,7 @@ impl Backend for ProcessBackend {
                 }
             }
         };
-        // The chooser's reply is the answer, so it runs as the portal's child
-        // and is waited for below; the launch helper reaps it either way.
+        // The chooser's reply is the answer, so it runs as the portal's child.
         let mut child = match launch_captured(self.candidates) {
             Ok(child) => child,
             Err(message) => {
@@ -67,20 +75,50 @@ impl Backend for ProcessBackend {
             }
         };
         started(child.id());
-        if let Some(mut stdin) = child.take_stdin() {
-            // A chooser that exits early closes stdin; its reply decides.
-            let _ = stdin.write_all(&request);
+        // The request and the reply each have their own thread, so a large reply
+        // cannot keep the chooser from exiting while the wait below blocks.
+        let stdin = child.take_stdin();
+        let stdout = child.take_stdout();
+        let writer = thread::spawn(move || {
+            if let Some(mut stdin) = stdin {
+                // A chooser that exits early closes stdin; its reply decides.
+                let _ = stdin.write_all(&request);
+            }
+        });
+        let reader = thread::spawn(move || {
+            let mut reply = Vec::new();
+            match stdout {
+                Some(mut stdout) => stdout.read_to_end(&mut reply).map(|_| reply),
+                None => Ok(reply),
+            }
+        });
+        // Wait for the exit without reaping it, so the pid still names this child.
+        let waited = child.wait_for_exit();
+        exiting();
+        let status = child.wait();
+        let _ = writer.join();
+        let output = reader.join();
+        if let Err(error) = waited {
+            return ChooserReply::Failed {
+                message: format!("waiting for the file chooser failed: {error}"),
+            };
         }
-        match child.wait_with_output() {
-            Ok(output) if output.status.success() => serde_json::from_slice(&output.stdout)
+        match (status, output) {
+            (Ok(status), Ok(Ok(reply))) if status.success() => serde_json::from_slice(&reply)
                 .unwrap_or_else(|error| ChooserReply::Failed {
                     message: format!("unreadable chooser reply: {error}"),
                 }),
-            Ok(output) => ChooserReply::Failed {
-                message: format!("the file chooser exited with {}", output.status),
+            (Ok(status), Ok(Ok(_))) => ChooserReply::Failed {
+                message: format!("the file chooser exited with {status}"),
             },
-            Err(error) => ChooserReply::Failed {
+            (Err(error), _) => ChooserReply::Failed {
                 message: format!("waiting for the file chooser failed: {error}"),
+            },
+            (_, Ok(Err(error))) => ChooserReply::Failed {
+                message: format!("reading the file chooser's reply failed: {error}"),
+            },
+            (_, Err(_)) => ChooserReply::Failed {
+                message: "reading the file chooser's reply failed".into(),
             },
         }
     }
@@ -93,7 +131,12 @@ impl Backend for ProcessBackend {
 pub struct FirstFileBackend;
 
 impl Backend for FirstFileBackend {
-    fn choose(&self, spec: &ChooserSpec, _started: &dyn Fn(u32)) -> ChooserReply {
+    fn choose(
+        &self,
+        spec: &ChooserSpec,
+        _started: &dyn Fn(u32),
+        _exiting: &dyn Fn(),
+    ) -> ChooserReply {
         let folder = spec
             .folder
             .clone()
@@ -108,7 +151,12 @@ impl Backend for FirstFileBackend {
 pub struct CancelBackend;
 
 impl Backend for CancelBackend {
-    fn choose(&self, _spec: &ChooserSpec, _started: &dyn Fn(u32)) -> ChooserReply {
+    fn choose(
+        &self,
+        _spec: &ChooserSpec,
+        _started: &dyn Fn(u32),
+        _exiting: &dyn Fn(),
+    ) -> ChooserReply {
         ChooserReply::Cancelled
     }
 }
@@ -162,7 +210,7 @@ mod tests {
         let mut spec = ChooserSpec::new(Kind::Open, "Open");
         spec.folder = Some(dir.path().to_path_buf());
         assert_eq!(
-            FirstFileBackend.choose(&spec, &|_| {}),
+            FirstFileBackend.choose(&spec, &|_| {}, &|| {}),
             ChooserReply::Chosen {
                 paths: vec![dir.path().join("a.png")]
             }
@@ -172,7 +220,7 @@ mod tests {
             patterns: vec![Pattern::Glob("*.txt".into())],
         });
         assert_eq!(
-            FirstFileBackend.choose(&spec, &|_| {}),
+            FirstFileBackend.choose(&spec, &|_| {}, &|| {}),
             ChooserReply::Chosen {
                 paths: vec![dir.path().join("b.txt")]
             }
@@ -185,7 +233,7 @@ mod tests {
         let mut folder = ChooserSpec::new(Kind::OpenFolder, "Folder");
         folder.folder = Some(dir.path().to_path_buf());
         assert_eq!(
-            FirstFileBackend.choose(&folder, &|_| {}),
+            FirstFileBackend.choose(&folder, &|_| {}, &|| {}),
             ChooserReply::Chosen {
                 paths: vec![dir.path().to_path_buf()]
             }
@@ -193,12 +241,12 @@ mod tests {
         let mut save = ChooserSpec::new(Kind::Save, "Save");
         save.folder = Some(dir.path().to_path_buf());
         assert!(matches!(
-            FirstFileBackend.choose(&save, &|_| {}),
+            FirstFileBackend.choose(&save, &|_| {}, &|| {}),
             ChooserReply::Failed { .. }
         ));
         save.name = Some("new.txt".into());
         assert_eq!(
-            FirstFileBackend.choose(&save, &|_| {}),
+            FirstFileBackend.choose(&save, &|_| {}, &|| {}),
             ChooserReply::Chosen {
                 paths: vec![dir.path().join("new.txt")]
             }
@@ -207,7 +255,7 @@ mod tests {
         let mut open = ChooserSpec::new(Kind::Open, "Open");
         open.folder = Some(empty.path().to_path_buf());
         assert!(matches!(
-            FirstFileBackend.choose(&open, &|_| {}),
+            FirstFileBackend.choose(&open, &|_| {}, &|| {}),
             ChooserReply::Failed { .. }
         ));
     }
@@ -215,7 +263,7 @@ mod tests {
     #[test]
     fn a_missing_program_is_a_failed_reply_not_a_panic() {
         let backend = ProcessBackend::with_candidates(MISSING);
-        let reply = backend.choose(&ChooserSpec::new(Kind::Open, "x"), &|_| {});
+        let reply = backend.choose(&ChooserSpec::new(Kind::Open, "x"), &|_| {}, &|| {});
         match reply {
             ChooserReply::Failed { message } => {
                 assert!(
@@ -240,10 +288,11 @@ mod tests {
         let candidates: Candidates = Box::leak(vec![("/bin/sh", args)].into_boxed_slice());
 
         let pid = Cell::new(0u32);
-        let got = ProcessBackend::with_candidates(candidates)
-            .choose(&ChooserSpec::new(Kind::Open, "Open"), &|started| {
-                pid.set(started)
-            });
+        let got = ProcessBackend::with_candidates(candidates).choose(
+            &ChooserSpec::new(Kind::Open, "Open"),
+            &|started| pid.set(started),
+            &|| {},
+        );
         assert_eq!(got, reply);
         assert_ne!(
             pid.get(),
@@ -253,12 +302,45 @@ mod tests {
     }
 
     #[test]
+    fn the_pid_still_names_the_chooser_when_it_is_detached() {
+        let reply = ChooserReply::Cancelled;
+        let json = serde_json::to_string(&reply).unwrap();
+        let script: &'static str =
+            Box::leak(format!("cat >/dev/null; printf '%s' '{json}'").into_boxed_str());
+        let args: &'static [&'static str] = Box::leak(vec!["-c", script].into_boxed_slice());
+        let candidates: Candidates = Box::leak(vec![("/bin/sh", args)].into_boxed_slice());
+
+        // `exiting` runs after the chooser has exited and before it is reaped.
+        // Until then its pid names it (a zombie), so a signal aimed at the pid
+        // can only reach this child; after the reap it could reach anything.
+        let pid = Cell::new(0u32);
+        let exited_and_unreaped = Cell::new(false);
+        let got = ProcessBackend::with_candidates(candidates).choose(
+            &ChooserSpec::new(Kind::Open, "Open"),
+            &|started| pid.set(started),
+            &|| {
+                // SAFETY: signal 0 only checks that the pid exists.
+                let alive = unsafe { libc::kill(pid.get() as libc::pid_t, 0) } == 0;
+                exited_and_unreaped.set(alive);
+            },
+        );
+        assert_eq!(got, reply);
+        assert!(
+            exited_and_unreaped.get(),
+            "the pid names the chooser when exiting runs, before the reap"
+        );
+    }
+
+    #[test]
     fn a_dialog_that_reports_a_cancel_gives_a_cancelled_reply() {
         let script: &'static str = "cat >/dev/null; printf '%s' '{\"status\":\"cancelled\"}'";
         let args: &'static [&'static str] = Box::leak(vec!["-c", script].into_boxed_slice());
         let candidates: Candidates = Box::leak(vec![("/bin/sh", args)].into_boxed_slice());
-        let reply = ProcessBackend::with_candidates(candidates)
-            .choose(&ChooserSpec::new(Kind::Open, "Open"), &|_| {});
+        let reply = ProcessBackend::with_candidates(candidates).choose(
+            &ChooserSpec::new(Kind::Open, "Open"),
+            &|_| {},
+            &|| {},
+        );
         assert_eq!(reply, ChooserReply::Cancelled);
     }
 
@@ -276,8 +358,11 @@ mod tests {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
         let path: &'static str = Box::leak(program.to_string_lossy().into_owned().into_boxed_str());
         let candidates: Candidates = Box::leak(Box::new([(path, NO_ARGS)]));
-        let reply = ProcessBackend::with_candidates(candidates)
-            .choose(&ChooserSpec::new(Kind::Open, "Open"), &|_| {});
+        let reply = ProcessBackend::with_candidates(candidates).choose(
+            &ChooserSpec::new(Kind::Open, "Open"),
+            &|_| {},
+            &|| {},
+        );
         match reply {
             ChooserReply::Failed { message } => assert!(
                 message.contains("could not start the file chooser"),

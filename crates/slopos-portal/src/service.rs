@@ -29,8 +29,8 @@
 //! dialog is open stops the program, and the call then replies with response 1.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{fdo, interface, Connection, SignalContext};
@@ -57,31 +57,42 @@ pub type Answer = (u32, HashMap<&'static str, Value<'static>>);
 #[derive(Debug, Default)]
 pub struct RequestState {
     closed: AtomicBool,
-    /// Process id of the dialog program, 0 when none is running.
-    child: AtomicU32,
+    /// Process id of the dialog program, 0 when none may be signalled. The
+    /// lock makes `close` and `detach` mutually exclusive: once `detach` has
+    /// cleared the pid, `close` cannot signal it, and the chooser is reaped
+    /// only after `detach`.
+    child: Mutex<u32>,
 }
 
 impl RequestState {
+    fn child(&self) -> MutexGuard<'_, u32> {
+        self.child
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// Record the dialog program's pid. If `close` already ran, the program
-    /// is stopped here. `close` sets `closed` before it reads the pid, so
+    /// is stopped here. `close` sets `closed` before it takes the lock, so
     /// whichever side runs second sees the other's write.
     fn attach(&self, pid: u32) {
-        self.child.store(pid, Ordering::SeqCst);
+        let mut child = self.child();
+        *child = pid;
         if self.closed.load(Ordering::SeqCst) {
             terminate(pid);
         }
     }
 
-    /// The program has been waited for, so its pid is no longer signalled.
+    /// The program has exited and is about to be reaped: from here on its pid
+    /// may be reused, so it is no longer signalled.
     fn detach(&self) {
-        self.child.store(0, Ordering::SeqCst);
+        *self.child() = 0;
     }
 
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
-        let pid = self.child.load(Ordering::SeqCst);
-        if pid != 0 {
-            terminate(pid);
+        let child = self.child();
+        if *child != 0 {
+            terminate(*child);
         }
     }
 
@@ -200,7 +211,7 @@ impl FileChooserPortal {
         let spawned = std::thread::Builder::new()
             .name("portal-request".into())
             .spawn(move || {
-                let reply = backend.choose(&spec, &|pid| worker.attach(pid));
+                let reply = backend.choose(&spec, &|pid| worker.attach(pid), &|| worker.detach());
                 worker.detach();
                 let _ = sender.send(reply);
             });

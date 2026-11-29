@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio};
 use std::thread;
 
 /// Resolve `program` to an executable path.
@@ -121,6 +121,51 @@ impl CapturedChild {
     /// The program's stdin, once. Dropping it closes the pipe.
     pub fn take_stdin(&mut self) -> Option<ChildStdin> {
         self.child.as_mut().and_then(|child| child.stdin.take())
+    }
+
+    /// The program's stdout, once. Read it on another thread while waiting,
+    /// so a large reply cannot keep the program from exiting.
+    pub fn take_stdout(&mut self) -> Option<ChildStdout> {
+        self.child.as_mut().and_then(|child| child.stdout.take())
+    }
+
+    /// Block until the program has exited, without reaping it. Until
+    /// [`CapturedChild::wait`] reaps it, the program stays a zombie, so its
+    /// pid still names it and cannot be reused.
+    pub fn wait_for_exit(&self) -> io::Result<()> {
+        let child = self
+            .child
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the child was already waited for"))?;
+        loop {
+            // SAFETY: waitid with WNOWAIT only observes the child's state, and
+            // `info` is a valid out-buffer for the call.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Reap the program and return its exit status. After this its pid may be
+    /// reused by another process.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        match self.child.as_mut() {
+            Some(child) => child.wait(),
+            None => Err(io::Error::other("the child was already waited for")),
+        }
     }
 
     /// Wait for the program to exit and collect what it wrote to stdout.
