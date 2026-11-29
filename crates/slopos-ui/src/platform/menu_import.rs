@@ -333,11 +333,11 @@ impl Importer {
                 }
             })
             .ok()?;
-        // One watcher for every exporter's Changed signals. The receiver exists
-        // and is drained before the rules are registered: registration waits for
-        // the bus, and a burst of signals could otherwise fill the receiver's queue
-        // and block that wait. The receiver is created before the rules are added,
-        // because an unfiltered receiver starts inactive and would drop a signal.
+        // One watcher for every exporter's Changed signals. The iterator is
+        // created before the match rules are added: an unfiltered receiver
+        // starts inactive, so a signal that arrives before it exists is dropped.
+        // The match rules are added here too, before `start` returns, so a
+        // signal sent right after `start` matches a rule.
         let messages = zbus::blocking::MessageIterator::from(&connection);
         let watch_wake = wake;
         thread::Builder::new()
@@ -367,8 +367,11 @@ impl Importer {
                 }
             })
             .ok()?;
-        // The match rules are registered after the watcher drains signals, and
-        // before `start` returns, so a signal sent right after `start` matches a rule.
+        // The watcher is already draining the iterator when the rules are added.
+        // Each `add_match_rule` is a synchronous call whose reply comes through the
+        // same socket reader that feeds the iterator. With the watcher idle, more
+        // than the queue's capacity of signals could block that reader, and the
+        // reply would never arrive.
         let rules = ["org.gtk.Menus", "org.gtk.Actions"].map(|interface| {
             zbus::MatchRule::builder()
                 .msg_type(zbus::message::Type::Signal)

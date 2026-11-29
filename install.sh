@@ -102,7 +102,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-portal slopos-file-chooser)
+BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-portal slopos-file-chooser slopos-screenshot)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
@@ -126,7 +126,7 @@ install -Dm644 "$service_tmp" "$PREFIX/share/dbus-1/services/org.freedesktop.imp
 rm -f "$service_tmp"
 # xdg-desktop-portal loads .portal descriptors from its data directory (usually /usr/share), not from PREFIX.
 install -Dm644 packaging/slopos.portal "/usr/share/xdg-desktop-portal/portals/slopos.portal"
-for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer; do
+for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-screenshot; do
   install -Dm644 "packaging/$entry.desktop" "$PREFIX/share/applications/$entry.desktop"
 done
 
@@ -214,6 +214,7 @@ mkdir -p "$PREFIX/share/slopos-i/browser"
 cp -a packaging/browser/chromium "$PREFIX/share/slopos-i/browser/chromium"
 cp -a packaging/browser/firefox "$PREFIX/share/slopos-i/browser/firefox"
 install -Dm644 assets/slopos-logo.png "$PREFIX/share/slopos-i/slopos-logo.png"
+install -Dm644 assets/icons/notification.png "$PREFIX/share/slopos-i/icons/notification.png"
 
 if [[ $WITH_GREETER -eq 1 ]]; then
   if [[ "$DISTRO" == "arch" ]]; then
@@ -245,6 +246,7 @@ Binaries:
   $PREFIX/bin/slopos-software
   $PREFIX/bin/slopos-system-monitor
   $PREFIX/bin/slopos-volume-mixer
+  $PREFIX/bin/slopos-screenshot
   $PREFIX/bin/start-slopos-i
   $PREFIX/bin/slopos-appearance
   $PREFIX/bin/slopos-recovery

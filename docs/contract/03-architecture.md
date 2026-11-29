@@ -152,7 +152,7 @@ It owns:
 - monitor/RandR model;
 - work area;
 - placement;
-- input integration where appropriate;
+- keyboard and pointer settings through the `slopos-services` input provider (XKB layout and repeat, XInput 2 libinput pointer properties), reporting "unavailable" for any property the X server does not expose;
 - clipboard/selection integration where appropriate.
 
 Do not use `xdotool`, `xprop`, `wmctrl` or `xrandr` as high-frequency polling infrastructure.
@@ -171,6 +171,8 @@ Required provider modules:
 - UPower/logind;
 - timedate;
 - display/RandR;
+- brightness (`08-system-integration.md` §22.3);
+- media (MPRIS, `08-system-integration.md` §22.6);
 - CUPS/IPP printers;
 - removable media/udisks/GIO;
 - storage;
