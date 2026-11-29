@@ -982,7 +982,7 @@ mod tests {
 
     #[tokio::test]
     async fn watch_reports_invalid_reading_then_recovers_with_the_new_value() {
-        let (_daemon, _upower, _logind, client, battery, _) = fixture(true, 20.0, 0, "yes").await;
+        let (_daemon, upower, _logind, client, battery, _) = fixture(true, 20.0, 0, "yes").await;
         let mut events = client.watch();
         let first = tokio::time::timeout(Duration::from_secs(3), events.next())
             .await
@@ -991,7 +991,7 @@ mod tests {
             .unwrap();
         assert!(matches!(first, PowerEvent::Changed(_)));
 
-        battery.lock().unwrap().percentage = 110.0;
+        change_battery(&upower, &battery, |b| b.percentage = 110.0, "Percentage").await;
         let error = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match events.next().await {
@@ -1006,7 +1006,7 @@ mod tests {
         assert!(matches!(error, PowerError::InvalidProperty(_)), "{error:?}");
 
         // The reading that comes back is reported, not the last good 20%.
-        battery.lock().unwrap().percentage = 30.0;
+        change_battery(&upower, &battery, |b| b.percentage = 30.0, "Percentage").await;
         let recovered = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 match events.next().await {
