@@ -241,6 +241,14 @@ impl Player {
         })
     }
 
+    /// Write the user's stored volume and mute to `pipeline`, holding the lock so a
+    /// later change cannot be overwritten by this older copy.
+    fn replay_audio(pipeline: &gst::Element, audio: &Mutex<Audio>) {
+        let chosen = audio.lock().unwrap();
+        pipeline.set_property("volume", chosen.volume);
+        pipeline.set_property("mute", chosen.muted);
+    }
+
     fn audio_output_available() -> bool {
         // PulseAudio/PipeWire socket, or an ALSA device.
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
@@ -441,10 +449,7 @@ impl Player {
                             if let Some(pipeline) = playbin.upgrade() {
                                 // Re-apply the user's audio choices now that the
                                 // output exists; see `Audio`.
-                                let chosen = audio.lock().unwrap();
-                                pipeline.set_property("volume", chosen.volume);
-                                pipeline.set_property("mute", chosen.muted);
-                                drop(chosen);
+                                Self::replay_audio(&pipeline, &audio);
                                 events.push(PlayerEvent::Opened(Self::info(
                                     &pipeline,
                                     subtitles.clone(),
@@ -927,23 +932,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_volume_and_mute_chosen_before_the_pipeline_opens_reach_the_pipeline() {
-        if !backend_or_not_run(
-            "a_volume_and_mute_chosen_before_the_pipeline_opens_reach_the_pipeline",
-        ) {
+    fn replaying_the_stored_audio_choice_writes_it_to_the_pipeline() {
+        if !backend_or_not_run("replaying_the_stored_audio_choice_writes_it_to_the_pipeline") {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
         let clip = video(dir.path());
         let player = Player::open(&clip, no_wake()).unwrap();
-        // Chosen at once, possibly before the audio output exists.
-        player.set_volume(0.3);
-        player.set_muted(true);
         wait_for(&player, Duration::from_secs(10), |e| {
             matches!(e, PlayerEvent::Opened(_))
         });
-        // The bus thread re-applied the choice on reaching paused: the pipeline's
-        // own properties hold it, not only the stored selection.
+        // Make the stored choice and the pipeline disagree, without going through
+        // set_volume or set_muted (which write to both).
+        {
+            let mut audio = player.audio.lock().unwrap();
+            audio.volume = 0.3;
+            audio.muted = true;
+        }
+        player.playbin.set_property("volume", 0.9f64);
+        player.playbin.set_property("mute", false);
+        assert!((player.playbin.property::<f64>("volume") - 0.9).abs() < 1e-3);
+        assert!(!player.playbin.property::<bool>("mute"));
+        // The replay alone brings the pipeline to the stored choice.
+        Player::replay_audio(&player.playbin, &player.audio);
         let volume: f64 = player.playbin.property("volume");
         let muted: bool = player.playbin.property("mute");
         assert!((volume - 0.3).abs() < 1e-3, "pipeline volume is {volume}");
