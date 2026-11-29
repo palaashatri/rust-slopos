@@ -280,6 +280,9 @@ fn watch_changes(
         }
     };
     let mut previous: Option<Vec<BrightnessDevice>> = None;
+    // One failure is reported once: a bad reading wakes the watch several times
+    // (a write truncates and then fills the file), and each wake would repeat it.
+    let mut failing = false;
     loop {
         // Watch first, then read: a change made while reading wakes the next wait.
         add_watches(&inotify, &client.root);
@@ -287,12 +290,15 @@ fn watch_changes(
         let send = match &result {
             Ok(snapshot) if previous.as_ref() != Some(&snapshot.devices) => {
                 previous = Some(snapshot.devices.clone());
+                failing = false;
                 true
             }
             Ok(_) => false,
             Err(_) => {
                 previous = None;
-                true
+                let first_failure = !failing;
+                failing = true;
+                first_failure
             }
         };
         if send && sender.blocking_send(result).is_err() {

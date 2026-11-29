@@ -164,7 +164,18 @@ pub struct Player {
     playbin: gst::Element,
     events: Receiver<PlayerEvent>,
     frame: Arc<Mutex<Option<Frame>>>,
+    audio: Arc<Mutex<Audio>>,
     bus_thread: Option<thread::JoinHandle<()>>,
+}
+
+/// The volume and mute the user chose. GStreamer can drop a property set
+/// before the audio output exists, so the bus thread re-applies these once
+/// the pipeline is prerolled, and the player reports these rather than a
+/// reading that may not have caught up yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Audio {
+    volume: f64,
+    muted: bool,
 }
 
 impl Player {
@@ -206,9 +217,16 @@ impl Player {
             .bus()
             .ok_or_else(|| EngineError::Pipeline("no bus".into()))?;
         let thread_playbin = playbin.downgrade();
+        let audio = Arc::new(Mutex::new(Audio {
+            volume: 1.0,
+            muted: false,
+        }));
+        let thread_audio = audio.clone();
         let bus_thread = thread::Builder::new()
             .name("media-bus".into())
-            .spawn(move || Self::watch_bus(bus, thread_playbin, sender, subtitles, wake))
+            .spawn(move || {
+                Self::watch_bus(bus, thread_playbin, sender, subtitles, wake, thread_audio)
+            })
             .map_err(|error| EngineError::Pipeline(error.to_string()))?;
 
         playbin
@@ -218,6 +236,7 @@ impl Player {
             playbin,
             events,
             frame,
+            audio,
             bus_thread: Some(bus_thread),
         })
     }
@@ -356,6 +375,7 @@ impl Player {
         sender: Sender<PlayerEvent>,
         subtitles: Option<PathBuf>,
         wake: Arc<dyn Fn() + Send + Sync>,
+        audio: Arc<Mutex<Audio>>,
     ) {
         let mut opened = false;
         for message in bus.iter_timed(gst::ClockTime::NONE) {
@@ -419,6 +439,11 @@ impl Player {
                         if !opened && change.current() >= gst::State::Paused {
                             opened = true;
                             if let Some(pipeline) = playbin.upgrade() {
+                                // Re-apply the user's audio choices now that the
+                                // output exists; see `Audio`.
+                                let chosen = *audio.lock().unwrap();
+                                pipeline.set_property("volume", chosen.volume);
+                                pipeline.set_property("mute", chosen.muted);
                                 events.push(PlayerEvent::Opened(Self::info(
                                     &pipeline,
                                     subtitles.clone(),
@@ -554,20 +579,24 @@ impl Player {
         } else {
             volume.clamp(0.0, 1.0)
         };
+        self.audio.lock().unwrap().volume = volume;
         self.playbin.set_property("volume", volume);
     }
 
+    /// The chosen volume, 0.0–1.0.
     #[cfg(test)]
     pub fn volume(&self) -> f64 {
-        self.playbin.property("volume")
+        self.audio.lock().unwrap().volume
     }
 
     pub fn set_muted(&self, muted: bool) {
+        self.audio.lock().unwrap().muted = muted;
         self.playbin.set_property("mute", muted);
     }
 
+    /// Whether the output is muted by the user's choice.
     pub fn muted(&self) -> bool {
-        self.playbin.property("mute")
+        self.audio.lock().unwrap().muted
     }
 
     /// Show subtitle `track` (an index into [`MediaInfo::subtitle_tracks`])
