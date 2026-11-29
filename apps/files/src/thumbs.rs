@@ -10,6 +10,7 @@
 //!   are kept in a [`Cache`] bounded by entry count and bytes.
 use std::collections::HashMap;
 use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -17,7 +18,12 @@ use std::time::SystemTime;
 
 use slopos_ui::image::Image;
 
+use crate::model::Identity;
 use crate::worker::{self, WakeSlot};
+
+/// What a thumbnail was made from: the listed modification time and file
+/// identity. A replacement that keeps its mtime still has a new identity.
+pub type Version = (Option<SystemTime>, Option<Identity>);
 
 /// Largest image file thumbnailed.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -32,6 +38,7 @@ pub const CACHE_ENTRIES: usize = 512;
 pub const CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -81,6 +88,10 @@ pub fn check_budget(format: Format, len: u64, header: &[u8]) -> Result<(), &'sta
         Format::Svg => {
             if len > MAX_SVG_BYTES {
                 Err("The SVG is too large for a thumbnail.")
+            } else if header.starts_with(&GZIP_MAGIC) {
+                // The SVG loader inflates gzip without an output limit, so a
+                // compressed SVG is refused before any decompression.
+                Err("Compressed SVG files are not thumbnailed.")
             } else {
                 Ok(())
             }
@@ -103,26 +114,64 @@ pub fn fit(width: u32, height: u32, side: u32) -> (u32, u32) {
     (w, h)
 }
 
+/// The outcome of one thumbnail attempt.
+pub enum Outcome {
+    Made(Image),
+    Failed(String),
+    /// The path now names a different file than the listing showed. The result
+    /// belongs to no cache entry, so it is discarded.
+    Changed,
+}
+
 /// Make a thumbnail of `path`, applying the budget before any decoding.
-pub fn generate(path: &Path) -> Result<Image, String> {
-    let format = format_of(path).ok_or("Not an image thumbnail format.")?;
-    let meta = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    if !meta.is_file() {
-        return Err("This is not a regular file.".into());
-    }
+/// `expected` is the identity the listing showed for the file.
+///
+/// The file is opened once without following a final symlink and without
+/// blocking on a special file; the descriptor is then checked as a regular
+/// file of the expected identity before any byte is read.
+pub fn generate(path: &Path, expected: Option<Identity>) -> Outcome {
+    let format = match format_of(path) {
+        Some(format) => format,
+        None => return Outcome::Failed("Not an image thumbnail format.".into()),
+    };
     let limit = match format {
         Format::Png => MAX_FILE_BYTES,
         Format::Svg => MAX_SVG_BYTES,
     };
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    let meta = match file.metadata() {
+        Ok(meta) => meta,
+        Err(error) => return Outcome::Failed(error.to_string()),
+    };
+    if !meta.is_file() {
+        return Outcome::Failed("This is not a regular file.".into());
+    }
+    if expected.is_some_and(|expected| expected != (meta.dev(), meta.ino())) {
+        return Outcome::Changed;
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
-        .map_err(|error| error.to_string())?;
-    check_budget(format, bytes.len() as u64, &bytes).map_err(str::to_owned)?;
+    if let Err(error) = file.take(limit + 1).read_to_end(&mut bytes) {
+        return Outcome::Failed(error.to_string());
+    }
+    match generate_from_bytes(format, &bytes) {
+        Ok(image) => Outcome::Made(image),
+        Err(message) => Outcome::Failed(message),
+    }
+}
+
+fn generate_from_bytes(format: Format, bytes: &[u8]) -> Result<Image, String> {
+    check_budget(format, bytes.len() as u64, bytes).map_err(str::to_owned)?;
     match format {
-        Format::Svg => Image::from_svg(&bytes, THUMB_SIDE).map_err(|error| error.to_string()),
+        Format::Svg => Image::from_svg(bytes, THUMB_SIDE).map_err(|error| error.to_string()),
         Format::Png => {
-            let image = Image::from_png(&bytes).map_err(|error| error.to_string())?;
+            let image = Image::from_png(bytes).map_err(|error| error.to_string())?;
             let (width, height) = fit(image.width(), image.height(), THUMB_SIDE);
             image
                 .scaled(width, height)
@@ -132,7 +181,7 @@ pub fn generate(path: &Path) -> Result<Image, String> {
 }
 
 struct Slot {
-    modified: Option<SystemTime>,
+    version: Version,
     tick: u64,
     /// `None` for a file that could not be thumbnailed; it is not retried.
     image: Option<Image>,
@@ -148,7 +197,7 @@ pub enum Lookup<'a> {
 }
 
 /// Thumbnails kept under an entry count and a byte budget; the least recently
-/// used go first. A file whose modification time changed is treated as missing.
+/// used go first. A file whose version changed is treated as missing.
 pub struct Cache {
     slots: HashMap<PathBuf, Slot>,
     clock: u64,
@@ -168,11 +217,11 @@ impl Cache {
         }
     }
 
-    pub fn lookup(&mut self, path: &Path, modified: Option<SystemTime>) -> Lookup<'_> {
+    pub fn lookup(&mut self, path: &Path, version: Version) -> Lookup<'_> {
         self.clock += 1;
         let tick = self.clock;
         match self.slots.get_mut(path) {
-            Some(slot) if slot.modified == modified => {
+            Some(slot) if slot.version == version => {
                 slot.tick = tick;
                 match &slot.image {
                     Some(image) => Lookup::Image(image),
@@ -183,12 +232,12 @@ impl Cache {
         }
     }
 
-    pub fn insert(&mut self, path: PathBuf, modified: Option<SystemTime>, image: Option<Image>) {
+    pub fn insert(&mut self, path: PathBuf, version: Version, image: Option<Image>) {
         if let Some(old) = self.slots.remove(&path) {
             self.bytes -= slot_bytes(&old);
         }
         let slot = Slot {
-            modified,
+            version,
             tick: self.clock,
             image,
         };
@@ -231,24 +280,32 @@ fn slot_bytes(slot: &Slot) -> usize {
     })
 }
 
+/// A finished attempt: the path and version asked for, and the image, or
+/// `None` when the file changed under the worker and nothing may be cached.
+pub type ThumbResult = (PathBuf, Version, Option<Result<Image, String>>);
+
 /// Requests a thumbnail from a background thread; the result comes back
 /// through [`ThumbWorker::results`] and wakes the UI.
 pub struct ThumbWorker {
-    requests: mpsc::SyncSender<PathBuf>,
-    pub results: mpsc::Receiver<(PathBuf, Result<Image, String>)>,
+    requests: mpsc::SyncSender<(PathBuf, Version)>,
+    pub results: mpsc::Receiver<ThumbResult>,
 }
 
 impl ThumbWorker {
     pub fn spawn(slot: WakeSlot) -> std::io::Result<Self> {
         // Few requests queue; the view asks again for whatever is still visible.
-        let (requests, rx) = mpsc::sync_channel::<PathBuf>(8);
+        let (requests, rx) = mpsc::sync_channel::<(PathBuf, Version)>(8);
         let (tx, results) = mpsc::channel();
         thread::Builder::new()
             .name("files-thumbs".into())
             .spawn(move || {
-                while let Ok(path) = rx.recv() {
-                    let result = generate(&path);
-                    if tx.send((path, result)).is_err() {
+                while let Ok((path, version)) = rx.recv() {
+                    let outcome = match generate(&path, version.1) {
+                        Outcome::Made(image) => Some(Ok(image)),
+                        Outcome::Failed(message) => Some(Err(message)),
+                        Outcome::Changed => None,
+                    };
+                    if tx.send((path, version, outcome)).is_err() {
                         break;
                     }
                     worker::wake(&slot);
@@ -257,10 +314,10 @@ impl ThumbWorker {
         Ok(Self { requests, results })
     }
 
-    /// Queue `path`. Returns false when the queue is full; the caller asks
-    /// again on a later repaint.
-    pub fn request(&self, path: PathBuf) -> bool {
-        self.requests.try_send(path).is_ok()
+    /// Queue `path` at `version`. Returns false when the queue is full; the
+    /// caller asks again on a later repaint.
+    pub fn request(&self, path: PathBuf, version: Version) -> bool {
+        self.requests.try_send((path, version)).is_ok()
     }
 }
 
@@ -338,36 +395,78 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>"#,
         )
         .unwrap();
-        let image = generate(&svg).unwrap();
+        let Outcome::Made(image) = generate(&svg, None) else {
+            panic!("an SVG thumbnail was not made");
+        };
         assert_eq!((image.width(), image.height()), (THUMB_SIDE, THUMB_SIDE));
         let broken = tmp.path().join("broken.png");
         std::fs::write(&broken, b"definitely not a png").unwrap();
-        assert!(generate(&broken).is_err());
-        assert!(generate(tmp.path()).is_err(), "a folder is not thumbnailed");
+        assert!(matches!(generate(&broken, None), Outcome::Failed(_)));
+        assert!(matches!(generate(tmp.path(), None), Outcome::Failed(_)));
+    }
+
+    #[test]
+    fn a_compressed_svg_is_refused_before_it_is_inflated() {
+        let gzip = [0x1f, 0x8b, 0x08, 0x00];
+        assert!(check_budget(Format::Svg, 4, &gzip).is_err());
+        assert!(check_budget(Format::Svg, 4, b"<svg").is_ok());
+    }
+
+    #[test]
+    fn a_replaced_file_is_reported_as_changed_not_thumbnailed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let svg = tmp.path().join("square.svg");
+        std::fs::write(
+            &svg,
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>",
+        )
+        .unwrap();
+        let meta = std::fs::metadata(&svg).unwrap();
+        let other = (meta.dev(), meta.ino().wrapping_add(1));
+        assert!(matches!(generate(&svg, Some(other)), Outcome::Changed));
+    }
+
+    #[test]
+    fn a_symlink_is_not_followed_and_a_fifo_does_not_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("target.svg");
+        std::fs::write(&target, b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        let link = tmp.path().join("link.svg");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(matches!(generate(&link, None), Outcome::Failed(_)));
+        let fifo = tmp.path().join("pipe.png");
+        let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        assert!(matches!(generate(&fifo, None), Outcome::Failed(_)));
     }
 
     fn stamp(seconds: u64) -> Option<SystemTime> {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
     }
 
+    /// A version with a modification time and no identity.
+    fn version(seconds: u64) -> Version {
+        (stamp(seconds), None)
+    }
+
     #[test]
     fn the_cache_is_bounded_by_entries_and_by_bytes_least_recent_first() {
         let mut cache = Cache::new(2, 1_000_000);
-        cache.insert(PathBuf::from("a"), stamp(1), None);
-        cache.insert(PathBuf::from("b"), stamp(1), None);
+        cache.insert(PathBuf::from("a"), version(1), None);
+        cache.insert(PathBuf::from("b"), version(1), None);
         // Touch "a" so "b" is the least recently used.
         assert!(matches!(
-            cache.lookup(Path::new("a"), stamp(1)),
+            cache.lookup(Path::new("a"), version(1)),
             Lookup::Failed
         ));
-        cache.insert(PathBuf::from("c"), stamp(1), None);
+        cache.insert(PathBuf::from("c"), version(1), None);
         assert_eq!(cache.len(), 2);
         assert!(matches!(
-            cache.lookup(Path::new("b"), stamp(1)),
+            cache.lookup(Path::new("b"), version(1)),
             Lookup::Missing
         ));
         assert!(matches!(
-            cache.lookup(Path::new("a"), stamp(1)),
+            cache.lookup(Path::new("a"), version(1)),
             Lookup::Failed
         ));
     }
@@ -375,13 +474,13 @@ mod tests {
     #[test]
     fn a_changed_file_is_not_served_from_the_cache() {
         let mut cache = Cache::new(8, 1_000_000);
-        cache.insert(PathBuf::from("pic"), stamp(1), None);
+        cache.insert(PathBuf::from("pic"), version(1), None);
         assert!(matches!(
-            cache.lookup(Path::new("pic"), stamp(2)),
+            cache.lookup(Path::new("pic"), version(2)),
             Lookup::Missing
         ));
         assert!(matches!(
-            cache.lookup(Path::new("pic"), stamp(1)),
+            cache.lookup(Path::new("pic"), version(1)),
             Lookup::Failed
         ));
     }
@@ -390,14 +489,14 @@ mod tests {
     fn images_count_their_bytes_against_the_budget() {
         let image = Image::from_rgba(10, 10, vec![0; 10 * 10 * 4]).unwrap();
         let mut cache = Cache::new(8, 10 * 10 * 4 + 10);
-        cache.insert(PathBuf::from("one"), stamp(1), Some(image.clone()));
+        cache.insert(PathBuf::from("one"), version(1), Some(image.clone()));
         assert_eq!(cache.bytes(), 400);
-        cache.insert(PathBuf::from("two"), stamp(1), Some(image.clone()));
+        cache.insert(PathBuf::from("two"), version(1), Some(image.clone()));
         assert_eq!(cache.len(), 1, "the second image evicts the first");
         assert_eq!(cache.bytes(), 400);
         // An image bigger than the whole budget is not kept at all.
         let mut tiny = Cache::new(8, 100);
-        tiny.insert(PathBuf::from("big"), stamp(1), Some(image));
+        tiny.insert(PathBuf::from("big"), version(1), Some(image));
         assert_eq!(tiny.len(), 0);
         assert_eq!(tiny.bytes(), 0);
     }

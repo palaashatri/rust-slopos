@@ -25,7 +25,7 @@ pub struct Properties {
     /// Byte size of files and links; `None` for folders and special files.
     pub size: Option<u64>,
     pub modified: Option<SystemTime>,
-    /// Permission bits (`st_mode & 0o777`).
+    /// Permission bits, including setuid, setgid and sticky (`st_mode & 0o7777`).
     pub mode: u32,
 }
 
@@ -64,18 +64,28 @@ pub fn read(path: &Path) -> Result<Properties, String> {
         kind,
         size,
         modified: meta.modified().ok(),
-        mode: std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777,
+        mode: std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o7777,
     })
 }
 
-/// `rwxr-x---` for permission bits `mode`.
+/// `rwxr-x---` for permission bits `mode`. Setuid, setgid and sticky show in
+/// the execute slot of their class: `s`/`S` for the set-id bits and `t`/`T`
+/// for sticky, lower case when that class also has execute.
 pub fn permission_text(mode: u32) -> String {
     let mut text = String::with_capacity(9);
-    for shift in [6, 3, 0] {
+    let specials = [(6, 0o4000, 's'), (3, 0o2000, 's'), (0, 0o1000, 't')];
+    for (shift, special, special_char) in specials {
         let bits = (mode >> shift) & 0o7;
         text.push(if bits & 0o4 != 0 { 'r' } else { '-' });
         text.push(if bits & 0o2 != 0 { 'w' } else { '-' });
-        text.push(if bits & 0o1 != 0 { 'x' } else { '-' });
+        let execute = bits & 0o1 != 0;
+        let is_special = mode & special != 0;
+        text.push(match (execute, is_special) {
+            (true, true) => special_char,
+            (false, true) => special_char.to_ascii_uppercase(),
+            (true, false) => 'x',
+            (false, false) => '-',
+        });
     }
     text
 }
@@ -150,6 +160,17 @@ mod tests {
     fn permission_errors_are_named_as_such() {
         let error = io::Error::from(io::ErrorKind::PermissionDenied);
         assert!(explain(&error, "secret").ends_with("permission denied."));
+    }
+
+    #[test]
+    fn special_bits_show_in_the_symbolic_text_and_ordinary_modes_do_not_change() {
+        assert_eq!(permission_text(0o2770), "rwxrws---");
+        assert_eq!(permission_text(0o2775), "rwxrwsr-x");
+        assert_eq!(permission_text(0o4755), "rwsr-xr-x");
+        assert_eq!(permission_text(0o4644), "rwSr--r--");
+        assert_eq!(permission_text(0o1777), "rwxrwxrwt");
+        assert_eq!(permission_text(0o1776), "rwxrwxrwT");
+        assert_eq!(permission_text(0o0640), "rw-r-----");
     }
 
     #[test]

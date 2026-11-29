@@ -49,6 +49,8 @@ pub enum OpError {
     TooBig(PathBuf, String),
     #[error("“{}” is not an archive Files can open: {1}", .0.display())]
     NotArchive(PathBuf, String),
+    #[error("“{}” needs more memory than Files allows: {1}", .0.display())]
+    ResourceLimit(PathBuf, String),
 }
 
 pub type OpResult<T> = Result<T, OpError>;
@@ -392,6 +394,34 @@ pub(crate) fn commit(partial: &Path, target: &Path, replace: bool) -> OpResult<(
     Ok(())
 }
 
+/// With [`Conflict::Ask`], refuse before anything is committed if any target
+/// already exists, so the UI can ask and then retry the whole batch. A
+/// conflict that appears only during the commit is still reported as it
+/// arises; that race is not covered here.
+fn preflight_conflicts(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    conflict: Conflict,
+    skip_same_folder_moves: bool,
+) -> OpResult<()> {
+    if conflict != Conflict::Ask {
+        return Ok(());
+    }
+    for source in sources {
+        if skip_same_folder_moves && source.parent() == Some(dest_dir) {
+            continue;
+        }
+        let Some(name) = source.file_name() else {
+            continue;
+        };
+        let target = dest_dir.join(name);
+        if target != *source && fs::symlink_metadata(&target).is_ok() {
+            return Err(OpError::Exists(target));
+        }
+    }
+    Ok(())
+}
+
 /// Copy `sources` into `dest_dir`. Returns the paths created.
 pub fn copy_into(
     sources: &[PathBuf],
@@ -405,6 +435,7 @@ pub fn copy_into(
         total += tree_size(source, job)?;
     }
     job.total_bytes.store(total, Ordering::Relaxed);
+    preflight_conflicts(sources, dest_dir, conflict, false)?;
     let mut created = Vec::new();
     for source in sources {
         let Some((target, replace)) = resolve_target(source, dest_dir, conflict)? else {
@@ -433,6 +464,7 @@ pub fn move_into(
     conflict: Conflict,
     job: &Job,
 ) -> OpResult<Vec<PathBuf>> {
+    preflight_conflicts(sources, dest_dir, conflict, true)?;
     let mut moved = Vec::new();
     for source in sources {
         job.check()?;
@@ -565,6 +597,29 @@ mod tests {
         assert_eq!(job.fraction(), Some(1.0));
         // No partial leftovers.
         assert_eq!(names(dst.path()), ["tree"]);
+    }
+
+    #[test]
+    fn ask_refuses_a_batch_before_any_entry_is_committed() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"a").unwrap();
+        fs::write(src.path().join("b.txt"), b"b").unwrap();
+        fs::write(dst.path().join("b.txt"), b"existing").unwrap();
+        let sources = [src.path().join("a.txt"), src.path().join("b.txt")];
+        let job = Job::default();
+        let copied = copy_into(&sources, dst.path(), Conflict::Ask, &job);
+        assert!(matches!(copied, Err(OpError::Exists(ref p)) if p == &dst.path().join("b.txt")));
+        assert!(
+            !dst.path().join("a.txt").exists(),
+            "nothing was copied before the ask"
+        );
+        let moved = move_into(&sources, dst.path(), Conflict::Ask, &job);
+        assert!(matches!(moved, Err(OpError::Exists(_))));
+        assert!(
+            src.path().join("a.txt").exists(),
+            "nothing was moved before the ask"
+        );
     }
 
     #[test]

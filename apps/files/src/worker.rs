@@ -66,19 +66,17 @@ impl Scanner {
     }
 
     pub fn request(&self, seq: u64, path: PathBuf) -> Result<(), &'static str> {
-        // Publish the sequence before queueing, so the worker never sees its
-        // own request as superseded; undo it if the queue refuses the request.
-        let previous = self.latest.swap(seq, Ordering::SeqCst);
+        // Publish the sequence only once the queue accepts the request. A
+        // refused request must leave the running listing alone, and the
+        // worker treats any sequence newer than its own as superseding it, so
+        // the accepted request is never mistaken for a stale one.
         match self.requests.try_send((seq, path)) {
-            Ok(()) => Ok(()),
-            Err(mpsc::TrySendError::Full(_)) => {
-                self.latest.store(previous, Ordering::SeqCst);
-                Err("Folder worker busy. Try again.")
+            Ok(()) => {
+                self.latest.store(seq, Ordering::SeqCst);
+                Ok(())
             }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                self.latest.store(previous, Ordering::SeqCst);
-                Err("Folder worker unavailable.")
-            }
+            Err(mpsc::TrySendError::Full(_)) => Err("Folder worker busy. Try again."),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("Folder worker unavailable."),
         }
     }
 }
@@ -91,7 +89,8 @@ fn stream_folder(
     tx: &mpsc::Sender<ScanResult>,
     slot: &WakeSlot,
 ) -> bool {
-    let superseded = || latest.load(Ordering::SeqCst) != seq;
+    // Only a newer accepted request supersedes this one.
+    let superseded = || latest.load(Ordering::SeqCst) > seq;
     let mut lister = match model::Lister::open(path) {
         Ok(lister) => lister,
         Err(error) => {
@@ -416,5 +415,25 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("no inotify change seen");
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_request_leaves_the_running_sequence_unchanged() {
+        // A zero-capacity queue refuses every request: the sequence that is
+        // running must not be published as superseded.
+        let (requests, _receiver) = mpsc::sync_channel::<(u64, PathBuf)>(0);
+        let (_tx, results) = mpsc::channel::<ScanResult>();
+        let scanner = Scanner {
+            requests,
+            latest: Arc::new(AtomicU64::new(7)),
+            results,
+        };
+        assert!(scanner.request(8, PathBuf::from("/")).is_err());
+        assert_eq!(scanner.latest.load(Ordering::SeqCst), 7);
     }
 }

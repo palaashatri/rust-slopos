@@ -34,9 +34,12 @@ pub fn plan(
     if !target_is_dir {
         return Err("Items can only be dropped onto a folder.");
     }
+    // Keep the selection order; the set makes each membership test constant
+    // time, so a large selection does not scan every path accepted so far.
+    let mut seen: std::collections::HashSet<&Path> = std::collections::HashSet::new();
     let mut unique: Vec<PathBuf> = Vec::with_capacity(sources.len());
     for source in sources {
-        if !unique.contains(source) {
+        if seen.insert(source.as_path()) {
             unique.push(source.clone());
         }
     }

@@ -177,8 +177,9 @@ struct Row {
     size: String,
     modified: String,
     kind_text: String,
-    /// Modification time, the thumbnail cache's freshness key.
+    /// Modification time and file identity, the thumbnail cache's freshness key.
     modified_at: Option<std::time::SystemTime>,
+    identity: Option<model::Identity>,
     /// Theme icon names, most specific first.
     icons: Vec<String>,
     trash: Option<TrashItem>,
@@ -315,11 +316,18 @@ enum Pending {
     Message,
 }
 
-/// A pointer press on a row that may become a drag.
-#[derive(Debug, Clone, Copy)]
+/// A pointer press on a row that may become a drag. The sources are taken at
+/// the press, so the drop moves what the user pressed on, even if the selection
+/// changes during the gesture.
+#[derive(Debug, Clone)]
 struct Drag {
     start: (i32, i32),
     active: bool,
+    sources: Vec<PathBuf>,
+    /// Set when the press was on one row of a multi-selection. The press is
+    /// held back so the selection survives; a release without a drag then
+    /// selects just that row, as a click does.
+    press_row: Option<usize>,
 }
 
 struct Running {
@@ -355,7 +363,7 @@ pub struct FilesApp {
     thumbs: thumbs::Cache,
     thumb_worker: Option<thumbs::ThumbWorker>,
     /// Thumbnails requested and not yet back, with the file's modification time.
-    thumb_inflight: HashMap<PathBuf, Option<std::time::SystemTime>>,
+    thumb_inflight: HashMap<PathBuf, thumbs::Version>,
     focus: FocusChain,
     dialog: Option<(Dialog, Pending)>,
     slot: WakeSlot,
@@ -470,6 +478,7 @@ fn row_for(entry: &Entry) -> Row {
         modified: format_time(entry.modified),
         kind_text,
         modified_at: entry.modified,
+        identity: Some(entry.identity),
         icons,
         trash: None,
     }
@@ -750,7 +759,12 @@ impl FilesApp {
         self.up.enabled = self.enabled(Command::Up);
         self.home.enabled = true;
         let here = (!self.in_trash).then(|| self.state.current.clone());
-        match self.places.iter().position(|place| place.path == here) {
+        // The unavailable row and Trash both have no path; only a real place can match.
+        match self
+            .places
+            .iter()
+            .position(|place| !place.unavailable && place.path == here)
+        {
             Some(index)
                 if self.sidebar.cursor() != Some(index) || self.sidebar.selection().len() != 1 =>
             {
@@ -763,7 +777,11 @@ impl FilesApp {
 
     /// Rebuild rows from the model, keeping the selection by path.
     fn rebuild_rows(&mut self) {
-        let mut paths: Vec<PathBuf> = std::mem::take(&mut self.select_after);
+        self.state.settle();
+        // A requested selection (e.g. the child just left) is kept until its row
+        // appears, or the listing completes, since it may arrive on a later page.
+        let requested: Vec<PathBuf> = self.select_after.clone();
+        let mut paths: Vec<PathBuf> = requested.clone();
         if paths.is_empty() {
             paths = self.selected_paths();
         }
@@ -787,6 +805,7 @@ impl FilesApp {
                     size: String::new(),
                     modified: item.deleted.replace('T', " "),
                     modified_at: None,
+                    identity: None,
                     kind_text: format!(
                         "from {}",
                         item.original
@@ -823,6 +842,15 @@ impl FilesApp {
             .map(|(index, _)| index)
             .collect();
         self.list.set_selection(&indices);
+        if !requested.is_empty() {
+            let found = requested
+                .iter()
+                .filter(|path| self.rows.iter().any(|row| &row.path == *path))
+                .count();
+            if !self.state.more || found == requested.len() {
+                self.select_after.clear();
+            }
+        }
         self.refresh_controls();
     }
 
@@ -886,6 +914,8 @@ impl FilesApp {
                 self.refresh_controls();
                 return;
             }
+            // The rows describe the previous folder until they are rebuilt here.
+            self.rows_built_from = 0;
             if changed_folder {
                 self.in_trash = false;
                 self.list.reset(0);
@@ -922,6 +952,14 @@ impl FilesApp {
             self.state.abandon();
             self.rebuild_rows();
             self.set_status(format!("Cannot finish reading folder: {error}"));
+        } else if self.state.more && !self.in_trash {
+            // The folder on screen is still a partial listing whose worker was
+            // stopped by this request. Read it again rather than show "Loading…"
+            // with no pages coming.
+            let current = self.state.current.clone();
+            self.location.set_text(&current.to_string_lossy());
+            self.request(current, Navigation::Refresh);
+            self.set_status(format!("Cannot read folder: {error}"));
         } else {
             self.set_status(format!("Cannot read folder: {error}"));
             self.location
@@ -1049,9 +1087,14 @@ impl FilesApp {
         self.running = None;
         match done.result {
             Ok(paths) => {
-                if let Operation::Move { .. } = done.operation {
-                    // A completed cut empties the file clipboard.
-                    if self.clipboard.as_ref().is_some_and(|(_, cut)| *cut) {
+                if let Operation::Move { sources, .. } = &done.operation {
+                    // Only the completed cut empties the file clipboard. A move
+                    // of other items (a drag) leaves a pending cut in place.
+                    let consumed = self.clipboard.as_ref().is_some_and(|(paths, cut)| {
+                        *cut && paths.iter().collect::<HashSet<_>>()
+                            == sources.iter().collect::<HashSet<_>>()
+                    });
+                    if consumed {
                         self.clipboard = None;
                     }
                 }
@@ -1384,19 +1427,19 @@ impl FilesApp {
             let Some(row) = self.rows.get(index) else {
                 continue;
             };
-            let (path, modified, kind, names) = (
+            let (path, version, kind, names) = (
                 row.path.clone(),
-                row.modified_at,
+                (row.modified_at, row.identity),
                 row.kind,
                 row.icons.clone(),
             );
             if kind == Kind::File && thumbs::format_of(&path).is_some() {
-                match self.thumbs.lookup(&path, modified) {
+                match self.thumbs.lookup(&path, version) {
                     Lookup::Image(image) => {
                         art.insert(index, image.clone());
                         continue;
                     }
-                    Lookup::Missing => self.request_thumb(path, modified),
+                    Lookup::Missing => self.request_thumb(path, version),
                     Lookup::Failed => {}
                 }
             }
@@ -1407,7 +1450,7 @@ impl FilesApp {
         art
     }
 
-    fn request_thumb(&mut self, path: PathBuf, modified: Option<std::time::SystemTime>) {
+    fn request_thumb(&mut self, path: PathBuf, version: thumbs::Version) {
         if self.thumb_inflight.contains_key(&path) {
             return;
         }
@@ -1415,8 +1458,8 @@ impl FilesApp {
             return;
         };
         // A full queue is not an error: the next repaint asks again.
-        if worker.request(path.clone()) {
-            self.thumb_inflight.insert(path, modified);
+        if worker.request(path.clone(), version) {
+            self.thumb_inflight.insert(path, version);
         }
     }
 
@@ -1491,18 +1534,31 @@ impl FilesApp {
                 button: PointerButton::Primary,
             } => {
                 self.drag = None;
-                let on_row = self.list.scroll().content_area().contains(*x, *y)
-                    && self.list.row_at(*x, *y).is_some();
-                if on_row && !self.in_trash {
-                    self.drag = Some(Drag {
-                        start: (*x, *y),
-                        active: false,
-                    });
-                }
-                false
+                let row = if self.list.scroll().content_area().contains(*x, *y) {
+                    self.list.row_at(*x, *y)
+                } else {
+                    None
+                };
+                let Some(index) = row.filter(|_| !self.in_trash) else {
+                    return false;
+                };
+                let selected = self.list.selection().contains(&index);
+                let in_multi_selection = selected && self.list.selection().len() > 1;
+                let sources = if selected {
+                    self.selected_paths()
+                } else {
+                    vec![self.rows[index].path.clone()]
+                };
+                self.drag = Some(Drag {
+                    start: (*x, *y),
+                    active: false,
+                    sources,
+                    press_row: in_multi_selection.then_some(index),
+                });
+                in_multi_selection
             }
             Event::PointerMoved { x, y } => {
-                let Some(drag) = self.drag else {
+                let Some(drag) = self.drag.clone() else {
                     return false;
                 };
                 let moved = (x - drag.start.0).abs().max((y - drag.start.1).abs());
@@ -1512,7 +1568,7 @@ impl FilesApp {
                         ..drag
                     });
                 }
-                if self.drag.is_some_and(|drag| drag.active) {
+                if self.drag.as_ref().is_some_and(|drag| drag.active) {
                     let text = match self.drop_target(*x, *y) {
                         Some((name, _)) => {
                             format!("Drop onto “{name}” to copy (hold Shift to move)")
@@ -1533,9 +1589,14 @@ impl FilesApp {
                     return false;
                 };
                 if !drag.active {
+                    if let Some(index) = drag.press_row {
+                        // A held-back press on a multi-selection is a click on that row.
+                        self.list.select_only(index);
+                        return true;
+                    }
                     return false;
                 }
-                self.finish_drag(*x, *y, shift);
+                self.finish_drag(*x, *y, shift, &drag.sources);
                 true
             }
             _ => false,
@@ -1553,8 +1614,7 @@ impl FilesApp {
         place.path.clone().map(|path| (place.name.clone(), path))
     }
 
-    fn finish_drag(&mut self, x: i32, y: i32, shift: bool) {
-        let sources = self.selected_paths();
+    fn finish_drag(&mut self, x: i32, y: i32, shift: bool, sources: &[PathBuf]) {
         let Some((_, dest)) = self.drop_target(x, y) else {
             return self.set_status("Nothing dropped: drop onto a folder or a place.");
         };
@@ -1564,7 +1624,7 @@ impl FilesApp {
         } else {
             dnd::Action::Copy
         };
-        match dnd::plan(&sources, &dest, is_dir, action) {
+        match dnd::plan(sources, &dest, is_dir, action) {
             Ok(drop) => {
                 // The same transactional copy or move as Copy and Paste: its
                 // overwrite question and permission errors are the usual ones.
@@ -1647,10 +1707,14 @@ impl FilesApp {
     fn poll_workers(&mut self) -> bool {
         let mut changed = false;
         if let Some(worker) = &self.thumb_worker {
-            while let Ok((path, result)) = worker.results.try_recv() {
-                let modified = self.thumb_inflight.remove(&path).flatten();
-                // A failed thumbnail is remembered too, so it is not retried.
-                self.thumbs.insert(path, modified, result.ok());
+            while let Ok((path, version, outcome)) = worker.results.try_recv() {
+                self.thumb_inflight.remove(&path);
+                // A changed file's result is for no version of the cache; the
+                // next repaint asks again. A failed thumbnail is remembered, so
+                // it is not retried.
+                if let Some(result) = outcome {
+                    self.thumbs.insert(path, version, result.ok());
+                }
                 changed = true;
             }
         }
@@ -1688,21 +1752,25 @@ impl FilesApp {
     /// Wait for the first folder read (snapshot mode and tests). Fails when the
     /// read does not arrive in time or the folder cannot be read.
     fn initial_snapshot(&mut self) -> Result<(), String> {
-        let result = self
-            .scanner
-            .results
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|error| format!("the folder was not read: {error}"))?;
-        let failure = result.2.as_ref().err().map(|error| error.to_string());
-        // Applying the result also shows a read error in the window.
-        self.apply_scan(result);
-        if let Some(error) = failure {
-            return Err(format!("cannot read folder: {error}"));
+        // One deadline for the whole read: every page until it completes or fails.
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let result = self
+                .scanner
+                .results
+                .recv_timeout(remaining)
+                .map_err(|error| format!("the folder read did not complete: {error}"))?;
+            let failure = result.2.as_ref().err().map(|error| error.to_string());
+            // Applying the result also shows a read error in the window.
+            self.apply_scan(result);
+            if let Some(error) = failure {
+                return Err(format!("cannot read folder: {error}"));
+            }
+            if self.pending_scan.is_none() {
+                return Ok(());
+            }
         }
-        if self.pending_scan.is_some() {
-            return Err("the folder read did not complete".into());
-        }
-        Ok(())
     }
 
     fn handle(&mut self, event: &Event, control: &mut Control) {
@@ -2022,15 +2090,16 @@ impl FilesApp {
         if icon_mode {
             self.paint_icon_cells(surface, &cells)?;
         }
-        let visible: Vec<usize> = self.list.visible_rows().collect();
-        let row_icons: HashMap<usize, Option<Image>> = visible
-            .into_iter()
-            .map(|index| {
-                let names = self.rows[index].icons.clone();
-                (index, self.icon(&names, scale))
-            })
-            .collect();
         if !icon_mode {
+            // Only list mode draws these 16-pixel icons; the grid uses `cell_art`.
+            let visible: Vec<usize> = self.list.visible_rows().collect();
+            let row_icons: HashMap<usize, Option<Image>> = visible
+                .into_iter()
+                .map(|index| {
+                    let names = self.rows[index].icons.clone();
+                    (index, self.icon(&names, scale))
+                })
+                .collect();
             let rows = &self.rows;
             let font = &self.font;
             self.list.paint(surface, |surface, index, rect, selected| {
@@ -2465,6 +2534,81 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_from_a_multi_selection_copies_what_was_pressed_and_a_click_keeps_its_single_row() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let file = app.rows.iter().position(|row| row.name == "a.txt").unwrap();
+        let other = app.rows.iter().position(|row| row.name == "b.png").unwrap();
+        let folder = app
+            .rows
+            .iter()
+            .position(|row| row.name == "Folder")
+            .unwrap();
+        let mut control = Control::default();
+
+        // A press on one of two selected rows, released without a drag: the
+        // release is a click, so only the pressed row stays selected.
+        app.list.set_selection(&[file, other]);
+        let from = app.list.row_rect(file);
+        let press = Event::PointerPressed {
+            x: from.x + 40,
+            y: from.y + 10,
+            button: PointerButton::Primary,
+        };
+        app.event(&press, &mut control);
+        assert_eq!(
+            app.list.selection().len(),
+            2,
+            "the press keeps the selection"
+        );
+        app.event(
+            &Event::PointerReleased {
+                x: from.x + 40,
+                y: from.y + 10,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert!(app.list.selection().contains(&file));
+        assert_eq!(
+            app.list.selection().len(),
+            1,
+            "a click selects just the pressed row"
+        );
+
+        // A drag from the same multi-selection copies both pressed files.
+        app.list.set_selection(&[file, other]);
+        let to = app.list.row_rect(folder);
+        app.event(&press, &mut control);
+        app.event(
+            &Event::PointerMoved {
+                x: from.x + 60,
+                y: from.y + 10,
+            },
+            &mut control,
+        );
+        app.event(
+            &Event::PointerMoved {
+                x: to.x + 40,
+                y: to.y + 10,
+            },
+            &mut control,
+        );
+        app.event(
+            &Event::PointerReleased {
+                x: to.x + 40,
+                y: to.y + 10,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        settle(&mut app);
+        assert!(dir.path().join("Folder").join("a.txt").exists());
+        assert!(dir.path().join("Folder").join("b.png").exists());
+    }
+
+    #[test]
     fn dragging_a_file_onto_a_folder_copies_it_and_a_self_drop_is_refused() {
         let dir = fixture();
         let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
@@ -2491,7 +2635,7 @@ mod tests {
             },
             &mut control,
         );
-        assert!(app.drag.is_some_and(|drag| !drag.active));
+        assert!(app.drag.as_ref().is_some_and(|drag| !drag.active));
         let (tx, ty) = (to.x + 40, to.y + 10);
         app.event(&Event::PointerMoved { x: tx, y: ty }, &mut control);
         app.event(
@@ -2608,7 +2752,8 @@ mod tests {
             .position(|row| row.name == "Folder")
             .unwrap();
         let rect = app.list.row_rect(folder);
-        app.finish_drag(rect.x + 40, rect.y + 10, true);
+        let sources = app.selected_paths();
+        app.finish_drag(rect.x + 40, rect.y + 10, true, &sources);
         settle(&mut app);
         assert!(dir.path().join("Folder").join("a.txt").exists());
         assert!(
@@ -2634,7 +2779,8 @@ mod tests {
         app.places[place].path = Some(target.clone());
         let rect = app.sidebar.row_rect(place);
         select(&mut app, "a.txt");
-        app.finish_drag(rect.x + 10, rect.y + 5, false);
+        let sources = app.selected_paths();
+        app.finish_drag(rect.x + 10, rect.y + 5, false, &sources);
         settle(&mut app);
         assert!(target.join("a.txt").exists(), "a plain drop copies");
         assert!(dir.path().join("a.txt").exists(), "the source stays");
@@ -2656,7 +2802,10 @@ mod tests {
             .iter()
             .position(|row| row.name == "logo.svg")
             .unwrap();
-        let (path, modified) = (app.rows[index].path.clone(), app.rows[index].modified_at);
+        let (path, version) = (
+            app.rows[index].path.clone(),
+            (app.rows[index].modified_at, app.rows[index].identity),
+        );
         let surface = RasterSurface::new(WIDTH, HEIGHT, Scale::new(1).unwrap()).unwrap();
         // Painting asks for the missing thumbnail; decoding happens off the UI thread.
         app.paint(&surface);
@@ -2665,7 +2814,7 @@ mod tests {
             "a thumbnail was requested"
         );
         let started = std::time::Instant::now();
-        while !matches!(app.thumbs.lookup(&path, modified), Lookup::Image(_)) {
+        while !matches!(app.thumbs.lookup(&path, version), Lookup::Image(_)) {
             app.poll_workers();
             assert!(
                 started.elapsed() < Duration::from_secs(10),

@@ -944,6 +944,9 @@ pub(crate) mod tests {
         player.set_subtitle_track(Some(0));
         assert_eq!(player.current_text(), 0);
         assert!(player.subtitles_flag());
+        // Seeking after each change makes the next frame reflect that state; a
+        // frame already in the pipeline could predate the change.
+        player.seek(Duration::ZERO).unwrap();
         let shown = next_frame(&player, Duration::from_secs(5));
         player.set_subtitle_track(None);
         assert!(!player.subtitles_flag());

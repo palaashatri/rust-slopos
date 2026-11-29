@@ -84,6 +84,7 @@ fn cmp_names_ignoring_case(a: &OsStr, b: &OsStr) -> Ordering {
 }
 
 /// Merge a sorted `page` into the sorted listing `into`, in linear time.
+#[cfg(test)]
 pub fn merge_sorted(into: &mut Vec<Entry>, page: Vec<Entry>) {
     if into.is_empty() {
         *into = page;
@@ -267,6 +268,8 @@ pub struct DirectoryState {
     pub entries: Vec<Entry>,
     /// Pages are still arriving for `current`.
     pub more: bool,
+    /// Pages were appended since the entries were last sorted.
+    unsorted: bool,
     back: Vec<PathBuf>,
     forward: Vec<PathBuf>,
 }
@@ -277,6 +280,7 @@ impl DirectoryState {
             current: initial,
             entries: Vec::new(),
             more: false,
+            unsorted: false,
             back: Vec::new(),
             forward: Vec::new(),
         }
@@ -327,20 +331,41 @@ impl DirectoryState {
         }
         self.current = target;
         self.entries.clear();
+        self.unsorted = false;
         self.more = true;
         true
     }
 
-    /// Merge the next page of the listing started by [`DirectoryState::begin`].
+    /// Add the next page of the listing started by [`DirectoryState::begin`].
+    /// Pages are appended, not merged, so a large folder costs one sort instead
+    /// of re-moving every loaded entry per page; [`DirectoryState::settle`]
+    /// puts them in order before rows are built and when the listing completes.
     pub fn extend(&mut self, page: Vec<Entry>, more: bool) {
-        merge_sorted(&mut self.entries, page);
+        if !page.is_empty() {
+            self.entries.extend(page);
+            self.unsorted = true;
+        }
         self.more = more;
+        if !more {
+            self.settle();
+        }
+    }
+
+    /// Put the loaded entries in listing order, if pages arrived since the last
+    /// call. Sorting concatenated sorted pages is near-linear, not a full
+    /// quadratic re-merge.
+    pub fn settle(&mut self) {
+        if self.unsorted {
+            self.entries.sort_by(entry_order);
+            self.unsorted = false;
+        }
     }
 
     /// Drop a listing that failed part-way: no partial folder is presented
     /// as complete.
     pub fn abandon(&mut self) {
         self.entries.clear();
+        self.unsorted = false;
         self.more = false;
     }
 
@@ -432,6 +457,17 @@ mod tests {
         let root = fixture();
         assert!(read_directory(&root.join("missing")).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn appended_pages_settle_into_listing_order() {
+        let mut state = DirectoryState::new(PathBuf::from("/x"));
+        assert!(state.begin(PathBuf::from("/x"), Navigation::Refresh));
+        state.extend(vec![entry("b"), entry("d")], true);
+        state.extend(vec![entry("a"), entry("c")], true);
+        state.extend(vec![entry("e")], false);
+        assert_eq!(names(&state.entries), ["a", "b", "c", "d", "e"]);
+        assert!(!state.more);
     }
 
     fn names(entries: &[Entry]) -> Vec<String> {
