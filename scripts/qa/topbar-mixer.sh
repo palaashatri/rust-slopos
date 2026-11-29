@@ -2,14 +2,17 @@
 # topbar-mixer.sh — runtime check of the top bar's Volume Mixer popover.
 # Runs the top bar on Xvfb + Openbox inside a session bus, with the pactl fixture
 # on the path. A click on the sound item must open the popover, and a press
-# outside it must close it. The sound item's x is read from the bar's own log
-# ("sound item at x=N", written when the bar paints); an optional argument
-# overrides it. Needs dbus-run-session, xdotool and ImageMagick.
+# outside it must close it. The sound item's x and width are read from the bar's own
+# log ("sound item at x=N width=W", written when the bar paints), and the popover's
+# geometry from "mixer popover at x=N y=N width=W height=N", written when it opens.
+# An optional x argument overrides the item position; its width is then unknown, so
+# the click lands 4px in. Needs dbus-run-session, xdotool and ImageMagick.
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/.work/qa-runtime/topbar-mixer"
 BIN="$ROOT/target/debug"
-SOUND_X="${1:-}"
+OVERRIDE="${1:-}"
+SOUND_X="$OVERRIDE"
 DISPLAY_NUMBER=:64
 if [ -z "${INSIDE_BUS:-}" ]; then
   mkdir -p "$OUT"
@@ -51,22 +54,46 @@ FAILED=0
 # server is installed now; the first opening of the mixer asks for a new connection.
 if [ -e "$OUT/fake-pactl/state/calls" ]; then echo "FAIL the sound server was reached before the mixer opened"; FAILED=1; fi
 cp "$OUT/fake-pactl/pactl" "$OUT/late-bin/pactl"
+sound_geometry() { # "x width" of the sound item, from the bar's latest log line
+  if [ -n "$OVERRIDE" ]; then echo "$OVERRIDE 0"; return; fi
+  grep -o 'sound item at x=[0-9-]* width=[0-9]*' "$OUT/topbar.log" 2>/dev/null | tail -n 1 |
+    sed 's/^sound item at x=\([0-9-]*\) width=\([0-9]*\)$/\1 \2/'
+}
+click_sound() { # click the middle of the item at its latest logged position
+  local x w
+  read -r x w < <(sound_geometry) || true
+  [ -n "${x:-}" ] || return 1
+  if [ "${w:-0}" -gt 0 ]; then x=$((x + w / 2)); else x=$((x + 4)); fi
+  xdotool mousemove "$x" 12; sleep 0.2; xdotool click 1; sleep 1.2
+}
+popover_count() { grep -c 'mixer popover at' "$OUT/topbar.log" 2>/dev/null || true; }
 if [ -z "$SOUND_X" ]; then
-  SOUND_X="$(grep -o 'sound item at x=[0-9-]*' "$OUT/topbar.log" 2>/dev/null | tail -n 1 | cut -d= -f2 || true)"
+  read -r SOUND_X _ < <(sound_geometry) || true
 fi
 if [ -z "$SOUND_X" ]; then
   echo "usage: topbar-mixer.sh [SOUND_X]   (the bar logged no 'sound item at x=' line in $OUT/topbar.log)" >&2
   kill $BAR $OPENBOX $XVFB 2>/dev/null
   exit 2
 fi
-xdotool mousemove "$SOUND_X" 12; sleep 0.2; xdotool click 1; sleep 1.2
+before=$(popover_count)
+click_sound
+# If the bar did not open the popover, the item may have moved since the bar last
+# painted (the network text changed). Retry at its latest logged position. Retry only
+# when no popover was logged: a second click on the item would close an open one.
+if [ "$(popover_count)" = "$before" ]; then
+  click_sound
+fi
 import -window root "$OUT/topbar-1-popover.png"
+# The popover's rectangle, as the bar logged it when it opened, and an interior point.
+read -r PX PY PW PH < <(grep -o 'mixer popover at x=[0-9-]* y=[0-9-]* width=[0-9]* height=[0-9]*' "$OUT/topbar.log" 2>/dev/null | tail -n 1 |
+  sed 's/.*x=\([0-9-]*\) y=\([0-9-]*\) width=\([0-9]*\) height=\([0-9]*\)/\1 \2 \3 \4/') || true
+IX=$(( ${PX:-0} + ${PW:-0} / 2 )); IY=$(( ${PY:-0} + ${PH:-0} / 2 ))
 xdotool mousemove 600 500; sleep 0.2; xdotool click 1; sleep 0.8
 import -window root "$OUT/topbar-2-closed.png"
 kill $BAR $OPENBOX $XVFB 2>/dev/null
 sleep 1
-# Pixel checks: inside the popover's body (#DDDDDD) when open, black once closed.
-pixel() { convert "$1" -crop 1x1+900+150 txt:- | tail -1 | grep -o '#[0-9A-F]*' | head -1; }
+# Pixel checks at the popover's interior point: its body (#DDDDDD) when open, black once closed.
+pixel() { convert "$1" -crop 1x1+$IX+$IY txt:- | tail -1 | grep -o '#[0-9A-F]*' | head -1; }
 opened=$(pixel "$OUT/topbar-1-popover.png")
 closed=$(pixel "$OUT/topbar-2-closed.png")
 if [ "$opened" = "#DDDDDD" ]; then echo "PASS popover open: pixel $opened"; else echo "FAIL popover open: pixel $opened (expected #DDDDDD)"; FAILED=1; fi

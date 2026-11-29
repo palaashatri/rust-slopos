@@ -326,8 +326,9 @@ show_mounts=0
 EOF
     if [ -s "$pcmanfm_layout" ]; then
       # PCManFM's key-file reader accepts indented section headers, so match
-      # them after trimming; the retained lines are printed unchanged.
-      awk '{ t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) } t ~ /^\[/ { keep = (t != "[*]") } keep' "$pcmanfm_layout"
+      # them after trimming, and drop a CRLF line ending first so "[*]\r" still
+      # matches; the retained lines are printed unchanged.
+      awk '{ t = $0; sub(/\r$/, "", t); sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) } t ~ /^\[/ { keep = (t != "[*]") } keep' "$pcmanfm_layout"
     fi
   } > "$star_tmp"
   mv "$star_tmp" "$pcmanfm_layout"

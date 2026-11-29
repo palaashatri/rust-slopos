@@ -509,6 +509,34 @@ mod tests {
         assert!(!brand_logo_needs_crop(logo, 256, 256));
     }
 
+    /// The shipped mark must be its own edge-to-edge artwork. Checking the file
+    /// name alone let a copy of the full brand logo through, which the top bar then
+    /// scaled whole to 28×28.
+    #[test]
+    fn the_notification_mark_is_not_the_full_brand_logo() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mark_path = root.join("assets/icons/notification.png");
+        let logo_path = root.join("assets/slopos-logo.png");
+        let mark = std::fs::read(&mark_path).expect("the notification mark is shipped");
+        let logo = std::fs::read(&logo_path).expect("the brand logo is shipped");
+        assert_ne!(
+            mark, logo,
+            "notification.png must not be a copy of slopos-logo.png"
+        );
+        // A PNG's IHDR chunk stores width and height big-endian at bytes 16..24.
+        let dims = |bytes: &[u8]| {
+            let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            (w, h)
+        };
+        let (w, h) = dims(&mark);
+        assert_eq!(w, h, "the mark is square");
+        assert!(
+            w < 1024,
+            "the mark is the emblem crop, not the 1024px logo ({w}px)"
+        );
+    }
+
     #[test]
     fn timeout_contract_matches_freedesktop_semantics() {
         assert_eq!(normalized_timeout(-1), 6000);
