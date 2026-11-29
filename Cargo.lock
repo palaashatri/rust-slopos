@@ -3738,9 +3738,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "slopos-polkit-agent"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "futures",
+ "slopos-services",
+ "slopos-ui",
+ "tokio",
+ "zbus 4.4.0",
+]
+
+[[package]]
+name = "slopos-portal"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "env_logger",
+ "futures",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "slopos-core",
+ "slopos-ui",
+ "tempfile",
+ "zbus 4.4.0",
+]
+
+[[package]]
+name = "slopos-screenshot"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "env_logger",
+ "image",
+ "slopos-ui",
+ "tempfile",
+ "thiserror 1.0.69",
+ "x11rb",
+]
+
+[[package]]
 name = "slopos-services"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "futures",
  "libc",
  "slopos-core",
@@ -3749,6 +3792,7 @@ dependencies = [
  "tokio",
  "x11rb",
  "zbus 4.4.0",
+ "zeroize",
 ]
 
 [[package]]

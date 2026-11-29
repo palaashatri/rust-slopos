@@ -65,7 +65,7 @@
       "id": "debian-package",
       "label": "Debian package payload",
       "script": "scripts/run-debian-package-qa.sh",
-      "sha256": "d6572ea6b572753bbfa845e5e8bcc3da239340d3b1a699338c949041ac815356"
+      "sha256": "19d154a145d6d907f0192f454c8f9e8e403533c906f9c098763fa0f313d9516e"
     },
     {
       "id": "package-repositories",
