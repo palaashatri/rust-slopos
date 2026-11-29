@@ -164,11 +164,21 @@ impl Iface {
 /// registrar, or when the bus cannot be reached. The bar then keeps working
 /// from the `_KDE_NET_WM_APPMENU_*` window properties alone.
 pub fn start(address: Option<&str>, wake: impl Fn() + Send + Sync + 'static) -> Option<Service> {
+    start_with_x(address, wake, connect_x())
+}
+
+/// As [`start`], with the X connection supplied by the caller. Without one,
+/// registration does not check that the window exists, so a test can register
+/// a window id that no X server holds.
+pub(crate) fn start_with_x(
+    address: Option<&str>,
+    wake: impl Fn() + Send + Sync + 'static,
+    x: Option<Arc<RustConnection>>,
+) -> Option<Service> {
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
     let state: State = Arc::new(Mutex::new(Registrar::new()));
     let (changes, internal) = mpsc::channel::<Effect>();
     let (bar, effects) = mpsc::channel::<Effect>();
-    let x = connect_x();
     let builder = match address {
         Some(address) => Builder::address(address),
         None => Builder::session(),
