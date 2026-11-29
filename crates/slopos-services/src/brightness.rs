@@ -1,5 +1,6 @@
 use std::{
     fs, io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -12,8 +13,7 @@ use slopos_core::capability::Availability;
 use thiserror::Error;
 use tokio::{
     sync::{mpsc, Mutex},
-    task::JoinHandle,
-    time::{interval, timeout},
+    time::timeout,
 };
 use zbus::{Connection, Proxy};
 
@@ -22,7 +22,6 @@ const LOGIN1_PATH: &str = "/org/freedesktop/login1";
 const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const LOGIN1_SESSION: &str = "org.freedesktop.login1.Session";
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(5);
-const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrightnessDevice {
@@ -51,7 +50,9 @@ pub struct BrightnessSnapshot {
 
 pub struct BrightnessEventStream {
     receiver: mpsc::Receiver<Result<BrightnessSnapshot, BrightnessError>>,
-    task: Option<JoinHandle<()>>,
+    // The watcher thread polls this pipe's read end. Dropping the write end
+    // wakes it, and it exits.
+    stop: Option<OwnedFd>,
 }
 
 impl BrightnessEventStream {
@@ -61,18 +62,7 @@ impl BrightnessEventStream {
 
     pub async fn close(mut self) {
         self.receiver.close();
-        if let Some(task) = self.task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-    }
-}
-
-impl Drop for BrightnessEventStream {
-    fn drop(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        self.stop.take();
     }
 }
 
@@ -162,35 +152,33 @@ impl BrightnessClient {
         })
     }
 
+    /// Snapshots as the backlight changes: a device appearing or going away, or
+    /// its brightness files being written. Waits on inotify and a stop pipe; it
+    /// does not poll. A snapshot is sent only when the devices changed.
     pub fn watch(&self) -> BrightnessEventStream {
         let (sender, receiver) = mpsc::channel(4);
         let client = self.clone();
-        let task = tokio::spawn(async move {
-            let mut timer = interval(WATCH_INTERVAL);
-            let mut previous = None;
-            loop {
-                timer.tick().await;
-                match client.snapshot() {
-                    Ok(snapshot) if previous.as_ref() != Some(&snapshot.devices) => {
-                        previous = Some(snapshot.devices.clone());
-                        if sender.send(Ok(snapshot)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        if sender.send(Err(error)).await.is_err() {
-                            break;
-                        }
-                        previous = None;
-                    }
+        let failure = sender.clone();
+        let stop = match pipe_read_write() {
+            Ok((read, write)) => {
+                let spawned = std::thread::Builder::new()
+                    .name("slopos-brightness-watch".into())
+                    .spawn(move || watch_changes(client, sender, read));
+                if let Err(error) = spawned {
+                    let _ = failure.try_send(Err(BrightnessError::DeviceUnavailable(format!(
+                        "could not start the watcher: {error}"
+                    ))));
                 }
+                Some(write)
             }
-        });
-        BrightnessEventStream {
-            receiver,
-            task: Some(task),
-        }
+            Err(error) => {
+                let _ = failure.try_send(Err(BrightnessError::DeviceUnavailable(format!(
+                    "could not open the watcher's stop pipe: {error}"
+                ))));
+                None
+            }
+        };
+        BrightnessEventStream { receiver, stop }
     }
 
     pub async fn set(&self, name: &str, value: u32) -> Result<BrightnessSnapshot, BrightnessError> {
@@ -252,6 +240,176 @@ impl BrightnessClient {
             .clamp(i64::from(device.minimum), i64::from(device.maximum)) as u32;
         self.set(name, value).await
     }
+}
+
+/// Inotify flags for the backlight directory and for each device's files.
+const DIRECTORY_EVENTS: u32 = libc::IN_CREATE
+    | libc::IN_DELETE
+    | libc::IN_MOVED_TO
+    | libc::IN_MOVED_FROM
+    | libc::IN_DELETE_SELF
+    | libc::IN_MOVE_SELF;
+const FILE_EVENTS: u32 = libc::IN_MODIFY
+    | libc::IN_ATTRIB
+    | libc::IN_CLOSE_WRITE
+    | libc::IN_DELETE_SELF
+    | libc::IN_MOVE_SELF;
+/// The files whose change means the brightness changed. `actual_brightness`
+/// is the one the kernel notifies when the level moves without a write.
+const DEVICE_FILES: [&str; 4] = [
+    "brightness",
+    "actual_brightness",
+    "max_brightness",
+    "min_brightness",
+];
+
+/// The watcher thread: watch, read the snapshot, send it if it changed, then
+/// block until something changes or the stop pipe closes.
+fn watch_changes(
+    client: BrightnessClient,
+    sender: mpsc::Sender<Result<BrightnessSnapshot, BrightnessError>>,
+    stop: OwnedFd,
+) {
+    let inotify = match inotify_init() {
+        Ok(inotify) => inotify,
+        Err(error) => {
+            let _ = sender.blocking_send(Err(BrightnessError::DeviceUnavailable(format!(
+                "inotify is unavailable: {error}"
+            ))));
+            return;
+        }
+    };
+    let mut previous: Option<Vec<BrightnessDevice>> = None;
+    loop {
+        // Watch first, then read: a change made while reading wakes the next wait.
+        add_watches(&inotify, &client.root);
+        let result = client.snapshot();
+        let send = match &result {
+            Ok(snapshot) if previous.as_ref() != Some(&snapshot.devices) => {
+                previous = Some(snapshot.devices.clone());
+                true
+            }
+            Ok(_) => false,
+            Err(_) => {
+                previous = None;
+                true
+            }
+        };
+        if send && sender.blocking_send(result).is_err() {
+            break;
+        }
+        match wait_for_change(&inotify, &stop) {
+            Ok(true) => drain(&inotify),
+            Ok(false) | Err(_) => break,
+        }
+    }
+}
+
+/// Add inotify watches for the backlight root, its parent (to see the root
+/// appear or go) and each device's files. Watches a path that is missing are
+/// skipped; the next pass adds them.
+fn add_watches(inotify: &OwnedFd, root: &Path) {
+    if let Some(parent) = root.parent() {
+        add_watch(inotify, parent, DIRECTORY_EVENTS);
+    }
+    if !root.is_dir() {
+        return;
+    }
+    add_watch(inotify, root, DIRECTORY_EVENTS);
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let device = entry.path();
+        if !device.is_dir() {
+            continue;
+        }
+        for name in DEVICE_FILES {
+            let file = device.join(name);
+            if file.exists() {
+                add_watch(inotify, &file, FILE_EVENTS);
+            }
+        }
+    }
+}
+
+fn add_watch(inotify: &OwnedFd, path: &Path, mask: u32) {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: the descriptor is a live inotify instance and the path is a
+    // NUL-terminated string that outlives the call.
+    unsafe {
+        libc::inotify_add_watch(inotify.as_raw_fd(), c_path.as_ptr(), mask);
+    }
+}
+
+/// Block until the inotify instance has events (`Ok(true)`) or the stop pipe
+/// closed (`Ok(false)`).
+fn wait_for_change(inotify: &OwnedFd, stop: &OwnedFd) -> io::Result<bool> {
+    let mut fds = [
+        libc::pollfd {
+            fd: inotify.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stop.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        // SAFETY: `fds` is a valid array of two pollfd entries for the call.
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if rc < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if fds[1].revents != 0 {
+            return Ok(false);
+        }
+        if fds[0].revents != 0 {
+            return Ok(true);
+        }
+    }
+}
+
+/// Read and discard the queued inotify events; the snapshot is read again anyway.
+fn drain(inotify: &OwnedFd) {
+    let mut buffer = [0u8; 4096];
+    // SAFETY: the buffer is valid for its length, and the descriptor is live.
+    unsafe {
+        libc::read(
+            inotify.as_raw_fd(),
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        );
+    }
+}
+
+fn inotify_init() -> io::Result<OwnedFd> {
+    // SAFETY: inotify_init1 returns a new descriptor or -1.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new and owned only here.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+fn pipe_read_write() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    // SAFETY: `fds` has room for the two descriptors pipe2 writes.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors are new and owned only here.
+    Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
 fn read_devices(root: &Path) -> Result<Vec<BrightnessDevice>, BrightnessError> {
