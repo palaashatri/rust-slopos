@@ -175,6 +175,20 @@ pub struct ChooserSpec {
     /// Index into `filters` of the active filter.
     pub current_filter: Option<usize>,
     pub accept_label: Option<String>,
+    /// The application's choices (encodings and the like). The dialog does not
+    /// offer them yet, so each one is answered with its initial selection.
+    #[serde(default)]
+    pub choices: Vec<ChoiceSpec>,
+}
+
+/// One choice the application offers: a labelled pick from `options`, which
+/// starts on `selected`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceSpec {
+    pub id: String,
+    pub label: String,
+    pub options: Vec<(String, String)>,
+    pub selected: String,
 }
 
 impl ChooserSpec {
@@ -188,6 +202,7 @@ impl ChooserSpec {
             filters: Vec::new(),
             current_filter: None,
             accept_label: None,
+            choices: Vec::new(),
         }
     }
 

@@ -37,7 +37,7 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 use zbus::{fdo, interface, Connection, SignalContext};
 
 use crate::backend::Backend;
-use crate::request::{parse_options, save_file_names, OptionMap};
+use crate::request::{choices_result, parse_options, save_file_names, OptionMap};
 use crate::response::{response_code, uris, CANCELLED, SUCCESS};
 use crate::spec::{ChooserReply, Kind, Pattern};
 
@@ -213,6 +213,7 @@ impl FileChooserPortal {
             fdo::Error::LimitsExceeded("too many file chooser requests are running".into())
         })?;
         let spec = parse_options(kind, title, options).map_err(fdo::Error::InvalidArgs)?;
+        let spec_choices = spec.choices.clone();
         let names = match save_names {
             true => Some(save_file_names(options).map_err(fdo::Error::InvalidArgs)?),
             false => None,
@@ -269,7 +270,11 @@ impl FileChooserPortal {
             }
             (_, reply) => reply,
         };
-        Ok(answer_for(&reply, state.is_closed()))
+        let (code, mut results) = answer_for(&reply, state.is_closed());
+        if code == SUCCESS && !spec_choices.is_empty() {
+            results.insert("choices", choices_result(&spec_choices));
+        }
+        Ok((code, results))
     }
 
     async fn unexport(&self, connection: &Connection, handle: &OwnedObjectPath) {

@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use zbus::zvariant::Value;
 
-use crate::spec::{ChooserSpec, FilterSpec, Kind, Pattern};
+use crate::spec::{ChoiceSpec, ChooserSpec, FilterSpec, Kind, Pattern};
 use slopos_ui::controls::file_chooser::validate_file_name;
 
 pub type OptionMap<'a> = HashMap<&'a str, Value<'a>>;
@@ -25,6 +25,8 @@ pub const MAX_FILTERS: usize = 32;
 pub const MAX_PATTERNS: usize = 32;
 pub const MAX_PATTERN_LEN: usize = 256;
 pub const MAX_PATH_LEN: usize = 4096;
+pub const MAX_CHOICES: usize = 16;
+pub const MAX_CHOICE_OPTIONS: usize = 32;
 
 /// Build the chooser for `kind` from the portal options. Invalid values are
 /// errors; invalid hints (a folder that does not exist, an unusable name)
@@ -60,10 +62,55 @@ pub fn parse_options(
             Err(error) => log::info!("ignoring current_name: {}", error.message()),
         }
     }
+    spec.choices = choices(options)?;
     if let Some(label) = text(options, "accept_label")? {
         spec.accept_label = (!label.is_empty()).then_some(label);
     }
     Ok(spec)
+}
+
+type ChoiceWire = Vec<(String, String, Vec<(String, String)>, String)>;
+
+/// The `choices` option, `a(ssa(ss)s)`: each choice's id, label, options and
+/// initial selection. A selection that is not one of the options starts on
+/// the first option. Over the bounds is an error before any dialog starts.
+fn choices(options: &OptionMap<'_>) -> Result<Vec<ChoiceSpec>, String> {
+    let Some(value) = options.get("choices") else {
+        return Ok(Vec::new());
+    };
+    let wire = ChoiceWire::try_from(value.try_clone().map_err(|e| format!("choices: {e}"))?)
+        .map_err(|_| "choices must be a(ssa(ss)s)".to_owned())?;
+    if wire.len() > MAX_CHOICES {
+        return Err(format!("more than {MAX_CHOICES} choices"));
+    }
+    wire.into_iter()
+        .map(|(id, label, offered, selected)| {
+            if offered.is_empty() || offered.len() > MAX_CHOICE_OPTIONS {
+                return Err(format!("a choice needs 1 to {MAX_CHOICE_OPTIONS} options"));
+            }
+            let selected = if offered.iter().any(|(option, _)| *option == selected) {
+                selected
+            } else {
+                offered[0].0.clone()
+            };
+            Ok(ChoiceSpec {
+                id,
+                label,
+                options: offered,
+                selected,
+            })
+        })
+        .collect()
+}
+
+/// The `choices` result for the reply: each choice's id with its selection,
+/// as `a(ss)`. Until the dialog offers choices, the selection is the initial one.
+pub fn choices_result(choices: &[ChoiceSpec]) -> Value<'static> {
+    let pairs: Vec<(String, String)> = choices
+        .iter()
+        .map(|choice| (choice.id.clone(), choice.selected.clone()))
+        .collect();
+    Value::from(pairs)
 }
 
 fn flag(options: &OptionMap<'_>, key: &str) -> Result<bool, String> {
@@ -340,6 +387,45 @@ mod tests {
             save_file_names(&OptionMap::new()).is_err(),
             "files is required"
         );
+    }
+
+    #[test]
+    fn choices_are_answered_with_their_initial_selection() {
+        let choice = (
+            "encoding".to_owned(),
+            "Encoding".to_owned(),
+            vec![
+                ("utf8".to_owned(), "UTF-8".to_owned()),
+                ("utf16".to_owned(), "UTF-16".to_owned()),
+            ],
+            "utf16".to_owned(),
+        );
+        let spec = parse_options(
+            Kind::Save,
+            "Save",
+            &options(vec![("choices", Value::from(vec![choice]))]),
+        )
+        .unwrap();
+        assert_eq!(spec.choices.len(), 1);
+        assert_eq!(spec.choices[0].selected, "utf16");
+        assert_eq!(
+            choices_result(&spec.choices),
+            Value::from(vec![("encoding".to_owned(), "utf16".to_owned())])
+        );
+        // An unknown initial selection starts on the first option.
+        let unknown = (
+            "encoding".to_owned(),
+            "Encoding".to_owned(),
+            vec![("utf8".to_owned(), "UTF-8".to_owned())],
+            "latin1".to_owned(),
+        );
+        let spec = parse_options(
+            Kind::Save,
+            "Save",
+            &options(vec![("choices", Value::from(vec![unknown]))]),
+        )
+        .unwrap();
+        assert_eq!(spec.choices[0].selected, "utf8");
     }
 
     #[test]
