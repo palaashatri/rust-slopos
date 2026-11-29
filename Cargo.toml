@@ -4,6 +4,7 @@ members = [
     "crates/slopos-core",
     "crates/slopos-intelligence",
     "crates/slopos-ui",
+    "crates/slopos-fileops",
     "crates/slopos-services",
     "tools/slopos-ui-gallery",
     "crates/slopos-session",

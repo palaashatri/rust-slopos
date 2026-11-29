@@ -8,10 +8,9 @@
 mod archive;
 mod dnd;
 mod model;
-mod ops;
+mod network;
 mod properties;
 mod thumbs;
-mod trash;
 mod volumes;
 mod worker;
 
@@ -22,8 +21,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 use model::{DirectoryState, Entry, Kind, Navigation};
+use network::Location;
 use ops::{Conflict, Job, OpError};
 use slopos_core::mime;
+use slopos_fileops::{ops, trash};
 use slopos_ui::accessibility::window_tree;
 use slopos_ui::controls::button::{Button, ButtonOutcome};
 use slopos_ui::controls::dialog::{Dialog, DialogOutcome};
@@ -183,6 +184,29 @@ struct Row {
     /// Theme icon names, most specific first.
     icons: Vec<String>,
     trash: Option<TrashItem>,
+}
+
+/// A network location's listing, shown read-only.
+struct RemoteView {
+    location: Location,
+    names: Vec<String>,
+}
+
+/// Row for a network listing name. The provider does not say whether it is a
+/// folder, so these rows are read-only and never opened.
+fn remote_row(name: &str) -> Row {
+    Row {
+        name: name.to_owned(),
+        path: PathBuf::new(),
+        kind: Kind::Other,
+        size: "—".into(),
+        modified: "—".into(),
+        kind_text: "Network item".into(),
+        modified_at: None,
+        identity: None,
+        icons: vec!["folder".into()],
+        trash: None,
+    }
 }
 
 /// A sidebar destination.
@@ -372,6 +396,12 @@ pub struct FilesApp {
     dialog: Option<(Dialog, Pending)>,
     slot: WakeSlot,
     scanner: Scanner,
+    /// Lists network locations on its own worker.
+    lister: network::Lister,
+    /// The network request in flight, by sequence number.
+    pending_remote: Option<(u64, Location)>,
+    /// Set while a network location is shown instead of a local folder.
+    remote: Option<RemoteView>,
     watcher: Option<Arc<Watcher>>,
     pending_scan: Option<PendingScan>,
     /// Entries the visible rows were last rebuilt from.
@@ -493,6 +523,7 @@ impl FilesApp {
         let path = model::normalize_startup(path);
         let slot: WakeSlot = Arc::new(Mutex::new(None));
         let scanner = Scanner::new(slot.clone())?;
+        let lister = network::Lister::new(slot.clone(), network::Provider::gio())?;
         let watcher = Watcher::new(slot.clone()).ok();
         let menu = MenuBar::new(
             MENU_ID,
@@ -564,6 +595,9 @@ impl FilesApp {
             dialog: None,
             slot,
             scanner,
+            lister,
+            pending_remote: None,
+            remote: None,
             watcher,
             pending_scan: None,
             rows_built_from: 0,
@@ -698,6 +732,24 @@ impl FilesApp {
     }
 
     fn enabled(&self, command: Command) -> bool {
+        if self.remote.is_some()
+            && !matches!(
+                command,
+                Command::Close
+                    | Command::SelectAll
+                    | Command::Refresh
+                    | Command::ToggleHidden
+                    | Command::ToggleIcons
+                    | Command::Back
+                    | Command::Forward
+                    | Command::Up
+                    | Command::Home
+                    | Command::GoTrash
+            )
+        {
+            // A network listing is read-only: no file operations.
+            return false;
+        }
         let selected = !self.list.selection().is_empty();
         let busy = self.running.is_some();
         match command {
@@ -826,6 +878,8 @@ impl FilesApp {
                     trash: Some(item),
                 })
                 .collect()
+        } else if let Some(remote) = &self.remote {
+            remote.names.iter().map(|name| remote_row(name)).collect()
         } else {
             self.state
                 .entries
@@ -871,9 +925,16 @@ impl FilesApp {
         }
         let count = self.rows.len();
         let selected = self.list.selection().len();
-        let place = if self.in_trash { "in the Trash" } else { "" };
+        let place = if self.in_trash {
+            "in the Trash"
+        } else if self.remote.is_some() {
+            "on the server"
+        } else {
+            ""
+        };
         self.status = match (count, selected) {
             (0, _) if self.in_trash => "The Trash is empty".into(),
+            (0, _) if self.remote.is_some() => "This location has no items".into(),
             (0, _) => "This folder is empty".into(),
             (_, 0) => format!("{count} item{} {place}", if count == 1 { "" } else { "s" }),
             (_, n) => format!("{n} of {count} selected"),
@@ -882,11 +943,66 @@ impl FilesApp {
 
     // ----- navigation ----------------------------------------------------
 
+    /// The location bar named a network address: list it on the network worker.
+    fn request_network(&mut self, text: &str) {
+        match Location::parse(text) {
+            Ok(location) => self.list_network(location),
+            Err(error) => self.set_status(error.to_string()),
+        }
+    }
+
+    /// Start listing `location`. Local scans still in flight are dropped so they
+    /// cannot replace this view when they finish.
+    fn list_network(&mut self, location: Location) {
+        let seq = self.serial.wrapping_add(1);
+        match self.lister.request(seq, location.clone()) {
+            Ok(()) => {
+                self.serial = seq;
+                self.pending_scan = None;
+                let shown = location.display();
+                self.pending_remote = Some((seq, location));
+                self.location.set_text(&shown);
+                self.set_status(format!("Connecting to {shown}…"));
+            }
+            Err(message) => self.set_status(message),
+        }
+    }
+
+    /// A network listing finished. Failures are shown as text and in a dialog;
+    /// the folder on screen stays as it was.
+    fn apply_network(&mut self, (seq, location, result): network::Answer) {
+        if self.pending_remote.as_ref().map(|(pending, _)| *pending) != Some(seq) {
+            return; // Stale: the user has already moved on.
+        }
+        self.pending_remote = None;
+        match result {
+            Ok(names) => {
+                let shown = location.display();
+                self.in_trash = false;
+                self.remote = Some(RemoteView { location, names });
+                self.list.reset(0);
+                self.location.set_text(&shown);
+                self.rebuild_rows();
+                if !self.rows.is_empty() {
+                    self.list.select_only(0);
+                }
+                self.item_count_status();
+            }
+            Err(error) => {
+                let text = error.to_string();
+                self.set_status(text.clone());
+                self.message("Can't open this location", &text);
+            }
+        }
+        self.refresh_controls();
+    }
+
     fn request(&mut self, path: PathBuf, mode: Navigation) {
         let seq = self.serial.wrapping_add(1);
         match self.scanner.request(seq, path.clone()) {
             Ok(()) => {
                 self.serial = seq;
+                self.pending_remote = None;
                 self.pending_scan = Some(PendingScan {
                     seq,
                     path,
@@ -913,7 +1029,10 @@ impl FilesApp {
             Err(error) => return self.scan_failed(&pending, &error),
         };
         if !pending.started {
-            let changed_folder = path != self.state.current || self.in_trash;
+            let changed_folder =
+                path != self.state.current || self.in_trash || self.remote.is_some();
+            // A local folder replaces any network listing on screen.
+            self.remote = None;
             if !self.state.begin(path.clone(), pending.mode) {
                 self.pending_scan = None;
                 self.set_status("Navigation changed while reading; try again.");
@@ -1177,6 +1296,13 @@ impl FilesApp {
     }
 
     fn run(&mut self, command: Command, control: &mut Control) {
+        if self.remote.is_some() && command == Command::Open {
+            // Said even though Open is disabled, so the keyboard shortcut explains itself.
+            self.set_status(
+                "Network folders can't be opened yet. Type a deeper address in the location bar.",
+            );
+            return;
+        }
         if !self.enabled(command) {
             return;
         }
@@ -1287,7 +1413,12 @@ impl FilesApp {
             }
             Command::Refresh => {
                 self.reload_volumes();
-                self.refresh_listing();
+                if let Some(remote) = &self.remote {
+                    let location = remote.location.clone();
+                    self.list_network(location);
+                } else {
+                    self.refresh_listing();
+                }
             }
             Command::Properties => self.show_properties(),
             Command::ToggleIcons => self.set_icon_view(!self.icon_view),
@@ -1763,6 +1894,10 @@ impl FilesApp {
                 changed = true;
             }
         }
+        while let Ok(answer) = self.lister.results.try_recv() {
+            self.apply_network(answer);
+            changed = true;
+        }
         while let Ok(result) = self.scanner.results.try_recv() {
             self.apply_scan(result);
             changed = true;
@@ -1880,10 +2015,14 @@ impl FilesApp {
             match self.location.handle(event) {
                 TextFieldOutcome::Ignored => {}
                 TextFieldOutcome::Submitted => {
-                    let typed = PathBuf::from(self.location.text().trim());
+                    let typed = self.location.text().trim().to_owned();
                     self.focus.focus(LIST_ID);
                     self.sync_focus();
-                    self.request(typed, Navigation::New);
+                    if network::is_network_address(&typed) {
+                        self.request_network(&typed);
+                    } else {
+                        self.request(PathBuf::from(typed), Navigation::New);
+                    }
                     return;
                 }
                 TextFieldOutcome::Cancelled => {
@@ -3384,6 +3523,58 @@ mod tests {
         app.event(&key(Key::Space), &mut control);
         settle(&mut app);
         assert!(!dir.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn network_listing_is_read_only_and_failures_are_text() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let mut control = Control::default();
+        // A malformed address fails in the status bar; nothing is requested.
+        app.request_network("smb://bad_host/share");
+        assert!(
+            app.status.contains("server name contains"),
+            "{}",
+            app.status
+        );
+        assert!(app.pending_remote.is_none());
+
+        let location = Location::parse("smb://nas.example/share").unwrap();
+        app.pending_remote = Some((7, location.clone()));
+        let names: Vec<String> = (0..5).map(|index| format!("n{index:05}")).collect();
+        app.apply_network((7, location.clone(), Ok(names)));
+        assert_eq!(app.rows.len(), 5);
+        assert!(app.rows.iter().all(|row| row.path.as_os_str().is_empty()));
+        assert_eq!(app.location.text(), "smb://nas.example/share");
+        // Read-only: no file operations and no opening.
+        app.list.select_only(0);
+        for command in [
+            Command::NewFolder,
+            Command::Open,
+            Command::Copy,
+            Command::Trash,
+            Command::Paste,
+        ] {
+            assert!(!app.enabled(command), "{command:?} must be unavailable");
+        }
+        app.run(Command::Open, &mut control);
+        assert!(app.status.contains("can't be opened yet"), "{}", app.status);
+        // An answer for a request that was superseded is ignored.
+        app.apply_network((3, location.clone(), Ok(Vec::new())));
+        assert_eq!(app.rows.len(), 5);
+        // A sign-in failure keeps the listing and says why.
+        app.pending_remote = Some((8, location.clone()));
+        app.apply_network((8, location, Err(network::NetError::SignInRequired)));
+        assert!(app.status.contains("Sign-in is required"), "{}", app.status);
+        assert!(app.dialog.is_some());
+        assert_eq!(app.rows.len(), 5);
+        // Going to a local folder leaves the network view.
+        app.dialog = None;
+        app.request(dir.path().to_path_buf(), Navigation::New);
+        settle(&mut app);
+        assert!(app.remote.is_none());
+        assert!(app.rows.iter().any(|row| row.name == "a.txt"));
     }
 
     #[test]

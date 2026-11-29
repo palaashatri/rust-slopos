@@ -234,39 +234,6 @@
       "acceptance": "Native Wi-Fi/Bluetooth/clock popovers, volume/brightness OSD, notifications, Dock/menu/launcher parity and reduced motion."
     },
     {
-      "id": "P1-RELEASE",
-      "title": "Installed-X11 full release acceptance",
-      "area": "release",
-      "deps": [
-        "CALC-01",
-        "FILES-02",
-        "IMAGE-02",
-        "MEDIA-02",
-        "PANELS-01",
-        "STORE-02",
-        "SHELL-01",
-        "IBUS-01",
-        "EDITOR-01",
-        "LOCK-01",
-        "PORTAL-01",
-        "SCREENSHOT-01",
-        "SHELL-02",
-        "SHELL-03",
-        "APP-06",
-        "FILES-03",
-        "PANELS-02",
-        "TK-03"
-      ],
-      "proof": [
-        "unit",
-        "visual",
-        "runtime",
-        "security",
-        "package"
-      ],
-      "acceptance": "Installed Debian/Arch image tested with real click/key/AT-SPI, all apps, error/restart/logout, performance limits, visual references and release evidence on exact SHA."
-    },
-    {
       "id": "IBUS-01",
       "title": "IBus input method client wired to native text controls",
       "area": "toolkit",
@@ -420,6 +387,39 @@
         "visual"
       ],
       "acceptance": "slopos-ui tree and table controls, tab control, drag and drop and fractional scale rendering, each with keyboard, pointer, accessibility nodes, Classic 1x/2x references and malformed-geometry tests."
+    },
+    {
+      "id": "P1-RELEASE",
+      "title": "Installed-X11 full release acceptance",
+      "area": "release",
+      "deps": [
+        "CALC-01",
+        "FILES-02",
+        "IMAGE-02",
+        "MEDIA-02",
+        "PANELS-01",
+        "STORE-02",
+        "SHELL-01",
+        "IBUS-01",
+        "EDITOR-01",
+        "LOCK-01",
+        "PORTAL-01",
+        "SCREENSHOT-01",
+        "SHELL-02",
+        "SHELL-03",
+        "APP-06",
+        "FILES-03",
+        "PANELS-02",
+        "TK-03"
+      ],
+      "proof": [
+        "unit",
+        "visual",
+        "runtime",
+        "security",
+        "package"
+      ],
+      "acceptance": "Installed Debian/Arch image tested with real click/key/AT-SPI, all apps, error/restart/logout, performance limits, visual references and release evidence on exact SHA."
     }
   ]
 }
