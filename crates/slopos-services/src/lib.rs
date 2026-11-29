@@ -7,6 +7,7 @@ pub mod gpu;
 pub mod input;
 pub mod media;
 pub mod network;
+pub mod polkit;
 pub mod power;
 pub mod signals;
 pub mod storage;
