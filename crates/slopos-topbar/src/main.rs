@@ -311,6 +311,8 @@ pub struct TopBar {
     notifications: Option<notifications::Notifications>,
     /// Toasts, oldest first; the first `notifications::VISIBLE` are shown.
     toasts: Vec<notifications::Toast>,
+    /// The sound item's x as last logged, so each change is logged once.
+    logged_sound_x: Option<(i32, i32)>,
 }
 
 impl TopBar {
@@ -353,6 +355,7 @@ impl TopBar {
             appmenu_specs: false,
             notifications: None,
             toasts: Vec::new(),
+            logged_sound_x: None,
         };
         bar.rebuild_specs();
         bar
@@ -666,6 +669,8 @@ impl TopBar {
     fn show_mixer_popup(&self, control: &mut Control) {
         if let Some((view, x)) = &self.mixer {
             let (width, height) = view.size();
+            // The QA script samples inside this popover, so it reads its geometry here.
+            log::info!("mixer popover at x={x} y={HEIGHT} width={width} height={height}");
             control.open_popup(
                 POPUP_MIXER,
                 Rect {
@@ -1461,6 +1466,19 @@ impl TopBar {
             Some(Open::Status(kind)) => Some(kind),
             _ => None,
         };
+        // The QA script reads the sound item's x and width from this line rather
+        // than assuming a position, which moves with the network and battery text.
+        let sound = self
+            .status_rects()
+            .into_iter()
+            .find(|(kind, _, _)| *kind == StatusMenu::Sound)
+            .map(|(_, rect, _)| (rect.x, rect.width as i32));
+        if sound != self.logged_sound_x {
+            if let Some((x, width)) = sound {
+                log::info!("sound item at x={x} width={width}");
+            }
+            self.logged_sound_x = sound;
+        }
         for (kind, rect, text) in self.status_rects() {
             let active = open_status == Some(kind);
             if active {

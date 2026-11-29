@@ -388,16 +388,29 @@ fn normalized_timeout(requested_ms: i32) -> u64 {
     }
 }
 
+/// Only the brand logo is cropped to its centre emblem. The notification mark
+/// is drawn edge to edge, so it is scaled in full whatever its size.
+fn brand_logo_needs_crop(path: &Path, width: i32, height: i32) -> bool {
+    path.ends_with("slopos-logo.png") && width >= 512 && height >= 512
+}
+
 fn load_slopos_mark() -> Option<Image> {
+    // The notification mark is preferred everywhere; the brand logo is the fallback.
+    let share_dir = env::var("SLOPOS_SHARE_DIR").ok().map(PathBuf::from);
     let mut candidates = Vec::new();
-    if let Ok(share_dir) = env::var("SLOPOS_SHARE_DIR") {
-        candidates.push(PathBuf::from(share_dir).join("slopos-i/slopos-logo.png"));
+    if let Some(share) = &share_dir {
+        candidates.push(share.join("slopos-i/icons/notification.png"));
     }
     candidates.extend([
         PathBuf::from("assets/icons/notification.png"),
-        PathBuf::from("assets/slopos-logo.png"),
         PathBuf::from("/usr/local/share/slopos-i/icons/notification.png"),
         PathBuf::from("/usr/share/slopos-i/icons/notification.png"),
+    ]);
+    if let Some(share) = &share_dir {
+        candidates.push(share.join("slopos-i/slopos-logo.png"));
+    }
+    candidates.extend([
+        PathBuf::from("assets/slopos-logo.png"),
         PathBuf::from("/usr/local/share/slopos-i/slopos-logo.png"),
         PathBuf::from("/usr/share/slopos-i/slopos-logo.png"),
     ]);
@@ -406,7 +419,7 @@ fn load_slopos_mark() -> Option<Image> {
             return None;
         }
         let pixbuf = Pixbuf::from_file(&path).ok()?;
-        let mark = if pixbuf.width() >= 512 && pixbuf.height() >= 512 {
+        let mark = if brand_logo_needs_crop(&path, pixbuf.width(), pixbuf.height()) {
             let crop = (pixbuf.width().min(pixbuf.height()) / 4).max(1);
             let x = (pixbuf.width() - crop) / 2;
             let y = ((pixbuf.height() * 3) / 10).min(pixbuf.height() - crop);
@@ -486,6 +499,43 @@ fn notification_top_y(stack_index: i32, area: Area, height: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_brand_logo_is_cropped_to_its_emblem() {
+        let logo = Path::new("/usr/share/slopos-i/slopos-logo.png");
+        let mark = Path::new("/usr/share/slopos-i/icons/notification.png");
+        assert!(brand_logo_needs_crop(logo, 1024, 1024));
+        assert!(!brand_logo_needs_crop(mark, 1024, 1024));
+        assert!(!brand_logo_needs_crop(logo, 256, 256));
+    }
+
+    /// The shipped mark must be its own edge-to-edge artwork. Checking the file
+    /// name alone let a copy of the full brand logo through, which the top bar then
+    /// scaled whole to 28×28.
+    #[test]
+    fn the_notification_mark_is_not_the_full_brand_logo() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mark_path = root.join("assets/icons/notification.png");
+        let logo_path = root.join("assets/slopos-logo.png");
+        let mark = std::fs::read(&mark_path).expect("the notification mark is shipped");
+        let logo = std::fs::read(&logo_path).expect("the brand logo is shipped");
+        assert_ne!(
+            mark, logo,
+            "notification.png must not be a copy of slopos-logo.png"
+        );
+        // A PNG's IHDR chunk stores width and height big-endian at bytes 16..24.
+        let dims = |bytes: &[u8]| {
+            let w = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            let h = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+            (w, h)
+        };
+        let (w, h) = dims(&mark);
+        assert_eq!(w, h, "the mark is square");
+        assert!(
+            w < 1024,
+            "the mark is the emblem crop, not the 1024px logo ({w}px)"
+        );
+    }
 
     #[test]
     fn timeout_contract_matches_freedesktop_semantics() {
