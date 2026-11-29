@@ -339,23 +339,6 @@ impl Importer {
         // The match rules are added here too, before `start` returns, so a
         // signal sent right after `start` matches a rule.
         let messages = zbus::blocking::MessageIterator::from(&connection);
-        let rules = ["org.gtk.Menus", "org.gtk.Actions"].map(|interface| {
-            zbus::MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .interface(interface)
-                .and_then(|rule| rule.member("Changed"))
-                .map(|rule| rule.build())
-        });
-        match zbus::blocking::fdo::DBusProxy::new(&connection) {
-            Ok(dbus) => {
-                for rule in rules.iter().flatten() {
-                    if let Err(error) = dbus.add_match_rule(rule.clone()) {
-                        log::warn!("menu import cannot watch Changed signals: {error}");
-                    }
-                }
-            }
-            Err(error) => log::warn!("menu import cannot watch Changed signals: {error}"),
-        }
         let watch_wake = wake;
         thread::Builder::new()
             .name("slopos-menu-watch".into())
@@ -384,6 +367,28 @@ impl Importer {
                 }
             })
             .ok()?;
+        // The watcher is already draining the iterator when the rules are added.
+        // Each `add_match_rule` is a synchronous call whose reply comes through the
+        // same socket reader that feeds the iterator. With the watcher idle, more
+        // than the queue's capacity of signals could block that reader, and the
+        // reply would never arrive.
+        let rules = ["org.gtk.Menus", "org.gtk.Actions"].map(|interface| {
+            zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .interface(interface)
+                .and_then(|rule| rule.member("Changed"))
+                .map(|rule| rule.build())
+        });
+        match zbus::blocking::fdo::DBusProxy::new(&connection) {
+            Ok(dbus) => {
+                for rule in rules.iter().flatten() {
+                    if let Err(error) = dbus.add_match_rule(rule.clone()) {
+                        log::warn!("menu import cannot watch Changed signals: {error}");
+                    }
+                }
+            }
+            Err(error) => log::warn!("menu import cannot watch Changed signals: {error}"),
+        }
         Some(Self { commands, updates })
     }
 
