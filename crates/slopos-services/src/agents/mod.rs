@@ -634,6 +634,28 @@ fn should_register_arrival(tried: Option<&str>, arrived: &str, current: Option<&
     tried != Some(arrived) && current == Some(arrived)
 }
 
+/// What the owner lookup for an arrival established.
+enum ArrivalLookup {
+    /// The bus answered. `None` is a confirmed absence.
+    Confirmed(Option<String>),
+    /// Every try failed. The answer is unknown, not absence.
+    Unknown,
+}
+
+/// Whether an arrival should be registered with, given how its lookup ended.
+/// A confirmed answer decides by ownership, as [`should_register_arrival`]
+/// does. An unknown answer registers unless the owner was already tried: the
+/// registration targets the owner's unique name, so it fails harmlessly if the
+/// owner has gone since the lookup.
+fn arrival_needs_registration(tried: Option<&str>, arrived: &str, lookup: &ArrivalLookup) -> bool {
+    match lookup {
+        ArrivalLookup::Confirmed(current) => {
+            should_register_arrival(tried, arrived, current.as_deref())
+        }
+        ArrivalLookup::Unknown => tried != Some(arrived),
+    }
+}
+
 /// Run `register` for each owner of `service`: once for the owner present
 /// when the watch starts, and again for every owner that arrives later. An
 /// owner that is already registered is not registered again, so an
@@ -708,10 +730,11 @@ where
                     on_owner_lost(lost).await;
                 }
                 if let Some(owner) = arrived {
-                    // A failed lookup is retried within its budget. If it still
-                    // fails, the failure is reported and this owner is skipped,
-                    // so only a stop ends the watch here.
-                    let current = match lookup_owner_with_retries(
+                    // A failed lookup is retried within its budget. If every try
+                    // fails the answer is unknown, not absence, so the owner is
+                    // still registered with: a skipped owner that keeps the name
+                    // would get no later attempt.
+                    let arrival_lookup = match lookup_owner_with_retries(
                         LOOKUP_ATTEMPTS,
                         LOOKUP_RETRY_DELAY,
                         &mut lookup,
@@ -720,16 +743,16 @@ where
                     .await
                     {
                         Ok(OwnerLookup::Stopped) => break,
-                        Ok(OwnerLookup::Answered(current)) => current,
+                        Ok(OwnerLookup::Answered(current)) => ArrivalLookup::Confirmed(current),
                         Err(error) => {
                             eprintln!(
-                                "session agent: looking up the {service} owner failed, \
-                                 owner {owner} skipped: {error}"
+                                "session agent: looking up the {service} owner failed \
+                                 after its retries; registering {owner} anyway: {error}"
                             );
-                            None
+                            ArrivalLookup::Unknown
                         }
                     };
-                    if should_register_arrival(tried.as_deref(), &owner, current.as_deref()) {
+                    if arrival_needs_registration(tried.as_deref(), &owner, &arrival_lookup) {
                         tried = Some(owner.clone());
                         let attempt = register_for_owner(
                             &dbus, service, owner, &mut register, stop,
@@ -1293,6 +1316,46 @@ mod mod_tests {
         // A new owner that is still the owner is registered with.
         assert!(should_register_arrival(None, ":1.7", Some(":1.7")));
         assert!(should_register_arrival(Some(":1.6"), ":1.7", Some(":1.7")));
+    }
+
+    #[test]
+    fn an_arrival_whose_lookup_failed_is_registered_unless_already_tried() {
+        // Unknown is not absence: the owner may still hold the name.
+        assert!(arrival_needs_registration(
+            None,
+            ":1.7",
+            &ArrivalLookup::Unknown
+        ));
+        assert!(arrival_needs_registration(
+            Some(":1.6"),
+            ":1.7",
+            &ArrivalLookup::Unknown
+        ));
+        // Already tried: a queued change for the same name is still skipped.
+        assert!(!arrival_needs_registration(
+            Some(":1.7"),
+            ":1.7",
+            &ArrivalLookup::Unknown
+        ));
+    }
+
+    #[test]
+    fn a_confirmed_answer_decides_an_arrival_by_ownership() {
+        assert!(!arrival_needs_registration(
+            None,
+            ":1.7",
+            &ArrivalLookup::Confirmed(None)
+        ));
+        assert!(!arrival_needs_registration(
+            None,
+            ":1.7",
+            &ArrivalLookup::Confirmed(Some(":1.8".into()))
+        ));
+        assert!(arrival_needs_registration(
+            None,
+            ":1.7",
+            &ArrivalLookup::Confirmed(Some(":1.7".into()))
+        ));
     }
 
     #[test]
