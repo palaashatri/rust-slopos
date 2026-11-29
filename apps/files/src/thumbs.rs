@@ -169,7 +169,9 @@ pub fn generate(path: &Path, expected: Option<Identity>) -> Outcome {
 fn generate_from_bytes(format: Format, bytes: &[u8]) -> Result<Image, String> {
     check_budget(format, bytes.len() as u64, bytes).map_err(str::to_owned)?;
     match format {
-        Format::Svg => Image::from_svg(bytes, THUMB_SIDE).map_err(|error| error.to_string()),
+        Format::Svg => {
+            Image::from_svg_isolated(bytes, THUMB_SIDE).map_err(|error| error.to_string())
+        }
         Format::Png => {
             let image = Image::from_png(bytes).map_err(|error| error.to_string())?;
             let (width, height) = fit(image.width(), image.height(), THUMB_SIDE);
@@ -333,6 +335,54 @@ mod tests {
         header.extend_from_slice(&width.to_be_bytes());
         header.extend_from_slice(&height.to_be_bytes());
         header
+    }
+
+    #[test]
+    fn a_same_mtime_replacement_is_a_cache_miss_for_images_and_failures() {
+        let mut cache = Cache::new(8, 1024 * 1024);
+        let first = (stamp(5), Some((1u64, 10u64)));
+        let replaced = (stamp(5), Some((1u64, 11u64)));
+        let image = Image::from_svg(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>"#,
+            4,
+        )
+        .unwrap();
+        cache.insert(PathBuf::from("pic"), first, Some(image));
+        cache.insert(PathBuf::from("bad"), first, None);
+        assert!(matches!(
+            cache.lookup(Path::new("pic"), first),
+            Lookup::Image(_)
+        ));
+        assert!(matches!(
+            cache.lookup(Path::new("bad"), first),
+            Lookup::Failed
+        ));
+        assert!(
+            matches!(cache.lookup(Path::new("pic"), replaced), Lookup::Missing),
+            "a new identity with the same mtime is not served the old image"
+        );
+        assert!(
+            matches!(cache.lookup(Path::new("bad"), replaced), Lookup::Missing),
+            "a new identity with the same mtime is retried, not reported as failed"
+        );
+    }
+
+    #[test]
+    fn an_external_reference_in_an_svg_thumbnail_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = tmp.path().join("secret.png");
+        std::fs::write(&secret, b"not really a png").unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="8" height="8"><image xlink:href="{}" width="8" height="8"/></svg>"#,
+            secret.display()
+        );
+        // The external image is ignored: the document still renders, with nothing
+        // drawn for it, instead of reading the file.
+        let image = Image::from_svg_isolated(svg.as_bytes(), THUMB_SIDE);
+        assert!(
+            image.is_ok(),
+            "the document renders without the external file"
+        );
     }
 
     #[test]

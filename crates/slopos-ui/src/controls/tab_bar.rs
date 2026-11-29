@@ -31,7 +31,7 @@ use crate::render::{RasterSurface, RenderError};
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
-use super::button::paint_focus_ring;
+use super::button::paint_focus_ring_in;
 
 const HEIGHT: u32 = 22;
 const MIN_WIDTH: u32 = 70;
@@ -192,6 +192,18 @@ impl Tabs {
             return;
         }
         let full = run_width(&self.widths, 0, count);
+        if full > self.available && self.available < 2 * ARROW_WIDTH {
+            // Narrower than two arrows: they would share one rectangle, so no
+            // pointer targets are published. Keyboard selection still works.
+            self.first = 0;
+            self.bounds = Rect {
+                x,
+                y,
+                width: self.available,
+                height: HEIGHT,
+            };
+            return;
+        }
         let (first, end, start) = if full <= self.available {
             self.first = 0;
             (0, count, x)
@@ -377,7 +389,7 @@ impl Tabs {
                     width: rect.width + 4,
                     height: rect.height + 4,
                 };
-                paint_focus_ring(surface, ring)?;
+                paint_focus_ring_in(surface, ring, colors.focus)?;
             }
         }
         Ok(())
@@ -643,6 +655,15 @@ mod tests {
         (0..tabs.len())
             .filter(|index| tabs.tab_bounds(*index).is_some())
             .collect()
+    }
+
+    #[test]
+    fn too_narrow_for_both_arrows_publishes_no_pointer_targets() {
+        // 22 px cannot hold two arrows and a tab: the old layout stacked both
+        // arrows on one rectangle, so the forward arrow could not be reached.
+        let tabs = narrow(22, 1);
+        assert!(tabs.arrows.is_none());
+        assert!((0..tabs.labels.len()).all(|index| tabs.tab_bounds(index).is_none()));
     }
 
     #[test]

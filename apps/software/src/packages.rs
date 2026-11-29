@@ -116,6 +116,10 @@ impl Change {
     /// The report's words once its undo has finished.
     pub fn undone(self) -> &'static str {
         match self {
+            // apt-get remove leaves the dependencies the install brought in.
+            Change::FlatpakInstalled(Family::Apt) => {
+                "Flatpak removed (packages installed with it may remain)"
+            }
             Change::FlatpakInstalled(_) => "Flatpak removed",
             Change::FlathubAdded => "Flathub removed",
         }
@@ -237,14 +241,18 @@ fn flathub_add_argv() -> Vec<String> {
 fn flatpak_install_argv(family: Family) -> Vec<String> {
     let (present, install) = match family {
         Family::Apt => (
-            // `dpkg -s` also succeeds for a removed package that keeps its config
-            // files, so only the installed status counts as present.
-            "dpkg-query -W -f='${Status}' flatpak 2>/dev/null | grep -Eqx '(install|hold) ok installed'",
+            // The status field, which is `installed` whatever the requested
+            // selection says; `config-files` is not installed. Exit 1 means the
+            // package is unknown; any other failure stops the install.
+            "st=$(dpkg-query -W -f='${db:Status-Status}' flatpak 2>/dev/null); rc=$?; [ $rc -gt 1 ] && exit 1; [ \"$st\" = installed ]",
             "env DEBIAN_FRONTEND=noninteractive apt-get install -y flatpak",
         ),
-        Family::Dnf => ("rpm -q flatpak >/dev/null 2>&1", "dnf install -y flatpak"),
+        Family::Dnf => (
+            "rpm -q flatpak >/dev/null 2>&1; rc=$?; [ $rc -gt 1 ] && exit 1; [ $rc -eq 0 ]",
+            "dnf install -y flatpak",
+        ),
         Family::Pacman => (
-            "pacman -Q flatpak >/dev/null 2>&1",
+            "pacman -Q flatpak >/dev/null 2>&1; rc=$?; [ $rc -gt 1 ] && exit 1; [ $rc -eq 0 ]",
             "pacman -S --needed --noconfirm flatpak",
         ),
     };
@@ -263,14 +271,16 @@ pub fn remove_flatpak_argv(family: Family) -> Vec<String> {
     let script = match family {
         // dpkg exits 1 only when the package is not installed. Any other status (a
         // locked database, say) stops the undo, and its diagnostic stays on stderr.
+        // Exit 1 from the query means the package is absent. Any other failure
+        // stops the undo rather than being read as "already removed".
         Family::Apt => {
-            r#"dpkg -s flatpak >/dev/null; s=$?; [ $s -eq 1 ] && exit 0; [ $s -eq 0 ] || exit $s; exec env DEBIAN_FRONTEND=noninteractive apt-get remove -y flatpak"#
+            r#"st=$(dpkg-query -W -f='${db:Status-Status}' flatpak 2>/dev/null); rc=$?; [ $rc -gt 1 ] && exit $rc; [ "$st" = installed ] || exit 0; exec env DEBIAN_FRONTEND=noninteractive apt-get remove -y flatpak"#
         }
         Family::Dnf => {
-            "rpm -q flatpak >/dev/null 2>&1 || exit 0; exec dnf remove -y --noautoremove flatpak"
+            "rpm -q flatpak >/dev/null 2>&1; rc=$?; [ $rc -eq 1 ] && exit 0; [ $rc -eq 0 ] || exit $rc; exec dnf remove -y --noautoremove flatpak"
         }
         Family::Pacman => {
-            "pacman -Q flatpak >/dev/null 2>&1 || exit 0; exec pacman -R --noconfirm flatpak"
+            "pacman -Q flatpak >/dev/null 2>&1; rc=$?; [ $rc -eq 1 ] && exit 0; [ $rc -eq 0 ] || exit $rc; exec pacman -R --noconfirm flatpak"
         }
     };
     ["pkexec", "sh", "-c", script, "flatpak-undo"]
@@ -662,8 +672,8 @@ mod flatpak_setup_tests {
             "dpkg -s succeeds for config-files state: {script}"
         );
         assert!(
-            script.contains("(install|hold) ok installed"),
-            "only the installed states count: {script}"
+            script.contains("db:Status-Status") && script.contains("= installed"),
+            "only the installed status counts: {script}"
         );
         assert!(script.ends_with("apt-get install -y flatpak"), "{script}");
     }
@@ -672,8 +682,8 @@ mod flatpak_setup_tests {
     fn a_held_flatpak_is_already_in_place() {
         let script = script(&flatpak_install_argv(Family::Apt)).to_owned();
         assert!(
-            script.contains("(install|hold) ok installed"),
-            "a held install counts as installed: {script}"
+            script.contains("db:Status-Status") && script.contains("= installed"),
+            "a held install counts as installed (selection ignored): {script}"
         );
         let check = script.split(" && ").next().expect("the check comes first");
         assert!(check.contains("dpkg-query"), "{script}");
@@ -807,8 +817,8 @@ mod rollback_tests {
         assert!(apt.last().map(String::as_str) == Some("flatpak-undo"));
         assert!(apt[3].contains("apt-get remove -y flatpak"), "{}", apt[3]);
         assert!(
-            apt[3].contains("[ $s -eq 1 ] && exit 0"),
-            "only dpkg's not-installed status counts as nothing to do: {}",
+            apt[3].contains("db:Status-Status") && apt[3].contains("exit 0"),
+            "only the installed status is removed; other statuses are left alone: {}",
             apt[3]
         );
         let pacman = remove_flatpak_argv(Family::Pacman);
@@ -843,7 +853,10 @@ mod rollback_tests {
         );
         assert_eq!(
             outcome,
-            Rollback::Undone(vec!["Flathub removed", "Flatpak removed"])
+            Rollback::Undone(vec![
+                "Flathub removed",
+                "Flatpak removed (packages installed with it may remain)",
+            ])
         );
         assert_eq!(ran.len(), 2);
         assert!(ran[0][3].contains("remote-delete"));

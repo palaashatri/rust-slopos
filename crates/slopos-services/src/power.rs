@@ -12,6 +12,9 @@ use thiserror::Error;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
 use zbus::{Connection, Proxy};
 
+/// How soon a failed snapshot is read again while the watch is in error.
+const RECOVERY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
 const UPOWER: &str = "org.freedesktop.UPower";
 const UPOWER_PATH: &str = "/org/freedesktop/UPower";
 const UPOWER_INTERFACE: &str = "org.freedesktop.UPower";
@@ -237,8 +240,9 @@ impl PowerClient {
 
     /// Event-driven: the snapshot is read once when the watch starts and again
     /// only when UPower reports a property change (on the display device or the
-    /// UPower object), UPower's owner appears or disappears, or logind reports a
-    /// suspend or resume. No timer runs while nothing changes.
+    /// UPower object), either provider's owner appears or disappears, or logind
+    /// reports a suspend or resume. No timer runs while nothing changes; a read
+    /// that failed is retried every [`RECOVERY_RETRY`] until one succeeds.
     async fn watch_task(self, sender: mpsc::Sender<Result<PowerEvent, PowerError>>) {
         let proxies = tokio::try_join!(
             power_proxy(&self.connection, UPOWER, UPOWER_PATH, UPOWER_INTERFACE),
@@ -264,29 +268,39 @@ impl PowerClient {
                 root.receive_signal("PropertiesChanged").await?,
                 logind.receive_signal("PrepareForSleep").await?,
                 upower.receive_owner_changed().await?,
+                logind.receive_owner_changed().await?,
             ))
         }
         .await;
-        let (mut device_changes, mut root_changes, mut resumes, mut owner_changes) =
-            match subscriptions {
-                Ok(streams) => streams,
-                Err(error) => {
-                    let _ = sender.send(Err(map_bus_error(error))).await;
-                    return;
-                }
-            };
+        let (
+            mut device_changes,
+            mut root_changes,
+            mut resumes,
+            mut owner_changes,
+            mut logind_owner,
+        ) = match subscriptions {
+            Ok(streams) => streams,
+            Err(error) => {
+                let _ = sender.send(Err(map_bus_error(error))).await;
+                return;
+            }
+        };
         let mut previous: Option<PowerSnapshot> = None;
         let mut recovering = false;
         if !self.publish(&sender, &mut previous, &mut recovering).await {
             return;
         }
         loop {
+            // While a read is failing, retry on a short timer; the timer is armed
+            // only in that state, so a healthy watch stays signal-driven.
             let refresh = tokio::select! {
                 _ = sender.closed() => break,
                 signal = device_changes.next() => signal.is_some(),
                 signal = root_changes.next() => signal.is_some(),
                 signal = resumes.next() => signal.is_some(),
                 owner = owner_changes.next() => owner.is_some(),
+                owner = logind_owner.next() => owner.is_some(),
+                _ = tokio::time::sleep(RECOVERY_RETRY), if recovering => true,
             };
             if !refresh {
                 // A stream ended: the bus connection is gone, so say so once.

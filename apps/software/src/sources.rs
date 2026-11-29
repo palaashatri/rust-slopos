@@ -296,11 +296,40 @@ fn flathub_configured(files: &FlatpakFiles) -> bool {
     {
         return true;
     }
-    files.remotes_d_has_flathub
-        && !files
-            .applied_remotes
-            .iter()
-            .any(|text| lists_remote(text, FLATHUB))
+    let applied_in_files = files
+        .applied_remotes
+        .iter()
+        .any(|text| lists_remote(text, FLATHUB));
+    let applied_in_config = files
+        .repo_configs
+        .iter()
+        .any(|text| core_applied_remotes(text).contains(&FLATHUB));
+    files.remotes_d_has_flathub && !applied_in_files && !applied_in_config
+}
+
+/// The remotes Flatpak lists as applied in a repository `config`: its
+/// `xa.applied-remotes` key under `[core]`, a semicolon-separated list.
+pub fn core_applied_remotes(config_text: &str) -> Vec<&str> {
+    let mut in_core = false;
+    let mut remotes = Vec::new();
+    for line in config_text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_core = line == "[core]";
+            continue;
+        }
+        if in_core {
+            if let Some(value) = line.strip_prefix("xa.applied-remotes=") {
+                remotes.extend(
+                    value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty()),
+                );
+            }
+        }
+    }
+    remotes
 }
 
 /// Whether a Flatpak repository config (an OSTree `config` file) has a
@@ -735,6 +764,31 @@ mod tests {
         assert!(!Machine::detect("ID=\"'arch'\"\n").arch_linux);
         assert!(!Machine::detect("ID='arch\"\n").arch_linux);
         assert!(!Machine::detect("ID=arch'\n").arch_linux);
+    }
+
+    #[test]
+    fn an_applied_history_in_the_repo_config_counts_as_applied() {
+        let config = "[core]\nrepo_version=1\nxa.applied-remotes=fedora;flathub;\n";
+        assert_eq!(core_applied_remotes(config), ["fedora", "flathub"]);
+        let files = FlatpakFiles {
+            repo_configs: &[config],
+            applied_remotes: &[],
+            remotes_d_has_flathub: true,
+        };
+        assert!(
+            !flathub_configured(&files),
+            "a removed remote stays removed"
+        );
+        let explicit = "[core]\nxa.applied-remotes=flathub;\n[remote \"flathub\"]\nurl=https://dl.flathub.org/repo/\n";
+        let defined = FlatpakFiles {
+            repo_configs: &[explicit],
+            applied_remotes: &[],
+            remotes_d_has_flathub: false,
+        };
+        assert!(
+            flathub_configured(&defined),
+            "an explicit remote section still takes precedence"
+        );
     }
 
     #[test]

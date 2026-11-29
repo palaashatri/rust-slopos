@@ -1088,14 +1088,22 @@ impl FilesApp {
         match done.result {
             Ok(paths) => {
                 if let Operation::Move { sources, .. } = &done.operation {
-                    // Only the completed cut empties the file clipboard. A move
-                    // of other items (a drag) leaves a pending cut in place.
-                    let consumed = self.clipboard.as_ref().is_some_and(|(paths, cut)| {
-                        *cut && paths.iter().collect::<HashSet<_>>()
-                            == sources.iter().collect::<HashSet<_>>()
-                    });
-                    if consumed {
-                        self.clipboard = None;
+                    // Only the cut items this move actually moved leave the file
+                    // clipboard. Items it skipped stay on it, and a move of other
+                    // items (a drag) leaves a pending cut alone.
+                    if let Some((clip, true)) = self.clipboard.clone() {
+                        let moved: HashSet<&std::ffi::OsStr> =
+                            paths.iter().filter_map(|path| path.file_name()).collect();
+                        let remaining: Vec<PathBuf> = clip
+                            .into_iter()
+                            .filter(|path| {
+                                let in_move = sources.contains(path);
+                                let moved_now =
+                                    path.file_name().is_some_and(|name| moved.contains(name));
+                                !(in_move && moved_now)
+                            })
+                            .collect();
+                        self.clipboard = (!remaining.is_empty()).then_some((remaining, true));
                     }
                 }
                 self.select_after = paths;
@@ -1526,7 +1534,7 @@ impl FilesApp {
     // ----- drag and drop ----------------------------------------------------
 
     /// Drag from the list. Returns true when the event belongs to a drag.
-    fn drag_event(&mut self, event: &Event, shift: bool) -> bool {
+    fn drag_event(&mut self, event: &Event, modifiers: Modifiers) -> bool {
         match event {
             Event::PointerPressed {
                 x,
@@ -1543,7 +1551,10 @@ impl FilesApp {
                     return false;
                 };
                 let selected = self.list.selection().contains(&index);
-                let in_multi_selection = selected && self.list.selection().len() > 1;
+                // Ctrl and Shift presses keep their list meaning (toggle, range);
+                // only a plain press on a multi-selection is held back.
+                let plain = !modifiers.control && !modifiers.shift;
+                let in_multi_selection = plain && selected && self.list.selection().len() > 1;
                 let sources = if selected {
                     self.selected_paths()
                 } else {
@@ -1596,7 +1607,7 @@ impl FilesApp {
                     }
                     return false;
                 }
-                self.finish_drag(*x, *y, shift, &drag.sources);
+                self.finish_drag(*x, *y, modifiers.shift, &drag.sources);
                 true
             }
             _ => false,
@@ -1899,7 +1910,7 @@ impl FilesApp {
                 return self.run(command, control);
             }
         }
-        if self.drag_event(event, control.modifiers().shift) {
+        if self.drag_event(event, control.modifiers()) {
             return;
         }
         let names: Vec<String> = self.places.iter().map(|place| place.name.clone()).collect();
@@ -2531,6 +2542,128 @@ mod tests {
         app.set_icon_view(false);
         assert_eq!(app.list.columns(), 1, "the list has one column again");
         assert_eq!(app.list.row_height, ROW_HEIGHT);
+    }
+
+    #[test]
+    fn a_requested_selection_waits_for_its_row_on_a_later_page() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let late = dir.path().join("late.txt");
+        // The listing is still arriving and does not yet contain the requested row.
+        app.state.more = true;
+        app.select_after = vec![late.clone()];
+        app.rebuild_rows();
+        assert_eq!(
+            app.select_after,
+            vec![late.clone()],
+            "the request is kept while pages arrive"
+        );
+        // The page with the row arrives; the listing is complete.
+        app.state.entries.push(model::Entry {
+            name: "late.txt".into(),
+            path: late.clone(),
+            kind: Kind::File,
+            bytes: 0,
+            modified: None,
+            identity: (0, 0),
+        });
+        app.state.more = false;
+        app.rebuild_rows();
+        let row = app.rows.iter().position(|row| row.path == late).unwrap();
+        assert_eq!(
+            app.list.selection(),
+            vec![row],
+            "the requested row is selected"
+        );
+        assert!(
+            app.select_after.is_empty(),
+            "the request is consumed once it is applied"
+        );
+    }
+
+    #[test]
+    fn with_trash_open_and_no_removable_volumes_the_trash_row_is_selected() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        // No volume is mounted: the unavailable row and Trash both have no path.
+        app.volumes = None;
+        app.places = places(None, None);
+        app.sidebar.set_len(app.places.len());
+        app.in_trash = true;
+        app.refresh_controls();
+        let trash = app
+            .places
+            .iter()
+            .position(|place| place.name == "Trash")
+            .unwrap();
+        assert_eq!(app.sidebar.selection(), vec![trash], "Trash is highlighted");
+        let unavailable = app
+            .places
+            .iter()
+            .position(|place| place.unavailable)
+            .unwrap();
+        assert!(!app.sidebar.selection().contains(&unavailable));
+    }
+
+    #[test]
+    fn a_completed_cut_keeps_the_items_it_skipped_on_the_clipboard() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.png");
+        app.clipboard = Some((vec![a.clone(), b.clone()], true));
+        // A move that moved a.txt and skipped b.png.
+        app.finish(worker::Finished {
+            operation: worker::Operation::Move {
+                sources: vec![a.clone(), b.clone()],
+                dest: dir.path().join("Folder"),
+                conflict: Conflict::Skip,
+            },
+            result: Ok(vec![dir.path().join("Folder").join("a.txt")]),
+        });
+        assert_eq!(
+            app.clipboard,
+            Some((vec![b], true)),
+            "only the moved item left the cut"
+        );
+    }
+
+    #[test]
+    fn ctrl_click_on_a_multi_selection_toggles_the_row_as_a_click_does() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let file = app.rows.iter().position(|row| row.name == "a.txt").unwrap();
+        let other = app.rows.iter().position(|row| row.name == "b.png").unwrap();
+        let from = app.list.row_rect(file);
+        let press = Event::PointerPressed {
+            x: from.x + 40,
+            y: from.y + 10,
+            button: PointerButton::Primary,
+        };
+        let release = Event::PointerReleased {
+            x: from.x + 40,
+            y: from.y + 10,
+            button: PointerButton::Primary,
+        };
+        let mut control = Control::default();
+
+        // Ctrl-click on a selected row of a multi-selection removes that row.
+        app.list.set_selection(&[file, other]);
+        control.set_modifiers(Modifiers {
+            control: true,
+            ..Modifiers::default()
+        });
+        app.event(&press, &mut control);
+        app.event(&release, &mut control);
+        assert!(
+            !app.list.selection().contains(&file),
+            "Ctrl-click deselects the row"
+        );
+        assert!(app.list.selection().contains(&other));
     }
 
     #[test]

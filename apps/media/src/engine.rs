@@ -441,9 +441,10 @@ impl Player {
                             if let Some(pipeline) = playbin.upgrade() {
                                 // Re-apply the user's audio choices now that the
                                 // output exists; see `Audio`.
-                                let chosen = *audio.lock().unwrap();
+                                let chosen = audio.lock().unwrap();
                                 pipeline.set_property("volume", chosen.volume);
                                 pipeline.set_property("mute", chosen.muted);
+                                drop(chosen);
                                 events.push(PlayerEvent::Opened(Self::info(
                                     &pipeline,
                                     subtitles.clone(),
@@ -499,18 +500,18 @@ impl Player {
         }
         // Embedded text streams are selectable by index; a sidecar file is
         // loaded by playbin itself and is offered as one entry.
-        let subtitle_tracks = if texts > 0 {
-            (0..texts)
+        // A sidecar is named after its file whatever tag playbin gives its stream,
+        // which varies with the GStreamer build. Embedded tracks keep their labels.
+        let sidecar_label = subtitles.as_ref().map(|path| {
+            path.file_name()
+                .map_or_else(|| "Subtitles".into(), |name| name.to_string_lossy().into())
+        });
+        let subtitle_tracks = match (sidecar_label, texts) {
+            (Some(label), 0 | 1) => vec![label],
+            (_, 0) => Vec::new(),
+            _ => (0..texts)
                 .map(|index| text_track_label(playbin, index))
-                .collect()
-        } else {
-            subtitles
-                .iter()
-                .map(|path| {
-                    path.file_name()
-                        .map_or_else(|| "Subtitles".into(), |name| name.to_string_lossy().into())
-                })
-                .collect()
+                .collect(),
         };
         MediaInfo {
             duration,
@@ -579,7 +580,9 @@ impl Player {
         } else {
             volume.clamp(0.0, 1.0)
         };
-        self.audio.lock().unwrap().volume = volume;
+        // Written under the lock, so a bus-thread re-apply cannot land an older value after this one.
+        let mut audio = self.audio.lock().unwrap();
+        audio.volume = volume;
         self.playbin.set_property("volume", volume);
     }
 
@@ -590,7 +593,8 @@ impl Player {
     }
 
     pub fn set_muted(&self, muted: bool) {
-        self.audio.lock().unwrap().muted = muted;
+        let mut audio = self.audio.lock().unwrap();
+        audio.muted = muted;
         self.playbin.set_property("mute", muted);
     }
 

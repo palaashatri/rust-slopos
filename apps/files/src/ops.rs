@@ -600,6 +600,23 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_item_is_not_reported_as_moved() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"a").unwrap();
+        fs::write(src.path().join("b.txt"), b"b").unwrap();
+        fs::write(dst.path().join("b.txt"), b"existing").unwrap();
+        let sources = [src.path().join("a.txt"), src.path().join("b.txt")];
+        let job = Job::default();
+        let moved = move_into(&sources, dst.path(), Conflict::Skip, &job).unwrap();
+        assert_eq!(moved, vec![dst.path().join("a.txt")], "only a.txt moved");
+        assert!(
+            src.path().join("b.txt").exists(),
+            "the skipped item stays where it was"
+        );
+    }
+
+    #[test]
     fn ask_refuses_a_batch_before_any_entry_is_committed() {
         let src = tempfile::tempdir().unwrap();
         let dst = tempfile::tempdir().unwrap();

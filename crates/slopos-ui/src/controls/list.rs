@@ -118,8 +118,16 @@ impl ListView {
     /// `row_height` tall, filled left to right) or, with `None`, as the
     /// one-column list. The same selection and keyboard rules apply in both.
     pub fn set_cell_width(&mut self, cell_width: Option<u32>) {
+        // The focused row is revealed again after the layout change, but only if
+        // it was in view: a viewport the user had scrolled away is left alone.
+        let was_visible = self
+            .cursor
+            .is_some_and(|index| self.visible_rows().contains(&index));
         self.cell_width = cell_width.map(|width| width.max(1));
         self.set_len(self.len);
+        if let Some(cursor) = self.cursor.filter(|_| was_visible) {
+            self.reveal(cursor);
+        }
     }
 
     /// Cells across: always 1 for the list.
@@ -355,7 +363,10 @@ impl ListView {
                 let grid = self.cell_width.is_some();
                 let target = match key {
                     Key::Down => Some(cursor.map_or(0, |index| index + columns)),
-                    Key::Up => Some(cursor.map_or(0, |index| index.saturating_sub(columns))),
+                    // With no line above, the cursor stays where it is.
+                    Key::Up => {
+                        Some(cursor.map_or(0, |index| index.checked_sub(columns).unwrap_or(index)))
+                    }
                     Key::Left if grid => Some(cursor.map_or(0, |index| index.saturating_sub(1))),
                     Key::Right if grid => Some(cursor.map_or(0, |index| index + 1)),
                     Key::Home => Some(0),
@@ -494,11 +505,24 @@ impl ListView {
             list.set_multiselectable();
         }
         list.add_action(accesskit::Action::Focus);
-        let rows: Vec<usize> = self
+        let mut rows: Vec<usize> = self
             .visible_rows()
             .take(MAX_ACCESSIBLE_ROWS)
             .filter(|&index| has_row_node(index))
             .collect();
+        // The focused row keeps its node even when the cap would leave it out, so
+        // assistive technology can always reach the row that has keyboard focus.
+        if let Some(cursor) = self
+            .cursor
+            .filter(|&index| self.visible_rows().contains(&index) && has_row_node(index))
+        {
+            if !rows.contains(&cursor) {
+                if rows.len() >= MAX_ACCESSIBLE_ROWS {
+                    rows.pop();
+                }
+                rows.push(cursor);
+            }
+        }
         list.set_children(
             rows.iter()
                 .map(|&index| accesskit::NodeId(self.row_node_id(index)))
@@ -844,6 +868,41 @@ mod tests {
         assert_eq!(list.row_for_node(stale), None);
         assert_eq!(list.row_for_node(list.row_node_id(2)), Some(2));
         assert_ne!(list.row_node_id(2), stale);
+    }
+
+    #[test]
+    fn the_focused_row_has_a_node_even_past_the_accessible_row_cap() {
+        let mut list = list(1000);
+        list.set_bounds(Rect {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 20 * 600,
+        });
+        list.select_only(500);
+        let nodes = list.accessibility_nodes(&|index| format!("row {index}"));
+        assert!(
+            nodes.iter().any(|(id, _)| *id == list.row_node_id(500)),
+            "the focused row is in the accessibility tree"
+        );
+        assert!(
+            nodes.len() <= MAX_ACCESSIBLE_ROWS + 1,
+            "the tree stays capped"
+        );
+    }
+
+    #[test]
+    fn up_on_the_first_line_of_a_grid_keeps_the_cursor() {
+        let mut grid = grid(10);
+        let labels = |_: usize| String::new();
+        let key_of = |key| key_event(key);
+        grid.select_only(2);
+        assert!(
+            grid.columns() > 2,
+            "the test needs more than two cells per line"
+        );
+        grid.handle(&key_of(Key::Up), Modifiers::default(), &labels);
+        assert_eq!(grid.cursor(), Some(2));
     }
 
     #[test]

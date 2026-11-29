@@ -1172,8 +1172,34 @@ impl SoftwareApp {
 
     /// Take a fresh look at the machine and ask whether to set up Flatpak.
     /// No, the default, changes nothing.
+    /// A manual scroll that hides the focused switch moves keyboard focus to the
+    /// tab strip, a control that stays in view. Focus is not left on an invisible
+    /// switch, which could still be activated from the keyboard.
+    fn leave_hidden_switch_focus(&mut self) {
+        let Some(focused) = self.focus.focused() else {
+            return;
+        };
+        let on_switch = [FLATPAK_SWITCH_ID, SNAP_SWITCH_ID, AUR_SWITCH_ID].contains(&focused);
+        if !on_switch {
+            return;
+        }
+        let (top, bottom) = self.panel_view();
+        let hidden = self
+            .switches
+            .iter()
+            .find(|(source, _)| switch_id(*source) == focused)
+            .is_none_or(|(_, button)| {
+                button.bounds.y + button.bounds.height as i32 <= top || button.bounds.y >= bottom
+            });
+        if hidden {
+            self.focus.focus(TABS_ID);
+        }
+    }
+
     fn confirm_flatpak(&mut self) {
-        self.probe = self.environment.probe();
+        // Rebuild the tabs from the fresh probe too, so the Sources panel shows
+        // what the question was asked about. Nothing is saved or toggled here.
+        self.retune_tabs();
         // A plan that cannot be built is reported when Yes is chosen; the
         // question is asked either way.
         let steps = self.flatpak_plan(&self.probe).unwrap_or_default();
@@ -2286,6 +2312,7 @@ impl App for SoftwareApp {
             Event::Scroll { dy, .. } if self.active == Source::Sources => {
                 self.panel_scroll += dy * PANEL_SCROLL_STEP;
                 self.layout_panel();
+                self.leave_hidden_switch_focus();
             }
             Event::GlobalMenu(_) => {
                 self.menu.handle(event, self.window);
@@ -3464,7 +3491,7 @@ mod tests {
         );
         assert!(
             app.setup_report_text
-                .contains("Rolled back: Flatpak removed."),
+                .contains("Rolled back: Flatpak removed (packages installed with it may remain)."),
             "{}",
             app.setup_report_text
         );
@@ -3598,7 +3625,7 @@ mod tests {
         );
         assert!(
             app.setup_report_text
-                .contains("Rolled back: Flathub removed, Flatpak removed."),
+                .contains("Rolled back: Flathub removed, Flatpak removed (packages installed with it may remain)."),
             "{}",
             app.setup_report_text
         );
@@ -3635,7 +3662,7 @@ mod tests {
         );
         assert!(
             app.setup_report_text
-                .contains("Rolled back: Flathub removed, Flatpak removed."),
+                .contains("Rolled back: Flathub removed, Flatpak removed (packages installed with it may remain)."),
             "{}",
             app.setup_report_text
         );
@@ -3894,6 +3921,28 @@ mod tests {
         );
         let surface = RasterSurface::new(WIDTH, 170, Scale::new(1).unwrap()).unwrap();
         app.paint(&surface);
+    }
+
+    #[test]
+    fn a_scroll_that_hides_the_focused_switch_moves_focus_to_the_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache", "pkexec"], unused_commands());
+        let mut control = Control::default();
+        open_sources(&mut app, &mut control);
+        app.window = (WIDTH, 170);
+        app.layout();
+        app.focus.focus(SNAP_SWITCH_ID);
+        app.sync();
+        assert_eq!(app.focus.focused(), Some(SNAP_SWITCH_ID));
+        // Scroll the panel to the top: the focused switch goes out of view.
+        app.panel_scroll = 0;
+        app.layout_panel();
+        app.leave_hidden_switch_focus();
+        assert_eq!(
+            app.focus.focused(),
+            Some(TABS_ID),
+            "focus is not left on a hidden switch"
+        );
     }
 
     #[test]
