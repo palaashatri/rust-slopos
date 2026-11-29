@@ -154,7 +154,6 @@ pub fn check_folder(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-
 /// Streams a single directory in pages without recursing into children or
 /// following symlinks.
 pub struct Lister {
@@ -566,60 +565,60 @@ mod tests {
         }
     }
 
-        #[cfg(unix)]
-        #[test]
-        fn a_trailing_slash_does_not_hide_a_symlink_component() {
-            use std::os::unix::fs::symlink;
-            let root = fixture();
-            fs::create_dir_all(root.join("real").join("sub")).unwrap();
-            symlink(root.join("real"), root.join("link")).unwrap();
-            let suffixed = PathBuf::from(format!("{}/", root.join("link").join("sub").display()));
-            assert!(read_directory(&suffixed).is_err());
-            assert!(read_directory(&root.join("real").join("sub")).is_ok());
-            fs::remove_dir_all(root).unwrap();
-        }
+    #[cfg(unix)]
+    #[test]
+    fn a_trailing_slash_does_not_hide_a_symlink_component() {
+        use std::os::unix::fs::symlink;
+        let root = fixture();
+        fs::create_dir_all(root.join("real").join("sub")).unwrap();
+        symlink(root.join("real"), root.join("link")).unwrap();
+        let suffixed = PathBuf::from(format!("{}/", root.join("link").join("sub").display()));
+        assert!(read_directory(&suffixed).is_err());
+        assert!(read_directory(&root.join("real").join("sub")).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
 
-        #[cfg(unix)]
-        #[test]
-        fn identity_changes_when_the_item_is_replaced() {
-            let root = fixture();
-            fs::write(root.join("a"), b"old").unwrap();
-            fs::write(root.join("c"), b"new").unwrap();
-            let listed = read_directory(&root).unwrap();
-            let before = listed.iter().find(|e| e.display_name() == "a").unwrap();
-            assert_eq!(identity_of(&before.path).unwrap(), before.identity);
-            // Replacing `a` with `c` keeps the name but not the item.
-            fs::rename(root.join("c"), root.join("a")).unwrap();
-            assert_ne!(identity_of(&before.path).unwrap(), before.identity);
-            fs::remove_dir_all(root).unwrap();
-        }
+    #[cfg(unix)]
+    #[test]
+    fn identity_changes_when_the_item_is_replaced() {
+        let root = fixture();
+        fs::write(root.join("a"), b"old").unwrap();
+        fs::write(root.join("c"), b"new").unwrap();
+        let listed = read_directory(&root).unwrap();
+        let before = listed.iter().find(|e| e.display_name() == "a").unwrap();
+        assert_eq!(identity_of(&before.path).unwrap(), before.identity);
+        // Replacing `a` with `c` keeps the name but not the item.
+        fs::rename(root.join("c"), root.join("a")).unwrap();
+        assert_ne!(identity_of(&before.path).unwrap(), before.identity);
+        fs::remove_dir_all(root).unwrap();
+    }
 
-        #[cfg(unix)]
-        #[test]
-        fn intermediate_symlink_is_not_traversed() {
-            use std::os::unix::fs::symlink;
-            let root = fixture();
-            fs::create_dir_all(root.join("real").join("sub")).unwrap();
-            symlink(root.join("real"), root.join("link")).unwrap();
-            assert!(read_directory(&root.join("real").join("sub")).is_ok());
-            assert!(read_directory(&root.join("link").join("sub")).is_err());
-            fs::remove_dir_all(root).unwrap();
-        }
+    #[cfg(unix)]
+    #[test]
+    fn intermediate_symlink_is_not_traversed() {
+        use std::os::unix::fs::symlink;
+        let root = fixture();
+        fs::create_dir_all(root.join("real").join("sub")).unwrap();
+        symlink(root.join("real"), root.join("link")).unwrap();
+        assert!(read_directory(&root.join("real").join("sub")).is_ok());
+        assert!(read_directory(&root.join("link").join("sub")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
-        #[cfg(unix)]
-        #[test]
-        fn startup_folder_is_normalized_so_up_reaches_the_real_parent() {
-            use std::os::unix::fs::symlink;
-            let root = fixture();
-            fs::create_dir_all(root.join("real").join("sub")).unwrap();
-            symlink(root.join("real"), root.join("link")).unwrap();
-            let start = normalize_startup(root.join("link").join("sub").join(".."));
-            assert_eq!(start, fs::canonicalize(root.join("real")).unwrap());
-            let state = DirectoryState::new(start);
-            assert_eq!(state.parent(), Some(fs::canonicalize(&root).unwrap()));
-            // A missing folder is kept as given, so the read reports the error.
-            let missing = root.join("missing");
-            assert_eq!(normalize_startup(missing.clone()), missing);
-            fs::remove_dir_all(root).unwrap();
-        }
+    #[cfg(unix)]
+    #[test]
+    fn startup_folder_is_normalized_so_up_reaches_the_real_parent() {
+        use std::os::unix::fs::symlink;
+        let root = fixture();
+        fs::create_dir_all(root.join("real").join("sub")).unwrap();
+        symlink(root.join("real"), root.join("link")).unwrap();
+        let start = normalize_startup(root.join("link").join("sub").join(".."));
+        assert_eq!(start, fs::canonicalize(root.join("real")).unwrap());
+        let state = DirectoryState::new(start);
+        assert_eq!(state.parent(), Some(fs::canonicalize(&root).unwrap()));
+        // A missing folder is kept as given, so the read reports the error.
+        let missing = root.join("missing");
+        assert_eq!(normalize_startup(missing.clone()), missing);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
