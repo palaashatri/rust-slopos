@@ -404,6 +404,10 @@ pub struct FilesApp {
     remote: Option<RemoteView>,
     watcher: Option<Arc<Watcher>>,
     pending_scan: Option<PendingScan>,
+    /// A refresh was asked for while a folder read was still running (a watcher
+    /// event, a finished operation, a replaced thumbnail source). It runs when
+    /// that read completes, so a change that happened mid-read is not lost.
+    refresh_after_scan: bool,
     /// Entries the visible rows were last rebuilt from.
     rows_built_from: usize,
     serial: u64,
@@ -600,6 +604,7 @@ impl FilesApp {
             remote: None,
             watcher,
             pending_scan: None,
+            refresh_after_scan: false,
             rows_built_from: 0,
             serial: 0,
             running: None,
@@ -1002,6 +1007,8 @@ impl FilesApp {
         match self.scanner.request(seq, path.clone()) {
             Ok(()) => {
                 self.serial = seq;
+                // A read started now sees every change made so far.
+                self.refresh_after_scan = false;
                 self.pending_remote = None;
                 self.pending_scan = Some(PendingScan {
                     seq,
@@ -1055,7 +1062,8 @@ impl FilesApp {
             });
         }
         self.state.extend(page.entries, page.more);
-        if !page.more {
+        let finished = !page.more;
+        if finished {
             self.pending_scan = None;
         }
         let loaded = self.state.entries.len();
@@ -1067,12 +1075,16 @@ impl FilesApp {
         }
         self.item_count_status();
         self.refresh_controls();
+        if finished && std::mem::take(&mut self.refresh_after_scan) && !self.in_trash {
+            self.request(self.state.current.clone(), Navigation::Refresh);
+        }
     }
 
     /// A read failed. Before the first page nothing changed; after it, the
     /// partial listing is dropped rather than shown as a complete folder.
     fn scan_failed(&mut self, pending: &PendingScan, error: &std::io::Error) {
         self.pending_scan = None;
+        self.refresh_after_scan = false;
         if pending.started {
             self.state.abandon();
             self.rebuild_rows();
@@ -1210,6 +1222,7 @@ impl FilesApp {
 
     fn finish(&mut self, done: Finished) {
         self.running = None;
+        let completed = done.completed;
         // A conflict after some entries committed: those are not asked about or
         // retried. Their cut items leave the clipboard, and the question covers
         // only the rest.
@@ -1233,22 +1246,18 @@ impl FilesApp {
         };
         match result {
             Ok(paths) => {
-                if let Operation::Move { sources, .. } = &operation {
-                    // Only the cut items this move actually moved leave the file
+                if let Operation::Move { .. } = &operation {
+                    // Only the cut items this move reports as moved leave the file
                     // clipboard. Items it skipped stay on it, and a move of other
-                    // items (a drag) leaves a pending cut alone.
+                    // items (a drag) leaves a pending cut alone. The move's own list
+                    // is used, not the disk: another process may have re-created a
+                    // source path since. One set lookup per entry keeps a
+                    // 100,000-file cut linear.
                     if let Some((clip, true)) = self.clipboard.clone() {
-                        // A source that is gone was moved, whatever name it got at
-                        // the destination (Keep Both renames). One set lookup per
-                        // entry keeps a 100,000-file cut linear.
-                        let in_move: HashSet<&PathBuf> = sources.iter().collect();
+                        let moved: HashSet<&PathBuf> = completed.iter().collect();
                         let remaining: Vec<PathBuf> = clip
                             .into_iter()
-                            .filter(|path| {
-                                let moved_now = in_move.contains(path)
-                                    && std::fs::symlink_metadata(path).is_err();
-                                !moved_now
-                            })
+                            .filter(|path| !moved.contains(path))
                             .collect();
                         self.clipboard = (!remaining.is_empty()).then_some((remaining, true));
                     }
@@ -1286,6 +1295,8 @@ impl FilesApp {
             self.item_count_status();
         } else if self.pending_scan.is_none() {
             self.request(self.state.current.clone(), Navigation::Refresh);
+        } else {
+            self.refresh_after_scan = true;
         }
     }
 
@@ -2822,6 +2833,47 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_asked_during_a_paged_read_runs_when_the_read_completes() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let current = app.state.current.clone();
+        // A paged read is under way: the first page is in, more are coming.
+        let seq = app.serial.wrapping_add(1);
+        app.serial = seq;
+        app.pending_scan = Some(PendingScan {
+            seq,
+            path: current.clone(),
+            mode: Navigation::Refresh,
+            started: true,
+        });
+        // A replaced thumbnail source (or a watcher event, or a finished
+        // operation) asks for a refresh now. It must not be dropped.
+        app.refresh_listing();
+        assert_eq!(
+            app.serial, seq,
+            "no second read starts over the running one"
+        );
+        assert!(app.refresh_after_scan, "the refresh is remembered");
+        // The last page arrives: the remembered refresh starts a new read.
+        app.apply_scan((
+            seq,
+            current.clone(),
+            Ok(model::Page {
+                entries: Vec::new(),
+                more: false,
+            }),
+        ));
+        let next = app
+            .pending_scan
+            .clone()
+            .expect("the deferred refresh is read");
+        assert_ne!(next.seq, seq);
+        assert_eq!(next.mode, Navigation::Refresh);
+        assert!(!app.refresh_after_scan, "the request is consumed");
+    }
+
+    #[test]
     fn a_conflict_mid_batch_asks_only_about_the_entries_left() {
         let dir = fixture();
         let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
@@ -2837,6 +2889,7 @@ mod tests {
                 conflict: Conflict::Ask,
             },
             result: Err(OpError::ExistsAfter(dest.join("b.png"), vec![a.clone()])),
+            completed: vec![a.clone()],
         });
         assert_eq!(
             app.clipboard,
@@ -2863,7 +2916,6 @@ mod tests {
         let a = dir.path().join("a.txt");
         app.clipboard = Some((vec![a.clone()], true));
         // Keep Both: a.txt moved and arrived as "a 2.txt".
-        std::fs::remove_file(&a).unwrap();
         app.finish(worker::Finished {
             operation: worker::Operation::Move {
                 sources: vec![a.clone()],
@@ -2871,8 +2923,34 @@ mod tests {
                 conflict: Conflict::KeepBoth,
             },
             result: Ok(vec![dir.path().join("Folder").join("a 2.txt")]),
+            completed: vec![a.clone()],
         });
         assert_eq!(app.clipboard, None, "the renamed move consumed the cut");
+    }
+
+    #[test]
+    fn a_cut_whose_source_path_was_recreated_still_leaves_the_clipboard() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let a = dir.path().join("a.txt");
+        app.clipboard = Some((vec![a.clone()], true));
+        // The move finished, then another process wrote a new a.txt. The path
+        // exists again, but the cut was fulfilled.
+        assert!(a.exists());
+        app.finish(worker::Finished {
+            operation: worker::Operation::Move {
+                sources: vec![a.clone()],
+                dest: dir.path().join("Folder"),
+                conflict: Conflict::Ask,
+            },
+            result: Ok(vec![dir.path().join("Folder").join("a.txt")]),
+            completed: vec![a.clone()],
+        });
+        assert_eq!(
+            app.clipboard, None,
+            "the move's own list decides, not the disk"
+        );
     }
 
     #[test]
@@ -2883,8 +2961,7 @@ mod tests {
         let a = dir.path().join("a.txt");
         let b = dir.path().join("b.png");
         app.clipboard = Some((vec![a.clone(), b.clone()], true));
-        // A move that moved a.txt (it is gone from its folder) and skipped b.png.
-        std::fs::remove_file(&a).unwrap();
+        // A move that moved a.txt and skipped b.png.
         app.finish(worker::Finished {
             operation: worker::Operation::Move {
                 sources: vec![a.clone(), b.clone()],
@@ -2892,6 +2969,7 @@ mod tests {
                 conflict: Conflict::Skip,
             },
             result: Ok(vec![dir.path().join("Folder").join("a.txt")]),
+            completed: vec![a.clone()],
         });
         assert_eq!(
             app.clipboard,

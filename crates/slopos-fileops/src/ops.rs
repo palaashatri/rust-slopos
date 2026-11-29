@@ -480,19 +480,31 @@ pub fn move_into(
     conflict: Conflict,
     job: &Job,
 ) -> OpResult<Vec<PathBuf>> {
+    move_into_reporting(sources, dest_dir, conflict, job, &mut Vec::new())
+}
+
+/// [`move_into`] that also records in `done` each source that was moved, as the
+/// move goes, so a caller can tell which sources are finished even when a later
+/// one fails. A source another process re-created afterwards is still listed.
+pub fn move_into_reporting(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    conflict: Conflict,
+    job: &Job,
+    done: &mut Vec<PathBuf>,
+) -> OpResult<Vec<PathBuf>> {
     preflight_conflicts(sources, dest_dir, conflict, true)?;
     let mut moved = Vec::new();
-    let mut done: Vec<PathBuf> = Vec::new();
     for source in sources {
-        job.check().map_err(|error| exists_after(error, &done))?;
-        refuse_into_itself(source, dest_dir).map_err(|error| exists_after(error, &done))?;
+        job.check().map_err(|error| exists_after(error, done))?;
+        refuse_into_itself(source, dest_dir).map_err(|error| exists_after(error, done))?;
         if source.parent() == Some(dest_dir) {
             moved.push(source.clone());
             done.push(source.clone());
             continue;
         }
         let Some((target, replace)) = resolve_target(source, dest_dir, conflict)
-            .map_err(|error| exists_after(error, &done))?
+            .map_err(|error| exists_after(error, done))?
         else {
             continue;
         };
@@ -510,7 +522,7 @@ pub fn move_into(
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
                 Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {
-                    return Err(exists_after(OpError::Exists(target), &done))
+                    return Err(exists_after(OpError::Exists(target), done))
                 }
                 Err(error) => return Err(io_error(source)(error)),
             }
@@ -525,7 +537,7 @@ pub fn move_into(
             let _ = delete_permanently(&partial);
             return Err(error);
         }
-        commit(&partial, &target, replace).map_err(|error| exists_after(error, &done))?;
+        commit(&partial, &target, replace).map_err(|error| exists_after(error, done))?;
         delete_permanently(source)?;
         moved.push(target);
         done.push(source.clone());
@@ -825,5 +837,29 @@ mod tests {
             move_into(std::slice::from_ref(&tree), dst.path(), Conflict::Ask, &job).unwrap();
         assert_eq!(fs::read(moved[0].join("x")).unwrap(), b"x");
         assert!(!tree.exists());
+    }
+
+    #[test]
+    fn a_move_reports_the_sources_it_finished_even_when_a_later_one_fails() {
+        let src = dir();
+        let dst = dir();
+        let a = src.path().join("a");
+        let b = src.path().join("b");
+        fs::write(&a, b"A").unwrap();
+        fs::write(&b, b"B").unwrap();
+        fs::write(dst.path().join("b"), b"existing").unwrap();
+        let mut done = Vec::new();
+        // Skip leaves b alone; only a is moved and reported.
+        let moved = move_into_reporting(
+            &[a.clone(), b.clone()],
+            dst.path(),
+            Conflict::Skip,
+            &Job::default(),
+            &mut done,
+        )
+        .unwrap();
+        assert_eq!(moved, [dst.path().join("a")]);
+        assert_eq!(done, [a]);
+        assert!(b.exists(), "the skipped source stays");
     }
 }

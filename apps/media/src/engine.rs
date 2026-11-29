@@ -820,6 +820,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// Seek to 0 s repeatedly and take frames at 0 s until one satisfies `want`.
+    /// Fails after five seconds, so a stale frame is skipped and a real
+    /// disagreement is reported.
+    fn frame_matching(player: &Player, want: impl Fn(&Frame) -> bool) -> Frame {
+        let start = Instant::now();
+        loop {
+            while player.take_frame().is_some() {}
+            player.seek(Duration::ZERO).unwrap();
+            let round = Instant::now();
+            while round.elapsed() < Duration::from_millis(700) {
+                if let Some(frame) = player.take_frame() {
+                    if frame.position <= Duration::from_millis(40) && want(&frame) {
+                        return frame;
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no frame at 0 s showed the expected subtitle state"
+            );
+        }
+    }
+
     #[test]
     fn opens_plays_seeks_and_ends() {
         if !backend_or_not_run("opens_plays_seeks_and_ends") {
@@ -920,17 +944,6 @@ pub(crate) mod tests {
         assert!(text.contains("gstreamer1.0-libav"), "{text}");
     }
 
-    fn next_frame(player: &Player, timeout: Duration) -> Frame {
-        let start = Instant::now();
-        loop {
-            if let Some(frame) = player.take_frame() {
-                return frame;
-            }
-            assert!(start.elapsed() < timeout, "no frame within {timeout:?}");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     #[test]
     fn replaying_the_stored_audio_choice_writes_it_to_the_pipeline() {
         if !backend_or_not_run("replaying_the_stored_audio_choice_writes_it_to_the_pipeline") {
@@ -981,25 +994,25 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(info.subtitle_tracks, vec!["Subtitle (1)".to_string()]);
         assert_eq!(info.subtitles, None);
-        // Subtitles on (track 1) and off must decode differently at 0 s,
-        // where the embedded cue is shown. The pattern is black so that the
-        // only pixels that change are the subtitle's.
+        // Subtitles on (track 1) and off must decode differently at 0 s, where
+        // the embedded cue is shown. The pattern is black so that the only pixels
+        // that change are the subtitle's. A frame decoded before a change may still
+        // be in flight when the next seek is made, so no single frame is trusted:
+        // each state is polled for until a frame at 0 s shows it, and a stale frame
+        // only delays that.
         player.set_subtitle_track(Some(0));
         assert_eq!(player.current_text(), 0);
         assert!(player.subtitles_flag());
-        // Seeking after each change makes the next frame reflect that state; a
-        // frame already in the pipeline could predate the change.
-        // A frame already waiting could predate the change: drop it, then seek.
         while player.take_frame().is_some() {}
         player.seek(Duration::ZERO).unwrap();
-        let shown = next_frame(&player, Duration::from_secs(5));
+        let shown = frame_at(&player, Duration::ZERO, Duration::from_secs(5));
         player.set_subtitle_track(None);
         assert!(!player.subtitles_flag());
-        while player.take_frame().is_some() {}
-        player.seek(Duration::ZERO).unwrap();
-        let hidden = next_frame(&player, Duration::from_secs(5));
+        let hidden = frame_matching(&player, |f| f.rgba != shown.rgba);
         assert_eq!(shown.rgba.len(), hidden.rgba.len());
-        assert_ne!(shown.rgba, hidden.rgba, "the subtitle changed no pixels");
+        player.set_subtitle_track(Some(0));
+        let again = frame_matching(&player, |f| f.rgba == shown.rgba);
+        assert_eq!(again.rgba, shown.rgba);
         // An index past the last stream is ignored instead of selecting junk.
         player.set_subtitle_track(Some(7));
         assert_eq!(player.current_text(), 0);

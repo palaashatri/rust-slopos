@@ -219,6 +219,9 @@ pub struct Finished {
     pub operation: Operation,
     /// Paths to select afterwards, or the error.
     pub result: Result<Vec<PathBuf>, OpError>,
+    /// For a move: the sources that were moved, whether or not the operation as a
+    /// whole succeeded. Empty for every other operation.
+    pub completed: Vec<PathBuf>,
 }
 
 /// Run `operation` on its own thread; the result arrives on the returned
@@ -235,14 +238,23 @@ pub fn start(
     thread::Builder::new()
         .name("files-operation".into())
         .spawn(move || {
-            let result = run(&operation, &worker_job);
-            let _ = tx.send(Finished { operation, result });
+            let mut completed = Vec::new();
+            let result = run(&operation, &worker_job, &mut completed);
+            let _ = tx.send(Finished {
+                operation,
+                result,
+                completed,
+            });
             wake(&slot);
         })?;
     Ok((job, rx))
 }
 
-fn run(operation: &Operation, job: &Job) -> Result<Vec<PathBuf>, OpError> {
+fn run(
+    operation: &Operation,
+    job: &Job,
+    completed: &mut Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, OpError> {
     match operation {
         Operation::Copy {
             sources,
@@ -253,7 +265,7 @@ fn run(operation: &Operation, job: &Job) -> Result<Vec<PathBuf>, OpError> {
             sources,
             dest,
             conflict,
-        } => ops::move_into(sources, dest, *conflict, job),
+        } => ops::move_into_reporting(sources, dest, *conflict, job, completed),
         Operation::Trash(paths) => {
             for path in paths {
                 if job.is_cancelled() {
