@@ -23,6 +23,7 @@ members = [
     "apps/files",
     "apps/volume-mixer",
     "apps/terminal",
+    "apps/text-editor",
     "apps/polkit-agent",
     "apps/screenshot",
     "apps/system-monitor",
