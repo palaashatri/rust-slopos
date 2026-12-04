@@ -4012,6 +4012,7 @@ dependencies = [
  "slopos-mixer",
  "slopos-services",
  "slopos-ui",
+ "tempfile",
  "tokio",
  "x11rb",
  "zbus 4.4.0",

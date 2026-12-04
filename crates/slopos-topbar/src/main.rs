@@ -35,6 +35,8 @@ use std::time::Duration;
 
 use menu_registrar::MenuRef;
 use menus::{Capabilities, Command, MenuSpec};
+use slopos_core::desktop_entry::DesktopApp;
+use slopos_core::launcher_search::{Action, Target};
 use slopos_core::process;
 use slopos_mixer::MixerView;
 use slopos_ui::accessibility::window_tree;
@@ -1269,7 +1271,10 @@ impl TopBar {
         self.close_menu(control);
         let mut apps = slopos_core::desktop_entry::scan_desktop_apps();
         apps.retain(|app| !app.argv.is_empty());
-        self.launcher = Some(launcher::Launcher::new(apps));
+        let files = std::env::var_os("HOME")
+            .map(|home| launcher::scan_home(std::path::Path::new(&home)))
+            .unwrap_or_default();
+        self.launcher = Some(launcher::Launcher::new(apps, &files));
         control.open_popup(
             POPUP_LAUNCHER,
             Rect {
@@ -1594,9 +1599,37 @@ impl TopBar {
             return;
         };
         match launcher.handle(event, self.modifiers) {
-            launcher::Outcome::Launch(index) => {
-                let app = launcher.apps[index].clone();
+            launcher::Outcome::Open(target) => {
+                let apps = launcher.apps.clone();
                 self.close_launcher(control);
+                self.open_target(&apps, target, control);
+            }
+            launcher::Outcome::Confirm(target) => {
+                self.close_launcher(control);
+                if let Target::Action(action) = target {
+                    // The same confirmation as the System menu: Cancel is the
+                    // default, so one stray Enter never ends the session.
+                    self.run(command_for_action(action), control);
+                }
+            }
+            launcher::Outcome::Close => self.close_launcher(control),
+            _ => {}
+        }
+    }
+
+    /// Do what a launcher result asks for. Each kind goes through the same
+    /// launch path as the rest of the desktop.
+    fn open_target(&mut self, apps: &[DesktopApp], target: Target, control: &mut Control) {
+        match target {
+            Target::App { id } => {
+                let Some(app) = apps.iter().find(|app| app.id == id) else {
+                    self.message(
+                        "Could not open the application",
+                        "It is no longer installed.",
+                        control,
+                    );
+                    return;
+                };
                 match app.command_for(&[]) {
                     Some(argv) => {
                         if let Err(error) = process::launch(
@@ -1613,8 +1646,21 @@ impl TopBar {
                     ),
                 }
             }
-            launcher::Outcome::Close => self.close_launcher(control),
-            _ => {}
+            Target::Panel { argument } => {
+                let flag = format!("--{argument}");
+                launch(CONTROL_PANELS, &[flag.as_str()]);
+            }
+            Target::Action(action) => self.run(command_for_action(action), control),
+            Target::File { path } => {
+                // Files shows the folder that holds the file.
+                let folder = path
+                    .parent()
+                    .map(|parent| parent.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "/".to_owned());
+                if let Err(error) = process::launch(FILES, &[folder.as_str()]) {
+                    self.message("Could not open the folder", &error, control);
+                }
+            }
         }
     }
 
@@ -1768,6 +1814,16 @@ fn notification_count_text(history: &history::History) -> String {
         String::new()
     } else {
         history.len().to_string()
+    }
+}
+
+/// The bar command that performs a launcher session action.
+fn command_for_action(action: Action) -> Command {
+    match action {
+        Action::Lock => Command::Lock,
+        Action::LogOut => Command::LogOut,
+        Action::Restart => Command::Restart,
+        Action::ShutDown => Command::ShutDown,
     }
 }
 
