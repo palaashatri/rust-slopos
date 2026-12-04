@@ -3,9 +3,12 @@
 //! Files never touches the network on the UI thread. A single worker thread
 //! runs the desktop's `gio` tool (GVfs) under a hard timeout, classifies any
 //! failure and wakes the event loop with the answer. Passwords are never part
-//! of an address and are never stored here: a sign-in prompt has to come from
-//! the desktop secret agent, which is not running yet, so an auth failure is
-//! shown as text.
+//! of an address and are never stored: when a server asks for credentials,
+//! Files itself asks for them in a dialog and hands them to `gio mount` over
+//! its standard input, one answer per prompt `gio` prints. They never appear
+//! in a command line, an environment variable or a log, are wiped when the
+//! request is done, and are not remembered afterwards (no keyring is
+//! written; the GVfs mount lasts for the session only).
 
 use std::io;
 use std::os::unix::process::CommandExt;
@@ -13,10 +16,37 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use zeroize::Zeroizing;
 
 use crate::model::MAX_ENTRIES;
 use crate::worker::{wake, WakeSlot};
+
+/// What a sign-in dialog collected. The password is wiped when this is
+/// dropped, and neither field is ever printed.
+pub struct Credentials {
+    user: String,
+    password: Zeroizing<String>,
+}
+
+impl Credentials {
+    pub fn new(user: &str, password: String) -> Self {
+        Self {
+            user: user.trim().to_owned(),
+            password: Zeroizing::new(password),
+        }
+    }
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Credentials(…)")
+    }
+}
+
+/// The most prompts one mount may answer (user, domain, password, and slack).
+const MAX_PROMPTS: usize = 6;
 
 /// Hard limit for one listing, from start to finish.
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -227,6 +257,8 @@ pub enum NetError {
     TimedOut,
     /// The server wants credentials that Files doesn't have.
     SignInRequired,
+    /// The server refused the credentials that were given.
+    SignInRejected,
     /// The `gio` tool is not installed.
     ProviderMissing,
     /// Anything else the provider reported.
@@ -244,10 +276,10 @@ impl std::fmt::Display for NetError {
                 "The server didn't answer within {} seconds, so the request was stopped.",
                 LIST_TIMEOUT.as_secs()
             ),
-            Self::SignInRequired => f.write_str(
-                "Sign-in is required. Saved sign-in prompts need the desktop secret agent, \
-                 which isn't running, so Files can't ask for a password yet.",
-            ),
+            Self::SignInRequired => f.write_str("Sign-in is required."),
+            Self::SignInRejected => {
+                f.write_str("The server didn't accept that user name and password.")
+            }
             Self::ProviderMissing => {
                 f.write_str("Network locations need the gio tool from GVfs, which isn't installed.")
             }
@@ -401,24 +433,186 @@ impl Provider {
     }
 }
 
+/// What `gio mount` is asking for, from the end of what it printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Prompt {
+    User,
+    Domain,
+    Password,
+}
+
+/// The prompt `text` ends with, if it ends with one. `gio` prints "User: ",
+/// "Domain: " and "Password: " without a newline, then waits.
+fn prompt_in(text: &str) -> Option<Prompt> {
+    let last = text.rsplit('\n').next()?.trim().to_lowercase();
+    if !last.ends_with(':') {
+        return None;
+    }
+    if last.contains("password") || last.contains("passphrase") {
+        Some(Prompt::Password)
+    } else if last.contains("domain") {
+        Some(Prompt::Domain)
+    } else if last.contains("user") || last.contains("name") {
+        Some(Prompt::User)
+    } else {
+        None
+    }
+}
+
+impl Provider {
+    /// Mount `location` with `credentials`, answering each prompt `gio mount`
+    /// prints from its output. Bounded by the provider's timeout; the child
+    /// leads its own process group so a timeout stops its helpers too.
+    pub fn mount(&self, location: &Location, credentials: &Credentials) -> Result<(), NetError> {
+        use std::io::{Read, Write};
+        let mut args = self.prefix.clone();
+        args.push("mount".into());
+        args.push(location.uri());
+        let mut child = Command::new(&self.program)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => NetError::ProviderMissing,
+                _ => NetError::Failed(error.to_string()),
+            })?;
+        let group = child.id();
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let mut stderr = child.stderr.take().expect("stderr is piped");
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        // Blocks in read(2) until the child prints or exits; no timer.
+        thread::Builder::new()
+            .name("files-network-prompts".into())
+            .spawn(move || {
+                let mut buffer = [0u8; 512];
+                while let Ok(count) = stdout.read(&mut buffer) {
+                    if count == 0 || tx.send(buffer[..count].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| NetError::Failed(error.to_string()))?;
+        let (err_tx, err_rx) = mpsc::channel::<String>();
+        thread::Builder::new()
+            .name("files-network-errors".into())
+            .spawn(move || {
+                let mut text = String::new();
+                let _ = (&mut stderr).take(64 * 1024).read_to_string(&mut text);
+                let _ = err_tx.send(text);
+            })
+            .map_err(|error| NetError::Failed(error.to_string()))?;
+        let deadline = Instant::now() + self.timeout;
+        let mut seen = String::new();
+        let mut answered = 0;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(chunk) => {
+                    seen.push_str(&String::from_utf8_lossy(&chunk));
+                    // Only the last 512 bytes can hold the current prompt.
+                    if seen.len() > 512 {
+                        let cut = seen.len() - 512;
+                        let cut = (cut..seen.len())
+                            .find(|&i| seen.is_char_boundary(i))
+                            .unwrap_or(seen.len());
+                        seen.drain(..cut);
+                    }
+                    if let Some(prompt) = prompt_in(&seen) {
+                        answered += 1;
+                        if answered > MAX_PROMPTS {
+                            kill_group(group);
+                            let _ = child.wait();
+                            return Err(NetError::Failed("too many sign-in prompts".into()));
+                        }
+                        let answer: &str = match prompt {
+                            Prompt::User => &credentials.user,
+                            Prompt::Domain => "",
+                            Prompt::Password => &credentials.password,
+                        };
+                        // Written once, with its newline; never logged.
+                        let mut line = Zeroizing::new(String::with_capacity(answer.len() + 1));
+                        line.push_str(answer);
+                        line.push('\n');
+                        if stdin
+                            .write_all(line.as_bytes())
+                            .and_then(|()| stdin.flush())
+                            .is_err()
+                        {
+                            break;
+                        }
+                        seen.clear();
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    kill_group(group);
+                    let _ = child.wait();
+                    return Err(NetError::TimedOut);
+                }
+            }
+        }
+        drop(stdin);
+        // stdout can close while the program keeps running: the same deadline
+        // still bounds the wait, and the whole group is killed when it passes.
+        let (status_tx, status_rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("files-network-wait".into())
+            .spawn(move || {
+                let _ = status_tx.send(child.wait());
+            })
+            .map_err(|error| NetError::Failed(error.to_string()))?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let status = match status_rx.recv_timeout(left) {
+            Ok(status) => status.map_err(|error| NetError::Failed(error.to_string()))?,
+            Err(_) => {
+                kill_group(group);
+                // Reaped by the waiting thread once the kill lands.
+                let _ = status_rx.recv_timeout(Duration::from_secs(2));
+                return Err(NetError::TimedOut);
+            }
+        };
+        if status.success() {
+            return Ok(());
+        }
+        let diagnostics = err_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_default();
+        Err(match classify(&diagnostics) {
+            NetError::SignInRequired => NetError::SignInRejected,
+            other => other,
+        })
+    }
+}
+
 /// One finished listing: the request sequence, the address and the answer.
 pub type Answer = (u64, Location, Result<Vec<String>, NetError>);
 
 /// One thread serves network listings, one at a time, queueing one more.
 pub struct Lister {
-    requests: SyncSender<(u64, Location)>,
+    requests: SyncSender<(u64, Location, Option<Credentials>)>,
     pub results: Receiver<Answer>,
 }
 
 impl Lister {
     pub fn new(slot: WakeSlot, provider: Provider) -> io::Result<Self> {
-        let (requests, rx) = mpsc::sync_channel::<(u64, Location)>(1);
+        let (requests, rx) = mpsc::sync_channel::<(u64, Location, Option<Credentials>)>(1);
         let (tx, results) = mpsc::channel::<Answer>();
         thread::Builder::new()
             .name("files-network".into())
             .spawn(move || {
-                while let Ok((seq, location)) = rx.recv() {
-                    let result = provider.list(&location);
+                while let Ok((seq, location, credentials)) = rx.recv() {
+                    // With credentials, mount first; the listing then uses it.
+                    let result = match &credentials {
+                        Some(credentials) => provider
+                            .mount(&location, credentials)
+                            .and_then(|()| provider.list(&location)),
+                        None => provider.list(&location),
+                    };
+                    drop(credentials);
                     if tx.send((seq, location, result)).is_err() {
                         break;
                     }
@@ -428,8 +622,19 @@ impl Lister {
         Ok(Self { requests, results })
     }
 
+    #[cfg(test)]
     pub fn request(&self, seq: u64, location: Location) -> Result<(), &'static str> {
-        match self.requests.try_send((seq, location)) {
+        self.request_with(seq, location, None)
+    }
+
+    /// Like [`Self::request`], signing in first with `credentials`.
+    pub fn request_with(
+        &self,
+        seq: u64,
+        location: Location,
+        credentials: Option<Credentials>,
+    ) -> Result<(), &'static str> {
+        match self.requests.try_send((seq, location, credentials)) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
                 Err("A network request is still running. Try again when it finishes.")
@@ -455,6 +660,135 @@ mod tests {
             prefix: vec!["-c".into(), script.into(), "gio".into()],
             timeout,
         }
+    }
+
+    #[test]
+    fn prompts_are_recognised_from_what_gio_prints() {
+        assert_eq!(prompt_in("User: "), Some(Prompt::User));
+        assert_eq!(prompt_in("Enter user name:"), Some(Prompt::User));
+        assert_eq!(prompt_in("Domain [WORKGROUP]: "), Some(Prompt::Domain));
+        assert_eq!(
+            prompt_in("Authentication Required\nPassword: "),
+            Some(Prompt::Password)
+        );
+        assert_eq!(prompt_in("Passphrase for key:"), Some(Prompt::Password));
+        // Ordinary output and finished lines are not prompts.
+        assert_eq!(prompt_in("Mounting smb://nas/\n"), None);
+        assert_eq!(prompt_in("Password: \nok"), None);
+        assert_eq!(prompt_in(""), None);
+    }
+
+    /// A stand-in for `gio mount` that asks like GVfs does and records its
+    /// arguments, so a test can prove no secret was passed on the command line.
+    fn fake_mount(args_file: &Path) -> Provider {
+        let script = format!(
+            "printf '%s\\n' \"$@\" > '{}'; \
+             case \"$1\" in \
+               mount) printf 'User: '; read u; printf 'Domain: '; read d; printf 'Password: '; read p; \
+                 [ \"$u:$p\" = 'alice:s3cret' ] || {{ echo 'Failed to mount: Logon failure: bad password' >&2; exit 2; }}; exit 0;; \
+               list) echo b.txt; echo A.txt;; \
+             esac",
+            args_file.display()
+        );
+        shell(&script, Duration::from_secs(10))
+    }
+
+    #[test]
+    fn credentials_answer_each_prompt_and_never_reach_the_command_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = dir.path().join("args");
+        let provider = fake_mount(&args);
+        let location = parse("smb://nas.local/Media");
+        let good = Credentials::new(" alice ", "s3cret".into());
+        provider.mount(&location, &good).unwrap();
+        let recorded = std::fs::read_to_string(&args).unwrap();
+        assert!(recorded.contains("smb://nas.local/Media"), "{recorded}");
+        assert!(
+            !recorded.contains("s3cret") && !recorded.contains("alice"),
+            "{recorded}"
+        );
+        // A wrong password is a rejection, distinct from "sign-in required".
+        let bad = Credentials::new("alice", "wrong".into());
+        assert_eq!(
+            provider.mount(&location, &bad).unwrap_err(),
+            NetError::SignInRejected
+        );
+        // Nothing printable carries the secret.
+        assert_eq!(format!("{bad:?}"), "Credentials(…)");
+    }
+
+    #[test]
+    fn a_provider_that_never_finishes_signing_in_is_stopped_at_the_limit() {
+        let provider = shell("printf 'Password: '; sleep 30", Duration::from_millis(400));
+        let started = Instant::now();
+        let result = provider.mount(
+            &parse("sftp://alice@host/"),
+            &Credentials::new("alice", "pw".into()),
+        );
+        assert_eq!(result.unwrap_err(), NetError::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_provider_that_closes_stdout_but_keeps_running_is_still_stopped() {
+        // stdout is closed at once, so the prompt reader ends; the program
+        // lives on and must not hold the worker past the deadline.
+        let provider = shell("exec 1>&-; sleep 30", Duration::from_millis(400));
+        let started = Instant::now();
+        let result = provider.mount(
+            &parse("sftp://alice@host/"),
+            &Credentials::new("alice", "pw".into()),
+        );
+        assert_eq!(result.unwrap_err(), NetError::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_provider_that_keeps_asking_is_cut_off() {
+        let provider = shell(
+            "while :; do printf 'Password: '; read p || exit 1; done",
+            Duration::from_secs(10),
+        );
+        let result = provider.mount(
+            &parse("sftp://alice@host/"),
+            &Credentials::new("alice", "pw".into()),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            NetError::Failed("too many sign-in prompts".into())
+        );
+    }
+
+    #[test]
+    fn the_worker_signs_in_before_it_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let slot: WakeSlot = Arc::new(Mutex::new(None));
+        let lister = Lister::new(slot, fake_mount(&dir.path().join("args"))).unwrap();
+        lister
+            .request_with(
+                5,
+                parse("smb://nas/share"),
+                Some(Credentials::new("alice", "s3cret".into())),
+            )
+            .unwrap();
+        let (seq, _, result) = lister
+            .results
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(seq, 5);
+        assert_eq!(result.unwrap(), ["A.txt", "b.txt"]);
+        lister
+            .request_with(
+                6,
+                parse("smb://nas/share"),
+                Some(Credentials::new("alice", "nope".into())),
+            )
+            .unwrap();
+        let (_, _, result) = lister
+            .results
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(result.unwrap_err(), NetError::SignInRejected);
     }
 
     #[test]

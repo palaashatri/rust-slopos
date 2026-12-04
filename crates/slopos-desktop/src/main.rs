@@ -23,7 +23,7 @@ use slopos_fileops::{dialogs, ops, trash};
 use slopos_ui::accessibility::window_tree;
 use slopos_ui::controls::dialog::{Dialog, DialogOutcome};
 use slopos_ui::controls::menu::{Menu, MenuItem, MenuOutcome};
-use slopos_ui::event::{AccessibilityRequest, Event, Key, PointerButton};
+use slopos_ui::event::{AccessibilityRequest, DropAction, Event, Key, PointerButton};
 use slopos_ui::foundation::color::Color;
 use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::image::Image;
@@ -321,6 +321,28 @@ impl Desktop {
         selected
     }
 
+    /// The files a drag of item `index` carries: the selected files and
+    /// folders of ~/Desktop when it is one of them, else only that item if
+    /// it is one. Home, volumes and the Trash are never dragged out.
+    fn drag_paths(&self, index: usize) -> Vec<PathBuf> {
+        let managed = self.managed_selection();
+        let indices = if managed.contains(&index) {
+            managed
+        } else if self
+            .items
+            .get(index)
+            .is_some_and(|item| matches!(item.kind, Kind::File | Kind::Folder))
+        {
+            vec![index]
+        } else {
+            Vec::new()
+        };
+        indices
+            .into_iter()
+            .map(|i| self.items[i].path.clone())
+            .collect()
+    }
+
     /// Rename the one selected item, in the same dialog Files uses.
     fn ask_rename(&mut self) {
         let path = match self.managed_selection().as_slice() {
@@ -494,11 +516,31 @@ impl Desktop {
                 }
             },
             Event::PointerMoved { x, y } => {
+                let mut started = None;
                 if let Some(drag) = &mut self.drag {
                     drag.at = (*x, *y);
                     if (x - drag.from.0).abs() > DRAG_SLOP || (y - drag.from.1).abs() > DRAG_SLOP {
+                        if !drag.moving {
+                            started = Some(drag.index);
+                        }
                         drag.moving = true;
                     }
+                }
+                // The icons being moved can also be dropped on another
+                // window, such as a Files window: offer them to it. If no
+                // window takes them, the release moves the icon as before.
+                if let Some(index) = started {
+                    let paths = self.drag_paths(index);
+                    if !paths.is_empty() {
+                        control.start_file_drag(paths, DropAction::Copy);
+                    }
+                }
+            }
+            Event::FileDragFinished { delivered } => {
+                if *delivered {
+                    // Another window took the files; the release must not
+                    // also move the icon.
+                    self.drag = None;
                 }
             }
             Event::PointerReleased {
@@ -970,6 +1012,103 @@ mod tests {
             let surface = RasterSurface::new(800, 600, Scale::new(factor).unwrap()).unwrap();
             desktop.paint(&surface);
         }
+    }
+
+    #[test]
+    fn dragging_a_desktop_file_offers_it_to_other_windows_and_a_taken_drop_does_not_move_the_icon()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = slopos_fileops::trash::TEST_ENV
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut desktop = desktop(dir.path());
+        let index = |desktop: &Desktop, label: &str| {
+            desktop.items.iter().position(|i| i.label == label).unwrap()
+        };
+        let notes = index(&desktop, "notes.txt");
+        let cell = |desktop: &Desktop, i: usize| {
+            let (x, y, w, h) = desktop.grid().rect(desktop.cells[i]);
+            (x + w as i32 / 2, y + h as i32 / 2)
+        };
+        let (cx, cy) = cell(&desktop, notes);
+        let mut control = Control::default();
+        desktop.event(
+            &Event::PointerPressed {
+                x: cx,
+                y: cy,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        // Below the slop nothing is offered.
+        desktop.event(&Event::PointerMoved { x: cx + 1, y: cy }, &mut control);
+        assert!(control.file_drag().is_none());
+        // Past it, the file is offered, once.
+        desktop.event(&Event::PointerMoved { x: cx + 60, y: cy }, &mut control);
+        let (paths, action) = control.file_drag().cloned().expect("a file drag starts");
+        assert_eq!(paths, vec![dir.path().join("Desktop/notes.txt")]);
+        assert_eq!(action, DropAction::Copy);
+        // Another window took the drop: no icon move on the release.
+        let before = desktop.cells[notes];
+        desktop.event(&Event::FileDragFinished { delivered: true }, &mut control);
+        desktop.event(
+            &Event::PointerReleased {
+                x: cx + 200,
+                y: cy + 200,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert_eq!(desktop.cells[notes], before);
+        // Home, volumes and the Trash are never dragged out.
+        for label in ["Home", "Trash"] {
+            let i = index(&desktop, label);
+            let (x, y) = cell(&desktop, i);
+            let mut control = Control::default();
+            desktop.event(
+                &Event::PointerPressed {
+                    x,
+                    y,
+                    button: PointerButton::Primary,
+                },
+                &mut control,
+            );
+            desktop.event(&Event::PointerMoved { x: x + 60, y }, &mut control);
+            assert!(
+                control.file_drag().is_none(),
+                "{label} must stay on the desktop"
+            );
+            desktop.event(
+                &Event::PointerReleased {
+                    x,
+                    y,
+                    button: PointerButton::Primary,
+                },
+                &mut control,
+            );
+        }
+        // Nobody took the drop: the release moves the icon, as it always did.
+        let (cx, cy) = cell(&desktop, notes);
+        let mut control = Control::default();
+        desktop.event(
+            &Event::PointerPressed {
+                x: cx,
+                y: cy,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        desktop.event(&Event::PointerMoved { x: cx - 50, y: cy }, &mut control);
+        desktop.event(&Event::FileDragFinished { delivered: false }, &mut control);
+        desktop.event(
+            &Event::PointerReleased {
+                x: cx - 96,
+                y: cy,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert_ne!(desktop.cells[notes], before);
     }
 
     #[test]

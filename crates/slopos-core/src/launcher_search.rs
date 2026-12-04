@@ -162,7 +162,7 @@ impl SearchProvider for AppProvider<'_> {
             out.push(Candidate {
                 title: app.name.clone(),
                 subtitle: app.comment.clone(),
-                keywords: format!("{} {program}", app.comment),
+                keywords: format!("{} {program} {}", app.comment, app.id),
                 target: Target::App { id: app.id.clone() },
             });
         }
@@ -171,7 +171,7 @@ impl SearchProvider for AppProvider<'_> {
 
 /// The settings panels of `slopos-control-panels`. Titles and arguments are
 /// listed here, so the launcher offers exactly the panels the app has.
-const PANELS: [(&str, &str, &str); 8] = [
+const PANELS: [(&str, &str, &str); 11] = [
     ("Network", "network", "wifi wireless ethernet internet"),
     ("Sound", "sound", "audio volume speakers output"),
     ("Display", "display", "brightness monitor screen resolution"),
@@ -180,6 +180,9 @@ const PANELS: [(&str, &str, &str); 8] = [
     ("Desktop", "desktop", "wallpaper background picture"),
     ("Appearance", "appearance", "theme colors dark light"),
     ("Keyboard & Mouse", "keyboard", "input mouse touchpad keys"),
+    ("Power", "power", "battery sleep suspend energy"),
+    ("Printers", "printers", "printing cups paper"),
+    ("Dock", "dock", "auto hide hide the dock"),
 ];
 
 /// Settings panels.
@@ -319,7 +322,12 @@ enum Tier {
     Prefix,
     Word,
     Subsequence,
+    /// The query appears as written in the subtitle or keywords.
     Detail,
+    /// The query's letters appear in order in the subtitle or keywords, so a
+    /// panel that lists "wifi" outranks an app whose comment merely contains
+    /// w, i, f and i somewhere.
+    DetailSubsequence,
     /// Empty query: every candidate is listed.
     Listed,
 }
@@ -358,8 +366,11 @@ impl Entry {
         if is_subsequence(query, &self.title) {
             return Some(Tier::Subsequence);
         }
-        if self.detail.contains(query) || is_subsequence(query, &self.detail) {
+        if self.detail.contains(query) {
             return Some(Tier::Detail);
+        }
+        if is_subsequence(query, &self.detail) {
+            return Some(Tier::DetailSubsequence);
         }
         None
     }
@@ -496,6 +507,12 @@ impl Launcher {
             position + 1,
             self.hits.len()
         );
+        // Two files can share a name; the folder tells them apart.
+        if let Target::File { path } = &candidate.target {
+            if let Some(folder) = path.parent() {
+                label.push_str(&format!(", in {}", folder.display()));
+            }
+        }
         if let Target::Action(action) = &candidate.target {
             if action.requires_confirmation() {
                 label.push_str(", asks for confirmation");
@@ -586,6 +603,16 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_application_is_found_by_its_desktop_entry_id() {
+        let apps = vec![app("org.example.Zephyr", "Weather", "Forecasts")];
+        let mut candidates = Vec::new();
+        AppProvider { apps: &apps }.candidates(&mut candidates);
+        let mut launcher = Launcher::new(candidates);
+        launcher.set_query("zephyr");
+        assert_eq!(titles(&launcher), vec!["Weather".to_string()]);
     }
 
     #[test]
@@ -760,8 +787,54 @@ mod tests {
             Some("Shut Down, Action, 2 of 2, asks for confirmation")
         );
         assert_eq!(launcher.accessible_label(2), None);
+        // Same file name in two folders: the labels differ by folder.
+        let files = Launcher::new(vec![
+            candidate(
+                "report.txt",
+                Target::File {
+                    path: "/home/u/Documents/report.txt".into(),
+                },
+            ),
+            candidate(
+                "report.txt",
+                Target::File {
+                    path: "/home/u/Downloads/report.txt".into(),
+                },
+            ),
+        ]);
+        assert_eq!(
+            files.accessible_label(0).as_deref(),
+            Some("report.txt, File, 1 of 2, in /home/u/Documents")
+        );
+        assert_eq!(
+            files.accessible_label(1).as_deref(),
+            Some("report.txt, File, 2 of 2, in /home/u/Downloads")
+        );
         launcher.set_query("zzz");
         assert_eq!(launcher.accessible_label(0), None);
+    }
+
+    #[test]
+    fn a_keyword_match_outranks_a_scattered_letter_match_in_a_comment() {
+        let candidates = vec![
+            Candidate {
+                title: "Files".into(),
+                subtitle: "Browse files and folders".into(),
+                keywords: String::new(),
+                target: Target::App { id: "files".into() },
+            },
+            Candidate {
+                title: "Network".into(),
+                subtitle: "Settings".into(),
+                keywords: "wifi wireless".into(),
+                target: Target::Panel {
+                    argument: "network",
+                },
+            },
+        ];
+        let mut launcher = Launcher::new(candidates);
+        launcher.set_query("wifi");
+        assert_eq!(launcher.selected_candidate().unwrap().title, "Network");
     }
 
     #[test]
@@ -774,7 +847,7 @@ mod tests {
         assert_eq!(single.status_text(), "1 result");
 
         let mut launcher = Launcher::new(PanelProvider.candidates_vec());
-        assert_eq!(launcher.status_text(), "8 results");
+        assert_eq!(launcher.status_text(), format!("{} results", PANELS.len()));
         // Matching is fuzzy over details too, so the exact count is not fixed
         // here. The status must still agree with the number of results.
         launcher.set_query("sound");

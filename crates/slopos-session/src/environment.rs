@@ -400,6 +400,35 @@ fn parse_color(text: &str) -> slopos_ui::foundation::color::Color {
     }
 }
 
+/// The UI scale Control Panels kept for the main display (`session=` in
+/// `ui-scale.conf`), when it is a factor the toolkit renders.
+pub fn saved_ui_scale() -> Option<u32> {
+    parse_ui_scale(&fs::read_to_string(user_dir()?.join("ui-scale.conf")).ok()?)
+}
+
+fn parse_ui_scale(text: &str) -> Option<u32> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("session=")?.parse::<u32>().ok())
+        .filter(|factor| (1..=4).contains(factor))
+}
+
+/// Export `SLOPOS_SCALE` from the kept choice so every app the session starts
+/// renders at it. A scale already in the environment (the person started the
+/// session with one) is left alone. Nothing kept is not an error.
+pub fn apply_ui_scale() {
+    if env::var_os("SLOPOS_SCALE").is_none() {
+        match saved_ui_scale() {
+            Some(factor) => set("SLOPOS_SCALE", factor.to_string()),
+            None => return,
+        }
+    }
+    // D-Bus activated programs (the portal's file chooser) start from the
+    // activation environment, which `configure` filled before this ran.
+    let _ = Command::new("dbus-update-activation-environment")
+        .args(["--systemd", "SLOPOS_SCALE"])
+        .status();
+}
+
 fn set(name: &str, value: impl AsRef<std::ffi::OsStr>) {
     // SAFETY (edition 2021): called before any other thread is started.
     env::set_var(name, value);
@@ -430,6 +459,18 @@ mod tests {
         assert_eq!(Appearance::parse("classic"), Appearance::Classic);
         assert_eq!(Appearance::parse("unknown"), Appearance::Platinum);
         assert_eq!(Appearance::parse(""), Appearance::Platinum);
+    }
+
+    #[test]
+    fn the_kept_ui_scale_is_the_session_line_when_it_is_a_rendered_factor() {
+        let kept = "# SLOPOS UI scale\noutput=eDP-1 scale=2\nsession=2\n";
+        assert_eq!(parse_ui_scale(kept), Some(2));
+        // Per-monitor lines alone, out of range, or garbage give nothing.
+        assert_eq!(parse_ui_scale("output=eDP-1 scale=2\n"), None);
+        assert_eq!(parse_ui_scale("session=0\n"), None);
+        assert_eq!(parse_ui_scale("session=9\n"), None);
+        assert_eq!(parse_ui_scale("session=two\n"), None);
+        assert_eq!(parse_ui_scale(""), None);
     }
 
     #[test]

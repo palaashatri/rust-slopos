@@ -48,6 +48,15 @@ const SETTLE_TIMER: u64 = 2;
 const SECOND: Duration = Duration::from_secs(1);
 /// Lets the window manager unmap this app's windows before the screen is read.
 const SETTLE: Duration = Duration::from_millis(250);
+/// When a hidden window is still on screen after [`SETTLE`], look again after
+/// this long, at most [`SETTLE_RETRIES`] times, then capture regardless.
+const SETTLE_RETRY: Duration = Duration::from_millis(100);
+const SETTLE_RETRIES: u32 = 20;
+const RESTORE_TIMER: u64 = 3;
+/// After asking for the app windows back, check this soon after that they
+/// are on screen, and ask again (at most [`RESTORE_RETRIES`] times) if not.
+const RESTORE_CHECK: Duration = Duration::from_millis(100);
+const RESTORE_RETRIES: u32 = 30;
 
 const ROOT_NODE: u64 = 0;
 const STATUS_NODE: u64 = 1;
@@ -142,7 +151,12 @@ pub struct ScreenshotApp {
     delay: Delay,
     phase: Phase,
     picker: Option<Picker>,
+    /// How many times the settle check found a hidden window still mapped.
+    settle_retries: u32,
     hidden: Vec<u32>,
+    /// Windows asked to come back and not yet seen on screen.
+    restoring: Vec<u32>,
+    restore_retries: u32,
     status: String,
     focused: Option<usize>,
     font: Font,
@@ -207,7 +221,10 @@ impl ScreenshotApp {
             delay: Delay::Immediate,
             phase: Phase::Idle,
             picker: None,
+            settle_retries: 0,
             hidden: Vec::new(),
+            restoring: Vec::new(),
+            restore_retries: 0,
             status: String::new(),
             focused: None,
             font: Font::system(13.0),
@@ -400,7 +417,11 @@ impl ScreenshotApp {
                 }
             }
             Mode::Screen | Mode::Region => {
+                // A restore check from the capture before this one must not
+                // show these windows again while this capture settles.
+                self.restoring.clear();
                 self.hidden = self.backend.hide_own_windows();
+                self.settle_retries = 0;
                 self.phase = Phase::Settling { mode: self.mode };
                 self.status = "Taking screenshot...".into();
                 control.start_timer(SETTLE, SETTLE_TIMER);
@@ -414,8 +435,15 @@ impl ScreenshotApp {
         let Phase::Settling { mode } = self.phase else {
             return;
         };
+        // The window manager may not have unmapped our windows yet. Look
+        // again shortly, so the picture never contains this app.
+        if self.settle_retries < SETTLE_RETRIES && self.backend.any_visible(&self.hidden) {
+            self.settle_retries += 1;
+            control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
+            return;
+        }
+        self.settle_retries = 0;
         let grab = self.backend.grab_screen();
-        self.restore_windows();
         self.phase = Phase::Idle;
         match grab {
             Err(error) => self.status = failure(&error),
@@ -426,15 +454,45 @@ impl ScreenshotApp {
             }
             Ok(screen) => self.save(&screen),
         }
+        // Resize first, then restore: asking a window manager to show a
+        // window while it is also being resized can leave it iconified.
+        self.restore_windows(control);
         self.sync();
         control.request_redraw();
     }
 
-    fn restore_windows(&mut self) {
+    fn restore_windows(&mut self, control: &mut Control) {
         if !self.hidden.is_empty() {
-            let windows = std::mem::take(&mut self.hidden);
-            self.backend.show_windows(&windows);
+            self.restoring = std::mem::take(&mut self.hidden);
+            self.restore_retries = 0;
+            self.backend.show_windows(&self.restoring);
+            control.start_timer(RESTORE_CHECK, RESTORE_TIMER);
         }
+    }
+
+    /// A window manager can drop a show request that races a resize or the
+    /// end of an iconify. Confirm the windows came back; if not, ask again.
+    fn restore_checked(&mut self, control: &mut Control) {
+        if self.restoring.is_empty() {
+            return;
+        }
+        // Only the windows still missing are asked again: one that came back
+        // must not hide the others that did not.
+        let backend = &mut self.backend;
+        let missing: Vec<u32> = self
+            .restoring
+            .iter()
+            .copied()
+            .filter(|&window| !backend.any_visible(&[window]))
+            .collect();
+        if missing.is_empty() || self.restore_retries >= RESTORE_RETRIES {
+            self.restoring.clear();
+            return;
+        }
+        self.restoring = missing;
+        self.restore_retries += 1;
+        self.backend.show_windows(&self.restoring);
+        control.start_timer(RESTORE_CHECK, RESTORE_TIMER);
     }
 
     fn save(&mut self, image: &RgbaImage) {
@@ -669,11 +727,12 @@ impl App for ScreenshotApp {
     fn event(&mut self, event: &Event, control: &mut Control) {
         match event {
             Event::CloseRequested => {
-                self.restore_windows();
+                self.restore_windows(control);
                 control.quit();
             }
             Event::Timer(id) if *id >= COUNTDOWN_TIMER_BASE => self.tick(*id, control),
             Event::Timer(SETTLE_TIMER) => self.settled(control),
+            Event::Timer(RESTORE_TIMER) => self.restore_checked(control),
             Event::KeyPressed {
                 key: Key::Escape, ..
             } if self.counting() => self.cancel_countdown(control),
@@ -882,6 +941,8 @@ mod tests {
         window: Result<RgbaImage, CaptureError>,
         screen_error: Option<CaptureError>,
         shown: ShownLog,
+        /// How many visibility checks still report a mapped window.
+        visible_checks: u32,
     }
 
     impl FakeBackend {
@@ -891,6 +952,7 @@ mod tests {
                 window: Ok(RgbaImage::from_pixel(40, 30, image::Rgba([1, 2, 3, 255]))),
                 screen_error: None,
                 shown: ShownLog::default(),
+                visible_checks: 0,
             }
         }
     }
@@ -913,6 +975,14 @@ mod tests {
 
         fn show_windows(&mut self, windows: &[u32]) {
             self.shown.borrow_mut().extend_from_slice(windows);
+        }
+
+        fn any_visible(&mut self, _windows: &[u32]) -> bool {
+            if self.visible_checks == 0 {
+                return false;
+            }
+            self.visible_checks -= 1;
+            true
         }
     }
 
@@ -1025,6 +1095,40 @@ mod tests {
         assert_eq!(app.phase, Phase::Idle);
         assert_eq!(saved_files(&dir).len(), 1);
         assert!(app.hidden.is_empty());
+    }
+
+    #[test]
+    fn the_grab_waits_until_the_hidden_windows_are_unmapped() {
+        let mut backend = FakeBackend::new(200, 100);
+        backend.visible_checks = 3;
+        let (mut app, dir) = app_with(backend);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Take Screenshot");
+        for _ in 0..3 {
+            timer(&mut app, SETTLE_TIMER);
+            assert_eq!(app.phase, Phase::Settling { mode: Mode::Screen });
+            assert!(saved_files(&dir).is_empty(), "captured while still mapped");
+        }
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(app.phase, Phase::Idle);
+        assert_eq!(saved_files(&dir).len(), 1);
+        assert_eq!(app.settle_retries, 0);
+    }
+
+    #[test]
+    fn a_window_that_never_unmaps_cannot_block_the_capture() {
+        let mut backend = FakeBackend::new(200, 100);
+        backend.visible_checks = u32::MAX;
+        let (mut app, dir) = app_with(backend);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Take Screenshot");
+        for _ in 0..SETTLE_RETRIES {
+            timer(&mut app, SETTLE_TIMER);
+            assert!(saved_files(&dir).is_empty());
+        }
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(app.phase, Phase::Idle, "gave up waiting after the bound");
+        assert_eq!(saved_files(&dir).len(), 1);
     }
 
     #[test]
@@ -1200,6 +1304,71 @@ mod tests {
         press(&mut app, &mut control, "Take Screenshot");
         assert_eq!(app.phase, Phase::Settling { mode: Mode::Screen });
         app.event(&Event::CloseRequested, &mut control);
+        assert_eq!(*shown.borrow(), vec![7]);
+    }
+
+    #[test]
+    fn windows_that_do_not_come_back_are_asked_again_a_bounded_number_of_times() {
+        let shown = ShownLog::default();
+        let mut backend = FakeBackend::new(200, 100);
+        backend.shown = shown.clone();
+        let (mut app, _dir) = app_with(backend);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Take Screenshot");
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(*shown.borrow(), vec![7], "asked once right away");
+        // The fake reports the window as not visible, like a dropped request.
+        for _ in 0..RESTORE_RETRIES + 5 {
+            timer(&mut app, RESTORE_TIMER);
+        }
+        assert_eq!(
+            shown.borrow().len(),
+            1 + RESTORE_RETRIES as usize,
+            "asks again only RESTORE_RETRIES times"
+        );
+        assert!(app.restoring.is_empty());
+    }
+
+    #[test]
+    fn a_new_capture_cancels_the_restore_checks_of_the_one_before() {
+        let shown = ShownLog::default();
+        let mut backend = FakeBackend::new(200, 100);
+        backend.shown = shown.clone();
+        let (mut app, _dir) = app_with(backend);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Take Screenshot");
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(
+            app.restoring,
+            vec![7],
+            "restore of the first capture pending"
+        );
+        // A second capture starts before the restore check fires.
+        press(&mut app, &mut control, "Take Screenshot");
+        assert!(app.restoring.is_empty(), "the old restore is dropped");
+        let before = shown.borrow().len();
+        timer(&mut app, RESTORE_TIMER);
+        assert_eq!(shown.borrow().len(), before, "no window shown mid-capture");
+    }
+
+    #[test]
+    fn windows_that_came_back_are_not_asked_again() {
+        let shown = ShownLog::default();
+        let mut backend = FakeBackend::new(200, 100);
+        backend.shown = shown.clone();
+        let (mut app, _dir) = app_with(backend);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Take Screenshot");
+        timer(&mut app, SETTLE_TIMER);
+        // visible on the check after the show request
+        app.backend = Box::new({
+            let mut b = FakeBackend::new(200, 100);
+            b.shown = shown.clone();
+            b.visible_checks = 1;
+            b
+        });
+        timer(&mut app, RESTORE_TIMER);
+        timer(&mut app, RESTORE_TIMER);
         assert_eq!(*shown.borrow(), vec![7]);
     }
 

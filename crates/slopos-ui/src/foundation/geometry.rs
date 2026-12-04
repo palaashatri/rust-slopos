@@ -58,6 +58,27 @@ impl FractionalScale {
         i32::try_from(scaled).unwrap_or(if scaled < 0 { i32::MIN } else { i32::MAX })
     }
 
+    /// The device size of a `width` x `height` logical area: the far edges
+    /// rounded like [`Self::device_rect`]. `None` for a zero or oversized area.
+    pub fn device_size(self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let rect = self.device_rect(Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        })?;
+        (rect.width > 0 && rect.height > 0).then_some((rect.width, rect.height))
+    }
+
+    /// The stroke thickness, in device pixels, of one logical pixel: the scale
+    /// rounded to the nearest pixel and never below 1.
+    pub fn stroke_width(self) -> u32 {
+        u32::try_from(self.device_coordinate(1).max(1)).unwrap_or(1)
+    }
+
     /// The device rectangle of a logical one. `None` when the far edge or a
     /// size does not fit in `i32` (malformed input), rather than wrapping.
     pub fn device_rect(self, rect: Rect) -> Option<Rect> {

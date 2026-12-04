@@ -547,6 +547,108 @@ fn parse_line(line: &str) -> Option<OutputConfig> {
     })
 }
 
+/// The UI scale a person chose per monitor. A monitor with no entry is on
+/// "Automatic", which follows what its reported size suggests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiScales {
+    /// `(output name, factor 1..=4)`.
+    pub outputs: Vec<(String, u32)>,
+    /// The factor the session exports as `SLOPOS_SCALE`; kept in step with
+    /// the main display each time a choice is kept or the layout is restored.
+    pub session: Option<u32>,
+}
+
+/// The largest factor the toolkit renders.
+pub const MAX_UI_SCALE: u32 = 4;
+
+impl UiScales {
+    /// The chosen factor for `name`, if any.
+    pub fn chosen(&self, name: &str) -> Option<u32> {
+        self.outputs
+            .iter()
+            .find(|(output, _)| output == name)
+            .map(|&(_, factor)| factor)
+    }
+
+    /// Choose `factor` (1..=4) for `name`, or `None` for Automatic.
+    pub fn set(&mut self, name: &str, factor: Option<u32>) {
+        self.outputs.retain(|(output, _)| output != name);
+        if let Some(factor) = factor.filter(|f| (1..=MAX_UI_SCALE).contains(f)) {
+            self.outputs.push((name.to_owned(), factor));
+        }
+    }
+}
+
+/// The factor in force for `output`: the chosen one, else its suggestion,
+/// else 1 (no usable physical size is never turned into a guess).
+pub fn effective_scale(output: &DisplayOutput, scales: &UiScales) -> u32 {
+    scales
+        .chosen(&output.name)
+        .or_else(|| output.suggested_scale())
+        .unwrap_or(1)
+        .clamp(1, MAX_UI_SCALE)
+}
+
+/// The factor the session should export: that of the main display, else of
+/// the first one that is on, else 1.
+pub fn session_scale(snapshot: &DisplaySnapshot, scales: &UiScales) -> u32 {
+    snapshot
+        .outputs
+        .iter()
+        .find(|o| o.primary && o.enabled)
+        .or_else(|| snapshot.outputs.iter().find(|o| o.enabled))
+        .map_or(1, |output| effective_scale(output, scales))
+}
+
+/// Save the scales (one line per chosen monitor, then the session factor).
+pub fn save_scales(path: &Path, scales: &UiScales) -> std::io::Result<()> {
+    let mut text = String::from("# SLOPOS UI scale; a monitor with no line is on Automatic\n");
+    for (name, factor) in &scales.outputs {
+        text.push_str(&format!("output={name} scale={factor}\n"));
+    }
+    if let Some(factor) = scales.session {
+        text.push_str(&format!("session={factor}\n"));
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, text)?;
+    std::fs::rename(partial, path)
+}
+
+/// Read saved scales; malformed or out-of-range lines are skipped.
+pub fn load_scales(path: &Path) -> UiScales {
+    let mut scales = UiScales::default();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return scales;
+    };
+    let factor = |value: &str| {
+        value
+            .parse::<u32>()
+            .ok()
+            .filter(|f| (1..=MAX_UI_SCALE).contains(f))
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(value) = line.strip_prefix("session=") {
+            scales.session = factor(value);
+            continue;
+        }
+        let field = |key: &str| {
+            line.split_whitespace()
+                .find_map(|part| part.strip_prefix(key)?.strip_prefix('='))
+        };
+        if let (Some(name), Some(value)) = (field("output"), field("scale")) {
+            if !name.is_empty() && name.len() <= 64 {
+                if let Some(value) = factor(value) {
+                    scales.set(name, Some(value));
+                }
+            }
+        }
+    }
+    scales
+}
+
 /// Saved configs for the outputs connected now; `None` when the saved
 /// layout is for a different set of monitors.
 pub fn saved_for(snapshot: &DisplaySnapshot, saved: &[OutputConfig]) -> Option<Vec<OutputConfig>> {
@@ -1024,6 +1126,42 @@ mod tests {
         let mut unknown = configs;
         unknown[0].name = "DP-9".into();
         assert!(super::plan(&snapshot, &unknown).is_err());
+    }
+
+    #[test]
+    fn ui_scale_is_chosen_per_monitor_saved_and_falls_back_to_the_suggestion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slopos/ui-scale.conf");
+        let snapshot = two_screens();
+        // Nothing chosen: the suggestion from the reported size, else 1.
+        let mut scales = UiScales::default();
+        for output in &snapshot.outputs {
+            assert_eq!(
+                effective_scale(output, &scales),
+                output.suggested_scale().unwrap_or(1).clamp(1, MAX_UI_SCALE)
+            );
+        }
+        // A choice wins; Automatic (None) removes it again.
+        let name = snapshot.outputs[0].name.clone();
+        scales.set(&name, Some(3));
+        assert_eq!(effective_scale(&snapshot.outputs[0], &scales), 3);
+        scales.set(&name, Some(9)); // out of range: treated as Automatic
+        assert_eq!(scales.chosen(&name), None);
+        scales.set(&name, Some(2));
+        scales.session = Some(session_scale(&snapshot, &scales));
+        save_scales(&path, &scales).unwrap();
+        // Read back what was written; hand-edited garbage is skipped.
+        assert_eq!(load_scales(&path), scales);
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("output=X scale=0\noutput= scale=2\nsession=99\nnonsense\n");
+        std::fs::write(&path, text).unwrap();
+        let reloaded = load_scales(&path);
+        assert_eq!(reloaded.outputs, scales.outputs);
+        assert_eq!(reloaded.session, None);
+        assert_eq!(
+            load_scales(&dir.path().join("missing")),
+            UiScales::default()
+        );
     }
 
     #[test]

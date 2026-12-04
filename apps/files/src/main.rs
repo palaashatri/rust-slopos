@@ -33,7 +33,7 @@ use slopos_ui::controls::list::{ListOutcome, ListView};
 use slopos_ui::controls::menu::{Menu, MenuBar, MenuBarOutcome, MenuItem, MenuOutcome};
 use slopos_ui::controls::range::ProgressBar;
 use slopos_ui::controls::text_field::{TextField, TextFieldOutcome};
-use slopos_ui::event::{AccessibilityRequest, Event, Key, Modifiers, PointerButton};
+use slopos_ui::event::{AccessibilityRequest, DropAction, Event, Key, Modifiers, PointerButton};
 use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::icons::IconLookup;
 use slopos_ui::image::Image;
@@ -329,6 +329,9 @@ struct PendingScan {
     started: bool,
 }
 
+/// Sign-in dialogs shown for one typed address before Files gives up.
+const MAX_SIGN_IN_ATTEMPTS: u8 = 3;
+
 /// What an open dialog is asking about.
 #[derive(Debug, Clone)]
 enum Pending {
@@ -338,6 +341,10 @@ enum Pending {
     ConfirmErase(Vec<TrashItem>),
     ConfirmEmpty,
     Message,
+    /// Asking which user to sign in as at this network location.
+    SignInUser(Location),
+    /// Asking for the password of `user` (empty: the address's own) there.
+    SignInPassword(Location, String),
 }
 
 /// A pointer press on a row that may become a drag. The sources are taken at
@@ -400,6 +407,9 @@ pub struct FilesApp {
     lister: network::Lister,
     /// The network request in flight, by sequence number.
     pending_remote: Option<(u64, Location)>,
+    /// Sign-in dialogs shown for the address being opened; reset when a new
+    /// address is typed, so a wrong password can't be retried forever.
+    sign_in_attempts: u8,
     /// Set while a network location is shown instead of a local folder.
     remote: Option<RemoteView>,
     watcher: Option<Arc<Watcher>>,
@@ -601,6 +611,7 @@ impl FilesApp {
             scanner,
             lister,
             pending_remote: None,
+            sign_in_attempts: 0,
             remote: None,
             watcher,
             pending_scan: None,
@@ -951,7 +962,10 @@ impl FilesApp {
     /// The location bar named a network address: list it on the network worker.
     fn request_network(&mut self, text: &str) {
         match Location::parse(text) {
-            Ok(location) => self.list_network(location),
+            Ok(location) => {
+                self.sign_in_attempts = 0;
+                self.list_network(location);
+            }
             Err(error) => self.set_status(error.to_string()),
         }
     }
@@ -959,8 +973,13 @@ impl FilesApp {
     /// Start listing `location`. Local scans still in flight are dropped so they
     /// cannot replace this view when they finish.
     fn list_network(&mut self, location: Location) {
+        self.list_network_with(location, None);
+    }
+
+    /// As [`Self::list_network`], signing in first when `credentials` are given.
+    fn list_network_with(&mut self, location: Location, credentials: Option<network::Credentials>) {
         let seq = self.serial.wrapping_add(1);
-        match self.lister.request(seq, location.clone()) {
+        match self.lister.request_with(seq, location.clone(), credentials) {
             Ok(()) => {
                 self.serial = seq;
                 self.pending_scan = None;
@@ -993,6 +1012,12 @@ impl FilesApp {
                 }
                 self.item_count_status();
             }
+            Err(
+                error @ (network::NetError::SignInRequired | network::NetError::SignInRejected),
+            ) if self.sign_in_attempts < MAX_SIGN_IN_ATTEMPTS => {
+                self.set_status(error.to_string());
+                self.ask_sign_in(location, &error);
+            }
             Err(error) => {
                 let text = error.to_string();
                 self.set_status(text.clone());
@@ -1000,6 +1025,49 @@ impl FilesApp {
             }
         }
         self.refresh_controls();
+    }
+
+    /// Ask for what the server wants: the user name first when the address has
+    /// none, then the password. The password field is masked, never copied and
+    /// not exposed to assistive technology; the answer goes to the network
+    /// worker and nowhere else.
+    fn ask_sign_in(&mut self, location: Location, error: &network::NetError) {
+        self.sign_in_attempts += 1;
+        let host = location.host.clone();
+        let retry = matches!(error, network::NetError::SignInRejected);
+        let (dialog, pending) = match location.user.clone() {
+            Some(user) => (
+                Dialog::new(
+                    DIALOG_ID,
+                    &format!("Sign in to {host}"),
+                    &if retry {
+                        format!("{error} Enter the password for {user} on {host} again.")
+                    } else {
+                        format!("{host} asks you to sign in. Enter the password for {user}.")
+                    },
+                    &["Cancel", "Sign In"],
+                )
+                .with_secret_field("Password"),
+                Pending::SignInPassword(location, user),
+            ),
+            None => (
+                Dialog::new(
+                    DIALOG_ID,
+                    &format!("Sign in to {host}"),
+                    &if retry {
+                        format!("{error} Enter the user name for {host}.")
+                    } else {
+                        format!("{host} asks you to sign in. Enter your user name.")
+                    },
+                    &["Cancel", "Next"],
+                )
+                .with_field("User name", ""),
+                Pending::SignInUser(location),
+            ),
+        };
+        let mut dialog = dialog;
+        dialog.layout(self.window);
+        self.dialog = Some((dialog, pending));
     }
 
     fn request(&mut self, path: PathBuf, mode: Navigation) {
@@ -1532,6 +1600,33 @@ impl FilesApp {
             Pending::ConfirmDelete(paths) if index == 1 => self.start(Operation::Delete(paths)),
             Pending::ConfirmErase(items) if index == 1 => self.start(Operation::Erase(items)),
             Pending::ConfirmEmpty if index == 1 => self.start(Operation::EmptyTrash),
+            Pending::SignInUser(location) if index == 1 => {
+                let user = text.unwrap_or_default();
+                let user = user.trim();
+                if user.is_empty() {
+                    self.set_status("Sign-in cancelled: no user name was entered.");
+                } else {
+                    let mut dialog = Dialog::new(
+                        DIALOG_ID,
+                        &format!("Sign in to {}", location.host),
+                        &format!("Enter the password for {user} on {}.", location.host),
+                        &["Cancel", "Sign In"],
+                    )
+                    .with_secret_field("Password");
+                    dialog.layout(self.window);
+                    self.dialog =
+                        Some((dialog, Pending::SignInPassword(location, user.to_owned())));
+                }
+            }
+            Pending::SignInPassword(location, user) if index == 1 => {
+                // The text moves into a type that wipes itself and never
+                // prints; the dialog (and its field) is already gone.
+                let credentials = network::Credentials::new(&user, text.unwrap_or_default());
+                self.list_network_with(location, Some(credentials));
+            }
+            Pending::SignInUser(_) | Pending::SignInPassword(..) => {
+                self.set_status("Sign-in cancelled.");
+            }
             _ => {}
         }
     }
@@ -1791,16 +1886,73 @@ impl FilesApp {
         place.path.clone().map(|path| (place.name.clone(), path))
     }
 
+    /// Where a drop from another program's window at `(x, y)` would go: a
+    /// folder row or place under the pointer, else the folder on screen.
+    /// Trash and network views take no drops.
+    fn external_drop_dest(&self, x: i32, y: i32) -> Result<(String, PathBuf), &'static str> {
+        if self.in_trash {
+            return Err(
+                "Files can't be dropped into the Trash view. Drag them onto Trash instead.",
+            );
+        }
+        if self.remote.is_some() {
+            return Err("Network locations are read-only; nothing can be dropped here.");
+        }
+        if let Some(target) = self.drop_target(x, y) {
+            return Ok(target);
+        }
+        if self.list.row_at(x, y).is_some() {
+            return Err("Drop onto a folder, or onto empty space to use this folder.");
+        }
+        let current = self.state.current.clone();
+        let name = current.file_name().map_or_else(
+            || current.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Ok((name, current))
+    }
+
+    /// Files dropped from another program (the desktop, another Files window).
+    /// Each path is checked here, because the sender is not trusted; the copy
+    /// or move is the same transactional operation as Paste, so an existing
+    /// name asks Skip / Keep Both / Replace and permission errors are shown.
+    fn external_drop(&mut self, paths: &[PathBuf], x: i32, y: i32, action: DropAction) {
+        if self.dialog.is_some() || self.running.is_some() {
+            return self.set_status("Finish what Files is doing first, then drop again.");
+        }
+        let (_, dest) = match self.external_drop_dest(x, y) {
+            Ok(target) => target,
+            Err(message) => return self.set_status(message),
+        };
+        let sources: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| path.is_absolute() && std::fs::symlink_metadata(path).is_ok())
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            return self.set_status("Nothing dropped: those items no longer exist.");
+        }
+        let action = match action {
+            DropAction::Move => dnd::Action::Move,
+            DropAction::Copy => dnd::Action::Copy,
+        };
+        self.drop_onto(&sources, dest, action);
+    }
+
     fn finish_drag(&mut self, x: i32, y: i32, shift: bool, sources: &[PathBuf]) {
         let Some((_, dest)) = self.drop_target(x, y) else {
             return self.set_status("Nothing dropped: drop onto a folder or a place.");
         };
-        let is_dir = dest.is_dir();
         let action = if shift {
             dnd::Action::Move
         } else {
             dnd::Action::Copy
         };
+        self.drop_onto(sources, dest, action);
+    }
+
+    fn drop_onto(&mut self, sources: &[PathBuf], dest: PathBuf, action: dnd::Action) {
+        let is_dir = dest.is_dir();
         match dnd::plan(sources, &dest, is_dir, action) {
             Ok(drop) => {
                 // The same transactional copy or move as Copy and Paste: its
@@ -1970,6 +2122,30 @@ impl FilesApp {
     }
 
     fn handle(&mut self, event: &Event, control: &mut Control) {
+        match event {
+            Event::FileDragOver { x, y } => {
+                return match self.external_drop_dest(*x, *y) {
+                    Ok((name, _)) => self.set_status(format!("Drop to put the items in “{name}”.")),
+                    Err(message) => self.set_status(message),
+                };
+            }
+            Event::FileDragLeft => {
+                return if self.remote.is_some() || self.in_trash {
+                    self.set_status("")
+                } else {
+                    self.item_count_status()
+                };
+            }
+            Event::FilesDropped {
+                paths,
+                x,
+                y,
+                action,
+            } => {
+                return self.external_drop(paths, *x, *y, *action);
+            }
+            _ => {}
+        }
         if let Some((dialog, _)) = &mut self.dialog {
             match dialog.handle(event) {
                 DialogOutcome::Chosen { index, text } => {
@@ -2593,7 +2769,9 @@ fn main() {
         return;
     }
     let slot = app.slot.clone();
-    let options = WindowOptions::new("Files", "slopos-files", WIDTH, HEIGHT);
+    let mut options = WindowOptions::new("Files", "slopos-files", WIDTH, HEIGHT);
+    // Files dragged in from the desktop or another window (XDND).
+    options.accept_file_drops = true;
     if let Err(error) = platform::run(options, app, move |proxy| {
         if let Ok(mut guard) = slot.lock() {
             *guard = Some(proxy.clone());
@@ -3267,6 +3445,106 @@ mod tests {
     }
 
     #[test]
+    fn files_dropped_from_another_window_are_copied_checked_and_never_overwrite_silently() {
+        let dir = fixture();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("from-desktop.txt"), b"d").unwrap();
+        std::fs::write(outside.path().join("a.txt"), b"other a").unwrap();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let mut control = Control::default();
+        let drop = |paths: Vec<PathBuf>, x, y, action| Event::FilesDropped {
+            paths,
+            x,
+            y,
+            action,
+        };
+        // Over empty space the folder on screen takes the copy; the source stays.
+        let (x, y) = (app.window.0 as i32 - 20, app.window.1 as i32 - 20);
+        app.event(
+            &drop(
+                vec![outside.path().join("from-desktop.txt")],
+                x,
+                y,
+                DropAction::Copy,
+            ),
+            &mut control,
+        );
+        settle(&mut app);
+        assert!(dir.path().join("from-desktop.txt").exists());
+        assert!(outside.path().join("from-desktop.txt").exists());
+        // A name that exists asks (Skip / Keep Both / Replace); nothing is lost.
+        app.event(
+            &drop(vec![outside.path().join("a.txt")], x, y, DropAction::Copy),
+            &mut control,
+        );
+        settle(&mut app);
+        assert!(
+            matches!(app.dialog, Some((_, Pending::Conflict(_)))),
+            "{:?}",
+            app.status
+        );
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"a");
+        app.dialog = None;
+        // A folder row takes the drop into that folder; a move removes the source.
+        let folder = app
+            .rows
+            .iter()
+            .position(|row| row.name == "Folder")
+            .unwrap();
+        let rect = app.list.row_rect(folder);
+        app.event(
+            &drop(
+                vec![outside.path().join("a.txt")],
+                rect.x + 40,
+                rect.y + 10,
+                DropAction::Move,
+            ),
+            &mut control,
+        );
+        settle(&mut app);
+        assert_eq!(
+            std::fs::read(dir.path().join("Folder/a.txt")).unwrap(),
+            b"other a"
+        );
+        assert!(!outside.path().join("a.txt").exists());
+        // The sender is not trusted: relative and vanished paths are refused.
+        app.event(
+            &drop(
+                vec![
+                    PathBuf::from("relative.txt"),
+                    outside.path().join("gone.txt"),
+                ],
+                x,
+                y,
+                DropAction::Copy,
+            ),
+            &mut control,
+        );
+        assert!(app.status.contains("Nothing dropped"), "{}", app.status);
+        // Dropping into Trash or a network view is refused with the reason.
+        app.in_trash = true;
+        app.event(
+            &drop(
+                vec![outside.path().join("from-desktop.txt")],
+                x,
+                y,
+                DropAction::Copy,
+            ),
+            &mut control,
+        );
+        assert!(app.status.contains("Trash"), "{}", app.status);
+        app.in_trash = false;
+        // Hover feedback names the destination.
+        app.event(&Event::FileDragOver { x, y }, &mut control);
+        assert!(
+            app.status.starts_with("Drop to put the items in"),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
     fn icon_view_requests_a_thumbnail_and_shows_it_once_made() {
         let dir = fixture();
         std::fs::write(
@@ -3645,7 +3923,44 @@ mod tests {
         app.pending_remote = Some((8, location.clone()));
         app.apply_network((8, location, Err(network::NetError::SignInRequired)));
         assert!(app.status.contains("Sign-in is required"), "{}", app.status);
-        assert!(app.dialog.is_some());
+        assert!(app.rows.len() == 5);
+        // The address has no user: Files asks for one, then for the password.
+        let (dialog, pending) = app.dialog.take().expect("a sign-in dialog opens");
+        assert!(matches!(pending, Pending::SignInUser(_)), "{pending:?}");
+        assert!(dialog.field_text().is_some());
+        app.dialog_choice(pending, 1, Some("  alice ".into()));
+        let (dialog, pending) = app.dialog.take().expect("the password is asked next");
+        let Pending::SignInPassword(asked, user) = pending.clone() else {
+            panic!("expected the password step, got {pending:?}");
+        };
+        assert_eq!(user, "alice");
+        // The password field is masked and exposed to assistive technology as one.
+        assert!(dialog
+            .accessibility_nodes()
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::PasswordInput));
+        // Cancel sends nothing.
+        app.dialog_choice(pending.clone(), 0, None);
+        assert!(app.pending_remote.is_none());
+        assert!(app.status.contains("cancelled"), "{}", app.status);
+        // Sign In hands the credentials to the network worker.
+        app.dialog_choice(pending, 1, Some("hunter2".into()));
+        assert!(app.pending_remote.is_some());
+        assert!(app.status.contains("Connecting"), "{}", app.status);
+        assert_eq!(asked.host, "nas.example");
+        // A rejected password asks again, with the reason, but only so often.
+        let seq = app.pending_remote.as_ref().unwrap().0;
+        app.apply_network((seq, asked.clone(), Err(network::NetError::SignInRejected)));
+        // The address named no user, so the user is asked again too: the name
+        // may be what the server refused.
+        let (dialog, pending) = app.dialog.take().expect("asked again");
+        assert!(matches!(pending, Pending::SignInUser(_)), "{pending:?}");
+        assert!(dialog.field_text().is_some());
+        app.sign_in_attempts = MAX_SIGN_IN_ATTEMPTS;
+        app.pending_remote = Some((seq + 1, asked.clone()));
+        app.apply_network((seq + 1, asked, Err(network::NetError::SignInRejected)));
+        let (_, pending) = app.dialog.take().expect("a message at the limit");
+        assert!(matches!(pending, Pending::Message), "{pending:?}");
         assert_eq!(app.rows.len(), 5);
         // Going to a local folder leaves the network view.
         app.dialog = None;
