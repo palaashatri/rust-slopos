@@ -88,7 +88,7 @@ grab "$WORK/base.png"
 xdotool key ctrl+F3
 sleep 1
 grab "$WORK/label.png"
-n=$(differs "$WORK/base.png" "$WORK/label.png")
+n=$(differs "$WORK/base.png" "$WORK/label.png") || exit 1
 [ "$n" -gt 100 ]
 check "Ctrl+F3 shows a label above the Dock ($n pixels differ)" $?
 [ -n "$OUT" ] && import -window root "$OUT/dock-keyboard-label.png"
@@ -96,7 +96,7 @@ check "Ctrl+F3 shows a label above the Dock ($n pixels differ)" $?
 xdotool key Up
 sleep 1
 grab "$WORK/previews.png"
-n2=$(differs "$WORK/label.png" "$WORK/previews.png")
+n2=$(differs "$WORK/label.png" "$WORK/previews.png") || exit 1
 [ "$n2" -gt 1000 ]
 check "Up opens the window previews ($n2 more pixels differ)" $?
 [ -n "$OUT" ] && import -window root "$OUT/dock-keyboard-previews.png"
@@ -110,7 +110,7 @@ active=$(xdotool getactivewindow 2>/dev/null)
 [ "$((active))" -eq "$lower" ]
 check "Right, Return raises the second window (active $active, wanted $lower)" $?
 grab "$WORK/after.png"
-n3=$(differs "$WORK/base.png" "$WORK/after.png")
+n3=$(differs "$WORK/base.png" "$WORK/after.png") || exit 1
 [ "$n3" -lt 200 ]
 check "the label and previews are gone after Return ($n3 pixels differ)" $?
 
@@ -119,7 +119,7 @@ sleep 1
 xdotool key Escape
 sleep 1
 grab "$WORK/escaped.png"
-n4=$(differs "$WORK/base.png" "$WORK/escaped.png")
+n4=$(differs "$WORK/base.png" "$WORK/escaped.png") || exit 1
 [ "$n4" -lt 200 ]
 check "Ctrl+F3 then Escape leaves and removes the label ($n4 pixels differ)" $?
 
@@ -128,14 +128,14 @@ sleep 1
 xdotool key Menu
 sleep 1
 grab "$WORK/menu.png"
-n5=$(differs "$WORK/base.png" "$WORK/menu.png")
+n5=$(differs "$WORK/base.png" "$WORK/menu.png") || exit 1
 [ "$n5" -gt 200 ]
 check "the Menu key opens the context menu ($n5 pixels differ)" $?
 [ -n "$OUT" ] && import -window root "$OUT/dock-keyboard-menu.png"
 xdotool key Escape
 sleep 1
 grab "$WORK/menu-closed.png"
-n6=$(differs "$WORK/base.png" "$WORK/menu-closed.png")
+n6=$(differs "$WORK/base.png" "$WORK/menu-closed.png") || exit 1
 [ "$n6" -lt 200 ]
 check "Escape closes the menu ($n6 pixels differ)" $?
 
