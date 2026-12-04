@@ -12,6 +12,8 @@
 mod autohide;
 mod model;
 mod pins;
+mod preview;
+mod thumbs;
 mod windows;
 
 use std::collections::HashMap;
@@ -60,6 +62,8 @@ const fn rgb(red: u8, green: u8, blue: u8) -> Color {
 const ROOT_NODE: u64 = 1;
 /// The right-click menu's popup.
 const MENU_POPUP: u64 = 1;
+/// The window previews' popup.
+const PREVIEW_POPUP: u64 = 3;
 /// The menu's accessibility id. Its items are derived from it, so it must not
 /// be the root (1) or a tile (100 and up).
 const MENU_NODE: u64 = 2;
@@ -84,6 +88,20 @@ struct Dock {
     font: Font,
     auto: AutoHide,
     menu: Menu,
+    hover: preview::Hover,
+    /// The open window previews, if any.
+    preview: Option<Preview>,
+    /// Thumbnail pictures by window id; `None` while loading or unavailable.
+    thumb_images: HashMap<u32, Option<Image>>,
+    thumbs: Option<thumbs::Requests>,
+}
+
+/// The windows shown in the previews popover, top-most first.
+struct Preview {
+    tile: usize,
+    windows: Vec<model::Window>,
+    layout: preview::Layout,
+    hovered: Option<usize>,
 }
 
 impl Dock {
@@ -105,6 +123,10 @@ impl Dock {
             font: Font::system(18.0).bold(),
             auto: AutoHide::new(autohide),
             menu: Menu::new(MENU_NODE, Vec::new()),
+            hover: preview::Hover::new(),
+            preview: None,
+            thumb_images: HashMap::new(),
+            thumbs: None,
         };
         dock.rebuild();
         dock
@@ -281,7 +303,211 @@ impl Dock {
         }
     }
 
+    fn apply_preview(&mut self, effect: preview::Effect, control: &mut Control) {
+        match effect {
+            preview::Effect::None => {}
+            preview::Effect::Schedule(delay, id) => control.start_timer(delay, id),
+            preview::Effect::Show(tile) => self.show_preview(tile, control),
+            preview::Effect::Hide => self.hide_preview(control),
+        }
+    }
+
+    /// Opens (or moves) the previews popover above `tile`.
+    fn show_preview(&mut self, tile: usize, control: &mut Control) {
+        let Some(item) = self.items.get(tile) else {
+            return;
+        };
+        // Top-most window first.
+        let windows: Vec<model::Window> = item
+            .windows
+            .iter()
+            .rev()
+            .take(preview::MAX_THUMBNAILS)
+            .cloned()
+            .collect();
+        if windows.is_empty() {
+            return;
+        }
+        let layout = preview::layout_within(windows.len(), self.screen.0.saturating_sub(8));
+        let tile_rect = self.tile_bounds(tile);
+        let rect = Rect {
+            x: tile_rect.x + TILE as i32 / 2 - layout.size.0 as i32 / 2,
+            y: -(layout.size.1 as i32) - 4,
+            width: layout.size.0,
+            height: layout.size.1,
+        };
+        if self.preview.is_none() {
+            let effect = self.auto.hold(true);
+            self.apply(effect, control);
+        }
+        if let Some(requests) = &self.thumbs {
+            let bounds = (preview::THUMB.0 * self.scale, preview::THUMB.1 * self.scale);
+            requests.ask(windows.iter().map(|window| window.id).collect(), bounds);
+        }
+        // Pictures from an earlier showing are replaced when the new ones land.
+        self.thumb_images
+            .retain(|id, _| windows.iter().any(|w| w.id == *id));
+        self.preview = Some(Preview {
+            tile,
+            windows,
+            layout,
+            hovered: None,
+        });
+        control.open_popup(PREVIEW_POPUP, rect, false);
+        control.request_redraw();
+    }
+
+    fn hide_preview(&mut self, control: &mut Control) {
+        if self.preview.take().is_none() {
+            return;
+        }
+        control.close_popup(PREVIEW_POPUP);
+        self.thumb_images.clear();
+        if !self.menu.is_open() {
+            let effect = self.auto.hold(false);
+            self.apply(effect, control);
+        }
+    }
+
+    /// Closes the previews at once and forgets any pending open or close.
+    fn dismiss_preview(&mut self, control: &mut Control) {
+        let effect = self.hover.dismiss();
+        self.apply_preview(effect, control);
+        self.hide_preview(control);
+    }
+
+    /// Pictures that the thumbnail worker has finished.
+    fn collect_thumbs(&mut self) -> bool {
+        let Some(requests) = &self.thumbs else {
+            return false;
+        };
+        let mut changed = false;
+        for (window, thumb) in requests.collect() {
+            let shown = self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.windows.iter().any(|w| w.id == window));
+            if !shown {
+                continue;
+            }
+            let image = thumb.and_then(|t| Image::from_rgba(t.width, t.height, t.rgba).ok());
+            self.thumb_images.insert(window, image);
+            changed = true;
+        }
+        changed
+    }
+
+    fn handle_preview_popup(&mut self, event: &Event, control: &mut Control) {
+        // Any pointer activity in the popover means the pointer is in it, even
+        // when it arrived without moving (the toolkit sends no enter event).
+        if !matches!(event, Event::PointerLeft) {
+            let effect = self.hover.popup_entered();
+            self.apply_preview(effect, control);
+        }
+        match event {
+            Event::PointerMoved { x, y } => {
+                let effect = self.hover.popup_entered();
+                self.apply_preview(effect, control);
+                if let Some(preview) = &mut self.preview {
+                    let hovered = preview::hit(&preview.layout, *x, *y);
+                    if hovered != preview.hovered {
+                        preview.hovered = hovered;
+                        control.request_redraw();
+                    }
+                }
+            }
+            Event::PointerLeft => {
+                let effect = self.hover.popup_left();
+                self.apply_preview(effect, control);
+                if let Some(preview) = &mut self.preview {
+                    if preview.hovered.take().is_some() {
+                        control.request_redraw();
+                    }
+                }
+            }
+            Event::PointerReleased { x, y, button } => {
+                let target = self.preview.as_ref().and_then(|preview| {
+                    preview::hit(&preview.layout, *x, *y).map(|i| preview.windows[i].id)
+                });
+                let Some(window) = target else { return };
+                let result = match button {
+                    PointerButton::Primary => windows::activate(window),
+                    PointerButton::Middle => windows::close(window),
+                    _ => return,
+                };
+                if let Err(error) = result {
+                    log::warn!("Dock cannot reach window {window}: {error}");
+                }
+                self.dismiss_preview(control);
+            }
+            _ => {}
+        }
+    }
+
+    fn paint_preview(&self, surface: &RasterSurface) {
+        let Some(preview) = &self.preview else { return };
+        let width = surface.logical_width();
+        let height = surface.logical_height();
+        let _ = surface.clear(BODY);
+        let _ = surface.stroke_rect(
+            Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            Color::BLACK,
+        );
+        let font = Font::system(12.0);
+        for (index, (window, cell)) in preview
+            .windows
+            .iter()
+            .zip(&preview.layout.cells)
+            .enumerate()
+        {
+            if preview.hovered == Some(index) {
+                let _ = surface.fill_rect(
+                    Rect {
+                        x: cell.x - 4,
+                        y: cell.y - 4,
+                        width: cell.width + 8,
+                        height: cell.height + preview::TITLE_HEIGHT + 8,
+                    },
+                    HOVER_TILE,
+                );
+            }
+            let _ = surface.fill_rect(*cell, SHADOW);
+            match self.thumb_images.get(&window.id) {
+                Some(Some(image)) => {
+                    let (iw, ih) = (image.width() / self.scale, image.height() / self.scale);
+                    let x = cell.x + (cell.width as i32 - iw as i32) / 2;
+                    let y = cell.y + (cell.height as i32 - ih as i32) / 2;
+                    let _ = surface.draw_image_scaled(image, x, y, iw, ih);
+                }
+                other => {
+                    let text = if other.is_none() {
+                        "Loading..."
+                    } else {
+                        "No preview"
+                    };
+                    let _ = surface.draw_text(text, cell.x + 8, cell.y + 8, &font, LIGHT);
+                }
+            }
+            let title = preview::fit_text(&window.title, &font, cell.width);
+            let _ = surface.draw_text(
+                &title,
+                cell.x,
+                cell.y + cell.height as i32 + 3,
+                &font,
+                Color::BLACK,
+            );
+        }
+    }
+
     fn apply_updates(&mut self, control: &mut Control) {
+        if self.collect_thumbs() {
+            control.request_redraw();
+        }
         let mut latest = None;
         while let Ok(snapshot) = self.updates.try_recv() {
             latest = Some(snapshot);
@@ -291,6 +517,25 @@ impl Dock {
         let had_separator = self.has_separator();
         self.snapshot = snapshot;
         self.rebuild();
+        // Previews of windows that are gone, or of a tile that moved, close.
+        let stale = self.preview.as_ref().is_some_and(|preview| {
+            let current: Vec<u32> = self
+                .items
+                .get(preview.tile)
+                .map(|item| {
+                    item.windows
+                        .iter()
+                        .rev()
+                        .take(preview::MAX_THUMBNAILS)
+                        .map(|w| w.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            current != preview.windows.iter().map(|w| w.id).collect::<Vec<_>>()
+        });
+        if stale {
+            self.dismiss_preview(control);
+        }
         if self.items.len() != had || self.has_separator() != had_separator {
             control.set_geometry(self.current_geometry());
         }
@@ -317,10 +562,20 @@ impl App for Dock {
                     self.hovered = hovered;
                     control.request_redraw();
                 }
+                let effect = match hovered {
+                    Some(tile) => {
+                        let windows = !self.items[tile].windows.is_empty();
+                        self.hover.tile_entered(tile, windows)
+                    }
+                    None => self.hover.tile_left(),
+                };
+                self.apply_preview(effect, control);
             }
             Event::PointerLeft => {
                 let effect = self.auto.pointer_left();
                 self.apply(effect, control);
+                let effect = self.hover.tile_left();
+                self.apply_preview(effect, control);
                 if self.hovered.take().is_some() || self.pressed.take().is_some() {
                     control.request_redraw();
                 }
@@ -329,6 +584,7 @@ impl App for Dock {
                 // A press on the reveal strip shows the Dock first.
                 let effect = self.auto.pointer_moved();
                 self.apply(effect, control);
+                self.dismiss_preview(control);
                 if self.menu.is_open() {
                     // A press on the Dock dismisses its menu, as one anywhere else does.
                     self.close_menu(control);
@@ -343,9 +599,16 @@ impl App for Dock {
                     control.request_redraw();
                 }
             }
+            Event::Timer(id) if *id >= preview::TIMER_BASE => {
+                let effect = self.hover.timer(*id);
+                self.apply_preview(effect, control);
+            }
             Event::Timer(id) => {
                 let effect = self.auto.timer(*id);
                 self.apply(effect, control);
+            }
+            Event::Popup { id, event } if *id == PREVIEW_POPUP => {
+                self.handle_preview_popup(event, control);
             }
             Event::Popup { id, event } if *id == MENU_POPUP => {
                 self.handle_menu(event, control);
@@ -384,6 +647,8 @@ impl App for Dock {
     fn paint_popup(&mut self, id: u64, surface: &RasterSurface) {
         if id == MENU_POPUP {
             let _ = self.menu.paint(surface);
+        } else if id == PREVIEW_POPUP {
+            self.paint_preview(surface);
         }
     }
 
@@ -610,7 +875,9 @@ fn main() {
     let scale = platform::scale_from_environment().factor();
     let logical_screen = (screen.0 / scale, screen.1 / scale);
     let (sender, receiver) = mpsc::channel();
-    let dock = Dock::new(receiver, logical_screen, prefs::autohide());
+    let (thumb_requests, thumb_worker) = thumbs::channel();
+    let mut dock = Dock::new(receiver, logical_screen, prefs::autohide());
+    dock.thumbs = Some(thumb_requests);
     let geometry = dock.current_geometry();
     let mut options = WindowOptions::new("SLOPOS Dock", APP_ID, geometry.width, geometry.height);
     options.kind = WindowKind::Dock {
@@ -620,6 +887,10 @@ fn main() {
     options.resizable = false;
     options.position = Some((geometry.x, geometry.y));
     let result = platform::run(options, dock, move |proxy| {
+        let thumb_proxy = proxy.clone();
+        if let Err(error) = thumb_worker.spawn(move || thumb_proxy.wake()) {
+            log::warn!("Dock cannot take window previews: {error}");
+        }
         let watch = windows::watch(APP_ID, move |snapshot| {
             if sender.send(snapshot).is_ok() {
                 proxy.wake();
@@ -674,6 +945,10 @@ mod tests {
             font: Font::system(18.0).bold(),
             auto: AutoHide::new(false),
             menu: Menu::new(MENU_NODE, Vec::new()),
+            hover: preview::Hover::new(),
+            preview: None,
+            thumb_images: HashMap::new(),
+            thumbs: None,
         };
         dock.rebuild();
         dock
@@ -770,6 +1045,174 @@ mod tests {
             .expect("the saved preference");
         assert!(saved.contains("autohide = true"), "{saved:?}");
         std::fs::remove_dir_all(&config).ok();
+    }
+
+    fn open_previews(dock: &mut Dock, tile: usize, control: &mut Control) {
+        let at = dock.tile_bounds(tile);
+        dock.event(
+            &Event::PointerMoved {
+                x: at.x + 5,
+                y: at.y + 5,
+            },
+            control,
+        );
+        let (delay, id) = *control
+            .timer_requests()
+            .last()
+            .expect("hovering a tile with windows starts the open timer");
+        assert_eq!(delay, preview::OPEN_DELAY);
+        dock.event(&Event::Timer(id), control);
+    }
+
+    #[test]
+    fn resting_on_a_running_tile_opens_previews_above_it_and_holds_auto_hide() {
+        let mut dock = dock(
+            vec![app("a")],
+            vec![window(2, "A"), window(3, "A"), window(4, "Other")],
+        );
+        dock.auto = AutoHide::new(true);
+        let mut control = Control::default();
+        // Reveal the Dock first, as the pointer reaching it does.
+        dock.event(&Event::PointerMoved { x: 10, y: 1 }, &mut control);
+        open_previews(&mut dock, 0, &mut control);
+        let preview = dock.preview.as_ref().expect("previews are open");
+        // Top-most window first.
+        assert_eq!(
+            preview.windows.iter().map(|w| w.id).collect::<Vec<_>>(),
+            [3, 2]
+        );
+        let opened = control
+            .popup_requests()
+            .iter()
+            .find_map(|request| match request {
+                platform::PopupRequest::Open { id, rect, grab } if *id == PREVIEW_POPUP => {
+                    Some((*rect, *grab))
+                }
+                _ => None,
+            })
+            .expect("the popup was opened");
+        assert!(opened.0.y < 0, "above the Dock");
+        assert!(!opened.1, "previews never grab the pointer");
+        assert_eq!(opened.0.width, preview.layout.size.0);
+        // Moving off the Dock closes them after the grace period only.
+        dock.event(&Event::PointerLeft, &mut control);
+        assert!(dock.preview.is_some());
+        let (delay, id) = *control.timer_requests().last().unwrap();
+        assert_eq!(delay, preview::CLOSE_DELAY);
+        dock.event(&Event::Timer(id), &mut control);
+        assert!(dock.preview.is_none());
+        assert!(control
+            .popup_requests()
+            .iter()
+            .any(|r| matches!(r, platform::PopupRequest::Close { id } if *id == PREVIEW_POPUP)));
+    }
+
+    #[test]
+    fn a_tile_without_windows_starts_no_preview_timer() {
+        let mut dock = dock(vec![app("a"), app("b")], vec![window(2, "A")]);
+        let mut control = Control::default();
+        let at = dock.tile_bounds(1);
+        dock.event(
+            &Event::PointerMoved {
+                x: at.x + 5,
+                y: at.y + 5,
+            },
+            &mut control,
+        );
+        assert!(control.timer_requests().is_empty());
+        assert!(dock.preview.is_none());
+    }
+
+    #[test]
+    fn crossing_into_the_popup_keeps_it_and_a_click_on_a_thumbnail_closes_it() {
+        let mut dock = dock(vec![app("a")], vec![window(2, "A"), window(3, "A")]);
+        let mut control = Control::default();
+        open_previews(&mut dock, 0, &mut control);
+        dock.event(&Event::PointerLeft, &mut control);
+        let close = control.timer_requests().last().unwrap().1;
+        let cell = dock.preview.as_ref().unwrap().layout.cells[1];
+        let (x, y) = (cell.x + 4, cell.y + 4);
+        dock.event(
+            &Event::Popup {
+                id: PREVIEW_POPUP,
+                event: Box::new(Event::PointerMoved { x, y }),
+            },
+            &mut control,
+        );
+        assert_eq!(dock.preview.as_ref().unwrap().hovered, Some(1));
+        dock.event(&Event::Timer(close), &mut control);
+        assert!(dock.preview.is_some(), "closed with the pointer over it");
+        // The window manager is not reachable in a test, so only the closing
+        // after the click is checked here; the live check covers the raise.
+        dock.event(
+            &Event::Popup {
+                id: PREVIEW_POPUP,
+                event: Box::new(Event::PointerReleased {
+                    x,
+                    y,
+                    button: PointerButton::Primary,
+                }),
+            },
+            &mut control,
+        );
+        assert!(dock.preview.is_none());
+    }
+
+    #[test]
+    fn a_press_on_the_dock_or_a_changed_window_list_closes_the_previews() {
+        let mut dock = dock(vec![app("a")], vec![window(2, "A"), window(3, "A")]);
+        let mut control = Control::default();
+        open_previews(&mut dock, 0, &mut control);
+        dock.event(
+            &Event::PointerPressed {
+                x: 10,
+                y: 10,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert!(dock.preview.is_none());
+        open_previews(&mut dock, 0, &mut control);
+        let (sender, receiver) = mpsc::channel();
+        dock.updates = receiver;
+        sender
+            .send(Snapshot {
+                windows: vec![window(2, "A")],
+                active: Some(2),
+            })
+            .unwrap();
+        dock.apply_updates(&mut control);
+        assert!(dock.preview.is_none(), "a window went away");
+    }
+
+    #[test]
+    fn previews_paint_pictures_where_they_have_them_and_say_so_where_not() {
+        let mut dock = dock(vec![app("a")], vec![window(2, "A"), window(3, "A")]);
+        let mut control = Control::default();
+        open_previews(&mut dock, 0, &mut control);
+        let red = Image::from_rgba(40, 30, [255, 0, 0, 255].repeat(40 * 30)).unwrap();
+        dock.thumb_images.insert(3, Some(red));
+        dock.thumb_images.insert(2, None);
+        let size = dock.preview.as_ref().unwrap().layout.size;
+        let surface = RasterSurface::new(size.0, size.1, Scale::new(1).unwrap()).unwrap();
+        dock.paint_popup(PREVIEW_POPUP, &surface);
+        let cells = dock.preview.as_ref().unwrap().layout.cells.clone();
+        let centre = |cell: &Rect| {
+            surface.pixel(
+                (cell.x + cell.width as i32 / 2) as u32,
+                (cell.y + cell.height as i32 / 2) as u32,
+            )
+        };
+        assert_eq!(
+            centre(&cells[0]),
+            Some(0xffff0000),
+            "top-most window's picture"
+        );
+        assert_ne!(
+            centre(&cells[1]),
+            Some(0xffff0000),
+            "a window without a picture"
+        );
     }
 
     #[test]
