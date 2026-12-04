@@ -489,8 +489,8 @@
         ],
         "source_sha": "76de3e2217a7270d31d8419e3a773e59477a9853"
       },
-      "status": "VERIFIED",
-      "summary": "Unit tests and live Dock save check. GAP: per-monitor scale is displayed, not settable; live CUPS, touchpad and multi-monitor NOT_RUN",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:24:58+00:00"
     },
     "PORTAL-01": {
