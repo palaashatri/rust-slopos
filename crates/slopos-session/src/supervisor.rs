@@ -87,6 +87,12 @@ impl Child {
         Ok(())
     }
 
+    /// When this child next needs looking at without an exit to prompt it:
+    /// the time its delayed restart is due, if one is waiting.
+    pub fn next_wakeup(&self) -> Option<Instant> {
+        (!self.given_up && self.process.is_none()).then_some(self.restart_after)
+    }
+
     fn record_failure(&mut self, reason: &str) -> Result<(), String> {
         if self.launched_at.elapsed() >= HEALTHY_RUNTIME {
             self.fast_failures = 0;
@@ -158,6 +164,18 @@ mod tests {
             .args(["-c", "sleep 5"])
             .spawn()
             .ok()
+    }
+
+    #[test]
+    fn only_a_child_waiting_to_restart_asks_to_be_woken() {
+        let mut child = Child::new("test", Policy::Important, runs);
+        assert_eq!(child.next_wakeup(), None, "a running child needs no timer");
+        child.stop();
+        child.restart_after = Instant::now() + Duration::from_secs(3);
+        let due = child.next_wakeup().expect("a stopped child is restarted");
+        assert!(due > Instant::now());
+        child.given_up = true;
+        assert_eq!(child.next_wakeup(), None, "a given-up child needs none");
     }
 
     #[test]
