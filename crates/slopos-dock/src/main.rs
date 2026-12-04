@@ -553,7 +553,8 @@ impl Dock {
         }
         control.close_popup(PREVIEW_POPUP);
         self.thumb_images.clear();
-        if !self.menu.is_open() {
+        // Keyboard mode keeps its own hold until `leave_keyboard`.
+        if !self.menu.is_open() && self.nav.is_none() {
             let effect = self.auto.hold(false);
             self.apply(effect, control);
         }
@@ -705,8 +706,22 @@ impl Dock {
         let Some(snapshot) = latest else { return };
         let had = self.items.len();
         let had_separator = self.has_separator();
+        // The focused tile keeps its application when an earlier tile goes.
+        let focused = self.nav.and_then(|nav| match nav.focus {
+            keys::Focus::Tile(tile) | keys::Focus::Preview { tile, .. } => self
+                .items
+                .get(tile)
+                .map(|item| (item.identity().to_owned(), tile)),
+        });
         self.snapshot = snapshot;
         self.rebuild();
+        if let (Some((identity, old)), Some(nav)) = (focused, self.nav.as_mut()) {
+            if let Some(now) = self.items.iter().position(|i| i.identity() == identity) {
+                if now != old {
+                    nav.focus = keys::Focus::Tile(now);
+                }
+            }
+        }
         // Previews of windows that are gone, or of a tile that moved, close.
         let stale = self.preview.as_ref().is_some_and(|preview| {
             let current: Vec<u32> = self
@@ -1789,5 +1804,53 @@ mod tests {
         assert!(dock.preview.is_none() && dock.nav.is_none());
         let after = dock.accessibility().unwrap();
         assert!(!after.nodes.iter().any(|(id, _)| id.0 == PREVIEW_NODE));
+    }
+
+    #[test]
+    fn closing_keyboard_opened_previews_keeps_auto_hide_held_until_keyboard_mode_ends() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a")], vec![window(2, "A"), window(3, "A")]);
+        dock.auto = AutoHide::new(true);
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        assert!(dock.preview.is_some());
+        key(&mut dock, Key::Down, &mut control);
+        assert!(dock.preview.is_none() && dock.nav.is_some());
+        assert!(dock.auto.held(), "the Dock stays up while keys are held");
+        dock.leave_keyboard(&mut control);
+        assert!(!dock.auto.held());
+    }
+
+    #[test]
+    fn the_focused_tile_keeps_its_application_when_an_earlier_tile_disappears() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(
+            vec![app("a")],
+            vec![window(2, "A"), window(5, "B"), window(6, "C")],
+        );
+        let (sender, receiver) = mpsc::channel();
+        dock.updates = receiver;
+        dock.rebuild();
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Right, &mut control);
+        key(&mut dock, Key::Right, &mut control);
+        let focused = match dock.nav.unwrap().focus {
+            keys::Focus::Tile(tile) => dock.items[tile].identity().to_owned(),
+            other => panic!("unexpected focus {other:?}"),
+        };
+        // The window of the second tile closes; the focused one moves up.
+        sender
+            .send(Snapshot {
+                windows: vec![window(2, "A"), window(6, "C")],
+                active: Some(2),
+            })
+            .unwrap();
+        dock.apply_updates(&mut control);
+        match dock.nav.unwrap().focus {
+            keys::Focus::Tile(tile) => assert_eq!(dock.items[tile].identity(), focused),
+            other => panic!("unexpected focus {other:?}"),
+        }
     }
 }

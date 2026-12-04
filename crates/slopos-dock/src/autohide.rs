@@ -57,6 +57,12 @@ impl AutoHide {
         self.enabled
     }
 
+    /// Something (a menu, previews, keyboard mode) is keeping the Dock up.
+    #[cfg(test)]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
     pub fn hidden(&self) -> bool {
         self.hidden
     }
