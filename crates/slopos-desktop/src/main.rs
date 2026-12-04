@@ -164,9 +164,7 @@ impl Desktop {
         let mounts = std::fs::read_to_string("/proc/self/mountinfo")
             .map(|text| model::parse_mounts(&text))
             .unwrap_or_default();
-        let trash_full = std::fs::read_dir(&self.trash)
-            .map(|mut dir| dir.next().is_some())
-            .unwrap_or(false);
+        let trash_full = trash::has_items();
         self.items = model::items(&self.home, &self.folder, &mounts, &entries, trash_full);
         self.cells = model::arrange(&self.items, &self.positions, self.grid());
         self.selected = (0..self.items.len())
