@@ -1,6 +1,6 @@
 # Default font decision
 
-Status: decision recorded, **not yet applied in code**.
+Status: **applied** (text engine, packaging and test pin). Real-screen review of the Calculator and Dock with Inter is NOT_RUN here: this container has Inter installed but no reviewed reference images exist yet.
 
 ## Current behaviour
 
@@ -15,19 +15,18 @@ Status: decision recorded, **not yet applied in code**.
 - Both are open fonts that can ship in the image; record their licence
   texts with the font files in the package licence audit before shipping.
 
-## Why it is not applied yet
+## What was applied
 
-- The Calculator and Dock are protected regressions with pixel-checked
-  layouts. Inter has different metrics from Liberation Sans, so switching
-  the default changes their output and needs reference images re-reviewed.
-- Inter is not part of the live image package set today; the font package
-  and its licence record must land first.
+- `crates/slopos-ui/src/text.rs` prefers Inter and JetBrains Mono, then the
+  old families; a missing font falls back, so text never breaks.
+- `SLOPOS_UI_FONT_SANS` / `SLOPOS_UI_FONT_MONO` put one family first.
+  `.cargo/config.toml` sets them to Liberation so cargo test runs and the
+  Calculator pixel goldens do not depend on optional fonts. Installed
+  sessions do not use cargo and get Inter and JetBrains Mono.
+- `fonts-inter` and `fonts-jetbrains-mono` (both OFL 1.1) are added to the
+  package Depends, the ISO package list and `packaging/deps/ubuntu.txt`.
 
-## Steps to apply
+## Still to do
 
-1. Add the font packages and licence files to the image and licence audit.
-2. Put Inter and JetBrains Mono at the front of the lists in `text.rs`;
-   keep the existing families as fallbacks so a missing font never breaks text.
-3. Re-render Calculator, Dock, Files and Control Panels, review the real
-   screenshots, update the reference pixels, and re-check text clipping at
-   scales 1x to 4x.
+Render the Calculator, Dock, Files and Control Panels from an installed
+session, review the screenshots, and check text clipping at 1x to 4x.

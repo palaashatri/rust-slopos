@@ -70,6 +70,8 @@ lxappearance
 arandr
 fonts-liberation
 fonts-dejavu-core
+fonts-inter
+fonts-jetbrains-mono
 EOF
 
 echo "[4/5] Staging SLOPOS session and theme assets into chroot overlay"

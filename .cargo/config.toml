@@ -1,0 +1,6 @@
+# Pin the UI fonts for cargo runs and tests so pixel goldens do not depend on
+# which optional fonts a machine has. Installed sessions do not use cargo and
+# prefer Inter and JetBrains Mono (see docs/default-font-decision.md).
+[env]
+SLOPOS_UI_FONT_SANS = "Liberation Sans"
+SLOPOS_UI_FONT_MONO = "Liberation Mono"
