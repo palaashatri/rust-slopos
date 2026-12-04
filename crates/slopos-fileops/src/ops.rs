@@ -17,7 +17,7 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -274,11 +274,24 @@ pub fn delete_permanently(path: &Path) -> OpResult<()> {
     }
 }
 
+/// Mode of a file or directory while it is being written: owner only.
+const WORKING_FILE_MODE: u32 = 0o600;
+const WORKING_DIR_MODE: u32 = 0o700;
+
+/// The mode a copy ends with: the source's permission bits and sticky bit,
+/// without setuid and setgid (a copy must not inherit a privilege).
+fn copied_mode(source_mode: u32) -> u32 {
+    source_mode & 0o1777
+}
+
 fn copy_file(source: &Path, target: &Path, mode: u32, job: &Job) -> OpResult<()> {
     let mut input = fs::File::open(source).map_err(io_error(source))?;
+    // Owner-only while the bytes arrive: the final mode is applied at the
+    // end, so a private source is never briefly readable by others.
     let mut output = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(WORKING_FILE_MODE)
         .open(target)
         .map_err(io_error(target))?;
     let mut buffer = vec![0u8; 256 * 1024];
@@ -294,7 +307,8 @@ fn copy_file(source: &Path, target: &Path, mode: u32, job: &Job) -> OpResult<()>
         job.add_done(read as u64);
     }
     output.sync_all().map_err(io_error(target))?;
-    fs::set_permissions(target, fs::Permissions::from_mode(mode & 0o7777)).map_err(io_error(target))
+    fs::set_permissions(target, fs::Permissions::from_mode(copied_mode(mode)))
+        .map_err(io_error(target))
 }
 
 /// Copy `source` to the not-yet-existing `target`, never following links.
@@ -306,12 +320,15 @@ fn copy_tree(source: &Path, target: &Path, job: &Job) -> OpResult<()> {
         let link = fs::read_link(source).map_err(io_error(source))?;
         symlink(&link, target).map_err(io_error(target))
     } else if kind.is_dir() {
-        fs::create_dir(target).map_err(io_error(target))?;
+        fs::DirBuilder::new()
+            .mode(WORKING_DIR_MODE)
+            .create(target)
+            .map_err(io_error(target))?;
         for entry in fs::read_dir(source).map_err(io_error(source))? {
             let entry = entry.map_err(io_error(source))?;
             copy_tree(&entry.path(), &target.join(entry.file_name()), job)?;
         }
-        fs::set_permissions(target, fs::Permissions::from_mode(meta.mode() & 0o7777))
+        fs::set_permissions(target, fs::Permissions::from_mode(copied_mode(meta.mode())))
             .map_err(io_error(target))
     } else if kind.is_file() {
         copy_file(source, target, meta.mode(), job)
@@ -731,6 +748,60 @@ mod tests {
         // Duplicating in place keeps both.
         copy_into(std::slice::from_ref(&file), src.path(), Conflict::Ask, &job).unwrap();
         assert_eq!(names(src.path()), ["f 2.txt", "f.txt"]);
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_private_file_is_never_group_or_world_readable_while_it_is_copied() {
+        let tmp = dir();
+        let source = tmp.path().join("id_rsa");
+        fs::write(&source, vec![7u8; 1000]).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
+        // A cancelled job stops after the target exists but before the final
+        // mode is applied: what is left is the mode the bytes were written under.
+        let job = Job::default();
+        job.cancel();
+        let target = tmp.path().join("partial");
+        assert!(copy_file(&source, &target, 0o644, &job).is_err());
+        assert_eq!(mode_of(&target) & 0o077, 0, "mode {:o}", mode_of(&target));
+        // A finished copy gets the source's own mode.
+        let job = Job::default();
+        let done = tmp.path().join("done");
+        copy_file(&source, &done, 0o640, &job).unwrap();
+        assert_eq!(mode_of(&done), 0o640);
+    }
+
+    #[test]
+    fn a_private_folder_is_owner_only_until_its_contents_are_copied() {
+        let tmp = dir();
+        let source = tmp.path().join("secrets");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("a"), b"x").unwrap();
+        // A socket cannot be copied, so the tree stops after the folder exists.
+        let _socket = std::os::unix::net::UnixListener::bind(source.join("zz.sock")).unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        let target = tmp.path().join("copy");
+        let job = Job::default();
+        assert!(copy_tree(&source, &target, &job).is_err());
+        assert_eq!(mode_of(&target) & 0o077, 0, "mode {:o}", mode_of(&target));
+    }
+
+    #[test]
+    fn a_copy_keeps_permission_and_sticky_bits_but_not_setuid_or_setgid() {
+        assert_eq!(copied_mode(0o104755), 0o755);
+        assert_eq!(copied_mode(0o102755), 0o755);
+        assert_eq!(copied_mode(0o101755), 0o1755, "sticky stays");
+        assert_eq!(copied_mode(0o100640), 0o640);
+        let tmp = dir();
+        let source = tmp.path().join("tool");
+        fs::write(&source, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o4755)).unwrap();
+        let target = tmp.path().join("tool copy");
+        copy_tree(&source, &target, &Job::default()).unwrap();
+        assert_eq!(mode_of(&target), 0o755);
     }
 
     #[test]
