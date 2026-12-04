@@ -552,6 +552,9 @@ impl ScreenshotApp {
         if self.backend.any_visible(&self.hidden) {
             if self.settle_retries < SETTLE_RETRIES {
                 self.settle_retries += 1;
+                // A window manager that was still mapping the window can drop
+                // the first iconify request, so ask again.
+                self.hidden = self.backend.hide_own_windows();
                 control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
                 return;
             }
