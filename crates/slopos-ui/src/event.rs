@@ -38,6 +38,13 @@ pub enum Key {
     Other(u32),
 }
 
+/// What a file drop asks for: a copy, or a move (the sender's wish).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropAction {
+    Copy,
+    Move,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     PointerMoved {
@@ -89,6 +96,31 @@ pub enum Event {
     Accessibility(AccessibilityRequest),
     /// Clipboard text arrived after [`crate::platform::Control::request_paste`].
     Paste(String),
+    /// Files were dropped on a window that opted in with
+    /// [`crate::platform::WindowOptions::accept_file_drops`], at `x`, `y`
+    /// (logical, window relative). The paths are local, unique and bounded;
+    /// what they are is up to the sender, so a receiver checks each one.
+    FilesDropped {
+        paths: Vec<std::path::PathBuf>,
+        x: i32,
+        y: i32,
+        action: DropAction,
+    },
+    /// Files are being dragged over this window (position as for
+    /// [`Event::FilesDropped`]); sent while the pointer moves, so the app
+    /// can show where a drop would land.
+    FileDragOver {
+        x: i32,
+        y: i32,
+    },
+    /// The drag over this window ended without a drop.
+    FileDragLeft,
+    /// A file drag started with [`crate::platform::Control::start_file_drag`]
+    /// ended. `delivered` is true when another window took the drop, so the
+    /// app must not also act on the release; false when nothing took it.
+    FileDragFinished {
+        delivered: bool,
+    },
     /// The desktop's global menu bar chose menu `menu`, item `item` of the
     /// app's [`crate::platform::App::menu_bar`].
     /// [`crate::controls::menu::MenuBar::handle`] turns it into a choice.

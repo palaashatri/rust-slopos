@@ -33,7 +33,7 @@ use slopos_ui::controls::list::{ListOutcome, ListView};
 use slopos_ui::controls::menu::{Menu, MenuBar, MenuBarOutcome, MenuItem, MenuOutcome};
 use slopos_ui::controls::range::ProgressBar;
 use slopos_ui::controls::text_field::{TextField, TextFieldOutcome};
-use slopos_ui::event::{AccessibilityRequest, Event, Key, Modifiers, PointerButton};
+use slopos_ui::event::{AccessibilityRequest, DropAction, Event, Key, Modifiers, PointerButton};
 use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::icons::IconLookup;
 use slopos_ui::image::Image;
@@ -1886,16 +1886,73 @@ impl FilesApp {
         place.path.clone().map(|path| (place.name.clone(), path))
     }
 
+    /// Where a drop from another program's window at `(x, y)` would go: a
+    /// folder row or place under the pointer, else the folder on screen.
+    /// Trash and network views take no drops.
+    fn external_drop_dest(&self, x: i32, y: i32) -> Result<(String, PathBuf), &'static str> {
+        if self.in_trash {
+            return Err(
+                "Files can't be dropped into the Trash view. Drag them onto Trash instead.",
+            );
+        }
+        if self.remote.is_some() {
+            return Err("Network locations are read-only; nothing can be dropped here.");
+        }
+        if let Some(target) = self.drop_target(x, y) {
+            return Ok(target);
+        }
+        if self.list.row_at(x, y).is_some() {
+            return Err("Drop onto a folder, or onto empty space to use this folder.");
+        }
+        let current = self.state.current.clone();
+        let name = current.file_name().map_or_else(
+            || current.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Ok((name, current))
+    }
+
+    /// Files dropped from another program (the desktop, another Files window).
+    /// Each path is checked here, because the sender is not trusted; the copy
+    /// or move is the same transactional operation as Paste, so an existing
+    /// name asks Skip / Keep Both / Replace and permission errors are shown.
+    fn external_drop(&mut self, paths: &[PathBuf], x: i32, y: i32, action: DropAction) {
+        if self.dialog.is_some() || self.running.is_some() {
+            return self.set_status("Finish what Files is doing first, then drop again.");
+        }
+        let (_, dest) = match self.external_drop_dest(x, y) {
+            Ok(target) => target,
+            Err(message) => return self.set_status(message),
+        };
+        let sources: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| path.is_absolute() && std::fs::symlink_metadata(path).is_ok())
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            return self.set_status("Nothing dropped: those items no longer exist.");
+        }
+        let action = match action {
+            DropAction::Move => dnd::Action::Move,
+            DropAction::Copy => dnd::Action::Copy,
+        };
+        self.drop_onto(&sources, dest, action);
+    }
+
     fn finish_drag(&mut self, x: i32, y: i32, shift: bool, sources: &[PathBuf]) {
         let Some((_, dest)) = self.drop_target(x, y) else {
             return self.set_status("Nothing dropped: drop onto a folder or a place.");
         };
-        let is_dir = dest.is_dir();
         let action = if shift {
             dnd::Action::Move
         } else {
             dnd::Action::Copy
         };
+        self.drop_onto(sources, dest, action);
+    }
+
+    fn drop_onto(&mut self, sources: &[PathBuf], dest: PathBuf, action: dnd::Action) {
+        let is_dir = dest.is_dir();
         match dnd::plan(sources, &dest, is_dir, action) {
             Ok(drop) => {
                 // The same transactional copy or move as Copy and Paste: its
@@ -2065,6 +2122,30 @@ impl FilesApp {
     }
 
     fn handle(&mut self, event: &Event, control: &mut Control) {
+        match event {
+            Event::FileDragOver { x, y } => {
+                return match self.external_drop_dest(*x, *y) {
+                    Ok((name, _)) => self.set_status(format!("Drop to put the items in “{name}”.")),
+                    Err(message) => self.set_status(message),
+                };
+            }
+            Event::FileDragLeft => {
+                return if self.remote.is_some() || self.in_trash {
+                    self.set_status("")
+                } else {
+                    self.item_count_status()
+                };
+            }
+            Event::FilesDropped {
+                paths,
+                x,
+                y,
+                action,
+            } => {
+                return self.external_drop(paths, *x, *y, *action);
+            }
+            _ => {}
+        }
         if let Some((dialog, _)) = &mut self.dialog {
             match dialog.handle(event) {
                 DialogOutcome::Chosen { index, text } => {
@@ -2688,7 +2769,9 @@ fn main() {
         return;
     }
     let slot = app.slot.clone();
-    let options = WindowOptions::new("Files", "slopos-files", WIDTH, HEIGHT);
+    let mut options = WindowOptions::new("Files", "slopos-files", WIDTH, HEIGHT);
+    // Files dragged in from the desktop or another window (XDND).
+    options.accept_file_drops = true;
     if let Err(error) = platform::run(options, app, move |proxy| {
         if let Ok(mut guard) = slot.lock() {
             *guard = Some(proxy.clone());
@@ -3359,6 +3442,106 @@ mod tests {
         settle(&mut app);
         assert!(target.join("a.txt").exists(), "a plain drop copies");
         assert!(dir.path().join("a.txt").exists(), "the source stays");
+    }
+
+    #[test]
+    fn files_dropped_from_another_window_are_copied_checked_and_never_overwrite_silently() {
+        let dir = fixture();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("from-desktop.txt"), b"d").unwrap();
+        std::fs::write(outside.path().join("a.txt"), b"other a").unwrap();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let mut control = Control::default();
+        let drop = |paths: Vec<PathBuf>, x, y, action| Event::FilesDropped {
+            paths,
+            x,
+            y,
+            action,
+        };
+        // Over empty space the folder on screen takes the copy; the source stays.
+        let (x, y) = (app.window.0 as i32 - 20, app.window.1 as i32 - 20);
+        app.event(
+            &drop(
+                vec![outside.path().join("from-desktop.txt")],
+                x,
+                y,
+                DropAction::Copy,
+            ),
+            &mut control,
+        );
+        settle(&mut app);
+        assert!(dir.path().join("from-desktop.txt").exists());
+        assert!(outside.path().join("from-desktop.txt").exists());
+        // A name that exists asks (Skip / Keep Both / Replace); nothing is lost.
+        app.event(
+            &drop(vec![outside.path().join("a.txt")], x, y, DropAction::Copy),
+            &mut control,
+        );
+        settle(&mut app);
+        assert!(
+            matches!(app.dialog, Some((_, Pending::Conflict(_)))),
+            "{:?}",
+            app.status
+        );
+        assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"a");
+        app.dialog = None;
+        // A folder row takes the drop into that folder; a move removes the source.
+        let folder = app
+            .rows
+            .iter()
+            .position(|row| row.name == "Folder")
+            .unwrap();
+        let rect = app.list.row_rect(folder);
+        app.event(
+            &drop(
+                vec![outside.path().join("a.txt")],
+                rect.x + 40,
+                rect.y + 10,
+                DropAction::Move,
+            ),
+            &mut control,
+        );
+        settle(&mut app);
+        assert_eq!(
+            std::fs::read(dir.path().join("Folder/a.txt")).unwrap(),
+            b"other a"
+        );
+        assert!(!outside.path().join("a.txt").exists());
+        // The sender is not trusted: relative and vanished paths are refused.
+        app.event(
+            &drop(
+                vec![
+                    PathBuf::from("relative.txt"),
+                    outside.path().join("gone.txt"),
+                ],
+                x,
+                y,
+                DropAction::Copy,
+            ),
+            &mut control,
+        );
+        assert!(app.status.contains("Nothing dropped"), "{}", app.status);
+        // Dropping into Trash or a network view is refused with the reason.
+        app.in_trash = true;
+        app.event(
+            &drop(
+                vec![outside.path().join("from-desktop.txt")],
+                x,
+                y,
+                DropAction::Copy,
+            ),
+            &mut control,
+        );
+        assert!(app.status.contains("Trash"), "{}", app.status);
+        app.in_trash = false;
+        // Hover feedback names the destination.
+        app.event(&Event::FileDragOver { x, y }, &mut control);
+        assert!(
+            app.status.starts_with("Drop to put the items in"),
+            "{}",
+            app.status
+        );
     }
 
     #[test]

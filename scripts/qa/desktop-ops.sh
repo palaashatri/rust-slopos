@@ -9,9 +9,9 @@
 #     replaces nothing;
 #   - Delete moves a file to the Trash (~/.local/share/Trash/files);
 #   - dragging a file onto the Trash icon moves it there too.
-# Drag and drop between the desktop and Files windows is NOT built (the
-# toolkit has no XDND yet) and is not covered. Needs Xvfb, openbox, xdotool,
-# dbus-run-session, ImageMagick import.
+# Drag and drop between the desktop and Files windows is checked by
+# scripts/qa/desktop-dnd.sh. Needs Xvfb, openbox, xdotool, dbus-run-session,
+# ImageMagick import.
 set -u
 if [ "$#" -lt 1 ]; then echo "usage: desktop-ops.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"

@@ -26,6 +26,7 @@ use super::keys::{grab_masks, key_for, keycodes_for, keysym_for, modifier_mask, 
 #[cfg(feature = "gpu")]
 use super::paint_path::{GpuPaint, RECORD_COMMAND_LIMIT};
 use super::present::{DeviceRect, Frame, Presenter};
+use super::xdnd::Dnd;
 use super::{
     place_popup, scale_from_environment, App, Control, Edge, PopupRequest, WindowKind,
     WindowOptions,
@@ -37,6 +38,12 @@ use crate::render::{
     gpu::WgpuExecutor,
     list::{DrawExecutor, DrawList},
 };
+
+/// The host's own timer for waiting on another program's drag-and-drop
+/// answer. Apps cannot start it: their timer ids are theirs, and this is
+/// intercepted before they see one.
+const DND_TIMER: u64 = u64::MAX;
+const DND_WAIT: Duration = Duration::from_secs(2);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -333,6 +340,9 @@ pub fn run<A: App>(
     let mut needs_paint = true;
     let mut timers: Vec<(Instant, u64)> = Vec::new();
     let mut clicks = ClickTracker::default();
+    // Drag and drop with other programs' windows (XDND).
+    let mut dnd = Dnd::new(&conn, window, screen.root, options.accept_file_drops)?;
+    let mut drag_release_at = (0, 0);
     // Text this window offers on CLIPBOARD while it owns the selection.
     let mut clipboard: Option<String> = None;
     let max_request = conn.maximum_request_bytes();
@@ -467,6 +477,9 @@ pub fn run<A: App>(
         }
         control.redraw = false;
         control.accessibility_changed = false;
+        if let Some((paths, action)) = control.file_drag.take() {
+            dnd.start(&conn, &paths, action)?;
+        }
         if let Some(text) = control.clipboard.take() {
             conn.set_selection_owner(window, atoms.CLIPBOARD, x11rb::CURRENT_TIME)?;
             clipboard = Some(text);
@@ -615,6 +628,40 @@ pub fn run<A: App>(
                     continue;
                 }
             }
+            // A file drag out of this window follows the pointer and decides, at
+            // the release, whether another window took the drop. The release
+            // reaches the app only when nobody did, after the verdict.
+            if dnd.dragging() {
+                match &event {
+                    XEvent::MotionNotify(motion) if motion.event == window => {
+                        dnd.motion(&conn, motion.root_x, motion.root_y, motion.time)?;
+                    }
+                    XEvent::ButtonRelease(release)
+                        if release.event == window && release.detail == 1 =>
+                    {
+                        drag_release_at = (
+                            i32::from(release.event_x) / factor as i32,
+                            i32::from(release.event_y) / factor as i32,
+                        );
+                        match dnd.release(&conn, release.time)? {
+                            Some(delivered) => {
+                                app.event(&Event::FileDragFinished { delivered }, &mut control);
+                                if delivered {
+                                    timers.retain(|(_, id)| *id != DND_TIMER);
+                                    timers.push((Instant::now() + DND_WAIT, DND_TIMER));
+                                    continue;
+                                }
+                            }
+                            None => {
+                                timers.retain(|(_, id)| *id != DND_TIMER);
+                                timers.push((Instant::now() + DND_WAIT, DND_TIMER));
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let translated = translate(
                 &event,
                 factor,
@@ -694,7 +741,31 @@ pub fn run<A: App>(
                     accessibility.set_bounds(&conn, window, screen.root);
                 }
                 XEvent::SelectionRequest(request) => {
-                    answer_selection(&conn, &atoms, &request, clipboard.as_deref())?;
+                    if !dnd.selection_request(&conn, &request)? {
+                        answer_selection(&conn, &atoms, &request, clipboard.as_deref())?;
+                    }
+                }
+                XEvent::ClientMessage(message)
+                    if message.window == window && dnd.handles(message.type_) =>
+                {
+                    if let Some(event) = dnd.client_message(&conn, &message, factor)? {
+                        let refused = event == Event::FileDragFinished { delivered: false };
+                        app.event(&event, &mut control);
+                        if refused {
+                            // The release was held back until the verdict.
+                            app.event(&released_at(drag_release_at), &mut control);
+                        }
+                    }
+                    if dnd.awaiting_finish() {
+                        // The drop was sent; the target gets a bound to finish.
+                        timers.retain(|(_, id)| *id != DND_TIMER);
+                        timers.push((Instant::now() + DND_WAIT, DND_TIMER));
+                    }
+                }
+                XEvent::SelectionNotify(notify) if dnd.is_drop_notify(&notify) => {
+                    if let Some(event) = dnd.drop_data(&conn, &notify, factor)? {
+                        app.event(&event, &mut control);
+                    }
                 }
                 XEvent::SelectionClear(clear) if clear.selection == atoms.CLIPBOARD => {
                     clipboard = None;
@@ -781,6 +852,17 @@ pub fn run<A: App>(
             timers.drain(..).partition(|(deadline, _)| *deadline <= now);
         timers = pending;
         for (_, id) in due {
+            if id == DND_TIMER {
+                // The target never answered: cancel a waiting release, or
+                // stop waiting for a finished drop.
+                let waiting = dnd.release_pending();
+                dnd.abandon(&conn)?;
+                if waiting {
+                    app.event(&Event::FileDragFinished { delivered: false }, &mut control);
+                    app.event(&released_at(drag_release_at), &mut control);
+                }
+                continue;
+            }
             app.event(&Event::Timer(id), &mut control);
         }
         let drained = wake.drain();
@@ -1614,6 +1696,15 @@ fn x_pixels(frame: &Frame, rect: DeviceRect, lsb_first: bool, out: &mut Vec<u8>)
                 out.extend_from_slice(&[0, *red, *green, *blue]);
             }
         }
+    }
+}
+
+/// The primary button release an app missed while a file drag was deciding.
+fn released_at((x, y): (i32, i32)) -> Event {
+    Event::PointerReleased {
+        x,
+        y,
+        button: PointerButton::Primary,
     }
 }
 
