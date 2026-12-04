@@ -294,6 +294,11 @@ fn not_configured_notice(code: Option<i32>) -> Option<&'static str> {
     )
 }
 
+/// How long the missing-lock notice stays up, in milliseconds.
+const NOTICE_MS: i32 = 15_000;
+/// The last notice's id, so a repeat replaces it instead of piling up.
+static LAST_NOTICE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// A desktop notification, best effort: the session may have no bar yet.
 fn tell_the_user(text: &str) {
     let Ok(connection) = zbus::blocking::Connection::session() else {
@@ -310,19 +315,22 @@ fn tell_the_user(text: &str) {
     let actions: Vec<&str> = Vec::new();
     let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
         std::collections::HashMap::new();
-    let _: zbus::Result<u32> = proxy.call(
+    let id: zbus::Result<u32> = proxy.call(
         "Notify",
         &(
             "Screen lock",
-            0u32,
+            LAST_NOTICE.load(std::sync::atomic::Ordering::Relaxed),
             "",
             "Screen lock is off",
             text,
             actions,
             hints,
-            0i32,
+            NOTICE_MS,
         ),
     );
+    if let Ok(id) = id {
+        LAST_NOTICE.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn spawn_locker(locker: &Path, sender: Sender<Message>) -> Result<(), String> {

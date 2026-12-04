@@ -1,5 +1,6 @@
 //! Session power and state actions via standards-compliant APIs (D-Bus / logind) and verified command fallbacks.
 
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -48,12 +49,67 @@ const POWEROFF_COMMANDS: &[(&str, &[&str])] = &[
     ("poweroff", &[]),
 ];
 
+/// How long to wait for SLOPOS's locker to say it covers the screen.
+const LOCKER_READY_MS: libc::c_int = 2000;
+
+/// Start `slopos-lock` and report whether it is covering the screen (or still
+/// starting after `LOCKER_READY_MS`). A locker that ends first, for example
+/// because its X grab was refused, returns false so the caller falls back.
+fn start_own_locker(path: &std::path::Path) -> bool {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe2 writes two descriptors into `fds`.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return false;
+    }
+    // SAFETY: both descriptors were just created and are owned here.
+    let (read, write) = unsafe {
+        (
+            std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+        )
+    };
+    // SAFETY: clear close-on-exec on the write end so the locker inherits it.
+    if unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
+        return false;
+    }
+    let child = std::process::Command::new(path)
+        .arg("--ready-fd")
+        .arg(write.as_raw_fd().to_string())
+        .spawn();
+    // Only the locker keeps the write end: EOF on the read end means it ended.
+    drop(write);
+    let Ok(mut child) = child else {
+        return false;
+    };
+    // Reap it whenever it ends, so it never lingers as a zombie.
+    let _ = std::thread::Builder::new()
+        .name("slopos-locker-reap".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    let mut poll = libc::pollfd {
+        fd: read.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd for the duration of the call.
+    let ready = unsafe { libc::poll(&mut poll, 1, LOCKER_READY_MS) };
+    if ready <= 0 {
+        // Still starting: it is alive, so do not start a second locker.
+        return true;
+    }
+    let mut byte = [0u8; 1];
+    // SAFETY: reads at most one byte into a one-byte buffer.
+    let n = unsafe { libc::read(read.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+    n == 1
+}
+
 /// Lock the session using freedesktop/GNOME screensaver D-Bus APIs or verified system lockers.
 /// Returns true if an active locking mechanism was successfully invoked.
 pub fn lock_screen() -> bool {
     // 0. SLOPOS's own locker (PAM, X grabs, logind Unlock).
     if let Some(path) = own_locker_available() {
-        if slopos_core::process::spawn_detached(&path, &[] as &[&str]).is_ok() {
+        if start_own_locker(&path) {
             return true;
         }
     }
@@ -253,6 +309,27 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("locker");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_locker_that_ends_before_it_is_ready_is_not_reported_as_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!start_own_locker(&script(dir.path(), "exit 1")));
+    }
+
+    #[test]
+    fn a_locker_that_signals_ready_counts_as_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = script(dir.path(), "eval \"echo ok >&$2\"\nsleep 1");
+        assert!(start_own_locker(&ready));
+    }
+
     use super::*;
 
     #[test]
