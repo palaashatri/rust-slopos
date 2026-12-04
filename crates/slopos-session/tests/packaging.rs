@@ -70,6 +70,9 @@ fn every_installer_reads_the_shared_list_instead_of_its_own() {
         "packaging/debian/rules",
         "packaging/arch/PKGBUILD",
         "packaging/iso/build-live-iso.sh",
+        "packaging/iso/build-iso.sh",
+        "packaging/iso/build-debian-iso.sh",
+        "packaging/iso/build-ubuntu-iso.sh",
     ] {
         let text = fs::read_to_string(root().join(file)).unwrap();
         assert!(
@@ -81,4 +84,33 @@ fn every_installer_reads_the_shared_list_instead_of_its_own() {
             "{file} still carries its own binary list"
         );
     }
+}
+
+#[test]
+fn every_desktop_entry_that_names_a_workspace_binary_is_packaged() {
+    let packaged = names("packaging/binaries.txt");
+    let legacy = names("packaging/binaries-legacy.txt");
+    let mut checked = 0;
+    for entry in fs::read_dir(root().join("packaging")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("desktop") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let Some(exec) = text.lines().find_map(|l| l.strip_prefix("Exec=")) else {
+            continue;
+        };
+        let command = exec.split_whitespace().next().unwrap_or("");
+        // Launcher scripts (start-slopos-*) are not workspace binaries.
+        if !command.starts_with("slopos-") {
+            continue;
+        }
+        checked += 1;
+        assert!(
+            packaged.iter().chain(legacy.iter()).any(|n| n == command),
+            "{} runs {command}, which no installer ships",
+            path.display()
+        );
+    }
+    assert!(checked > 10, "only {checked} desktop entries were checked");
 }
