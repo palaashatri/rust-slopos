@@ -118,6 +118,11 @@ check "the saved screen capture is 1280x800 (got ${dims:-none})" $?
 pixel=$(convert "$shot" -format '%[hex:u.p{1270,790}]' info: 2>/dev/null)
 [ "${pixel:0:6}" = "336699" ]
 check "the capture shows the root colour where nothing covers it (got ${pixel:-none})" $?
+# The app sat at the top-left (10,10 and about 400 wide): its footprint must
+# show the root colour too, or the capture contains the app itself.
+pixel=$(convert "$shot" -format '%[hex:u.p{150,100}]' info: 2>/dev/null)
+[ "${pixel:0:6}" = "336699" ]
+check "the capture shows the root colour where the app window was (got ${pixel:-none})" $?
 [ -n "$OUT" ] && [ -n "$shot" ] && cp "$shot" "$OUT/screenshot-saved-screen.png"
 
 # Region mode: pick Region, take, drag in the picker, press Enter. The picker

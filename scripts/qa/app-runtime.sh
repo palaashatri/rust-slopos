@@ -80,14 +80,24 @@ for scale in 1 2; do
   check "$label: a window of class $APP appears" "$([ -n "$win" ]; echo $?)"
   if [ -z "$win" ]; then
     echo "--- log ($scale x):"; cat "$WORK/app-$scale.log"
+    # Stop the app before forgetting it, so cleanup never waits on it.
+    if [ -n "$PID" ]; then
+      kill "$PID" 2>/dev/null
+      for _ in $(seq 1 25); do kill -0 "$PID" 2>/dev/null || break; sleep 0.2; done
+      kill -9 "$PID" 2>/dev/null
+      wait "$PID" 2>/dev/null
+    fi
     PID=
     continue
   fi
   xdotool windowfocus --sync "$win" 2>/dev/null
   sleep 3
   shot="$OUT/$APP-${scale}x.png"
+  rm -f "$shot"
   import -window "$win" "$shot"
-  colours=$(convert "$shot" -format %k info: 2>/dev/null || echo 0)
+  captured=$?
+  colours=0
+  [ "$captured" -eq 0 ] && colours=$(convert "$shot" -format %k info: 2>/dev/null || echo 0)
   check "$label: the capture is not blank ($colours colours, $(identify -format '%wx%h' "$shot" 2>/dev/null))" \
     "$([ "${colours:-0}" -gt 3 ]; echo $?)"
   kill -0 "$PID" 2>/dev/null
