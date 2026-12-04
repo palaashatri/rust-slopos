@@ -79,6 +79,23 @@ sleep 4
 kill -0 "$LOCK" 2>/dev/null
 check "the lock is running and covering the screen" $?
 [ -n "$OUT" ] && import -window root "$OUT/lock-locked.png"
+# Something mapped after the lock (a notification, a new window) must not end
+# up above it: the lock raises itself when it is covered.
+lock_win=$(xwininfo -root -children | grep '"Screen locked"' | grep -oE '0x[0-9a-f]+' | head -n 1)
+as_user python3 "$(dirname "$0")/x11-override-window.py" 6 >"$WORK/cover.out" 2>&1 &
+COVER=$!
+sleep 2
+cover_win=$(head -n 1 "$WORK/cover.out")
+# xwininfo lists the root's children from the top of the stack down. The
+# covering window (override-redirect, like a toast) must exist and sit below
+# the lock.
+children=$(xwininfo -root -children | grep -E '^ +0x')
+top=$(printf '%s\n' "$children" | head -n 1 | grep -oE '0x[0-9a-f]+' | head -n 1)
+printf '%s\n' "$children" | grep -q ' 300x120+200+200'
+check "the covering window is mapped (${cover_win:-none})" $?
+[ -n "$lock_win" ] && [ "$((top))" -eq "$((lock_win))" ]
+check "a window mapped after the lock does not stay above it (top ${top:-none}, lock ${lock_win:-none})" $?
+kill "$COVER" 2>/dev/null
 sleep 0.5
 xdotool type --delay 40 "$BAD"
 xdotool key Return

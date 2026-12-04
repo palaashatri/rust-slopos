@@ -1,7 +1,24 @@
 //! Session power and state actions via standards-compliant APIs (D-Bus / logind) and verified command fallbacks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+/// SLOPOS's own locker. It is the first choice, and only counts when its PAM
+/// service file is installed: without that file it refuses to cover the
+/// screen (exit status 3), so offering it would be a Lock Screen that does
+/// nothing.
+const OWN_LOCKER: &str = "slopos-lock";
+const OWN_LOCKER_PAM_FILE: &str = "/etc/pam.d/slopos-lock";
+
+/// The own locker's program when it can really lock: found, and its PAM
+/// service file present.
+fn own_locker(found: Option<PathBuf>, pam_file: &Path) -> Option<PathBuf> {
+    found.filter(|_| pam_file.is_file())
+}
+
+fn own_locker_available() -> Option<PathBuf> {
+    own_locker(resolve_program(OWN_LOCKER), Path::new(OWN_LOCKER_PAM_FILE))
+}
 
 /// Verified concrete locker binaries that directly lock X11 displays.
 const CONCRETE_LOCKER_COMMANDS: &[(&str, &[&str])] = &[
@@ -34,6 +51,13 @@ const POWEROFF_COMMANDS: &[(&str, &[&str])] = &[
 /// Lock the session using freedesktop/GNOME screensaver D-Bus APIs or verified system lockers.
 /// Returns true if an active locking mechanism was successfully invoked.
 pub fn lock_screen() -> bool {
+    // 0. SLOPOS's own locker (PAM, X grabs, logind Unlock).
+    if let Some(path) = own_locker_available() {
+        if slopos_core::process::spawn_detached(&path, &[] as &[&str]).is_ok() {
+            return true;
+        }
+    }
+
     // 1. Try freedesktop screensaver D-Bus interface
     if lock_via_dbus(
         "org.freedesktop.ScreenSaver",
@@ -65,6 +89,10 @@ pub fn lock_screen() -> bool {
 /// Determine whether a functional screen locker is actually present and callable.
 /// Does not report true on generic logind presence alone if no locker daemon or binary exists.
 pub fn can_lock_screen() -> bool {
+    if own_locker_available().is_some() {
+        return true;
+    }
+
     // Check if session bus has an active ScreenSaver provider
     if has_dbus_screensaver() {
         return true;
@@ -226,6 +254,20 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_own_locker_counts_only_with_its_pam_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let pam = dir.path().join("slopos-lock");
+        let program = Some(PathBuf::from("/usr/bin/slopos-lock"));
+        assert_eq!(own_locker(program.clone(), &pam), None, "no PAM file");
+        std::fs::write(&pam, "auth required pam_deny.so\n").unwrap();
+        assert_eq!(
+            own_locker(program, &pam),
+            Some(PathBuf::from("/usr/bin/slopos-lock"))
+        );
+        assert_eq!(own_locker(None, &pam), None, "no program");
+    }
 
     #[test]
     fn a_fallback_only_counts_when_it_exits_successfully() {

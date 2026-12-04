@@ -201,6 +201,11 @@ pub fn run<A: App>(
         .unwrap_or((0, 0));
 
     let window = conn.generate_id()?;
+    let lock_visibility_mask = if matches!(options.kind, WindowKind::Lock) {
+        EventMask::VISIBILITY_CHANGE
+    } else {
+        EventMask::NO_EVENT
+    };
     conn.create_window(
         screen.root_depth,
         window,
@@ -218,6 +223,9 @@ pub fn run<A: App>(
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::STRUCTURE_NOTIFY
+                    // The lock window learns when anything covers it (a toast
+                    // or popup mapped later) and raises itself again.
+                    | lock_visibility_mask
                     | EventMask::KEY_PRESS
                     | EventMask::BUTTON_PRESS
                     | EventMask::BUTTON_RELEASE
@@ -703,6 +711,20 @@ pub fn run<A: App>(
                 continue;
             }
             match event {
+                XEvent::VisibilityNotify(visibility)
+                    if visibility.window == window
+                        && lock_must_rise(
+                            options.kind,
+                            visibility.state != x11rb::protocol::xproto::Visibility::UNOBSCURED,
+                        ) =>
+                {
+                    conn.configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    )?;
+                    conn.flush()?;
+                }
                 XEvent::Expose(expose) if expose.count == 0 && expose.window == window => {
                     // The server may have dropped the window's pixels: resend all of them.
                     presenter.invalidate();
@@ -993,6 +1015,12 @@ struct Popup {
     surface: RasterSurface,
     presenter: Presenter,
     needs_paint: bool,
+}
+
+/// A lock window that something has covered must come back on top, so a
+/// notification or popup mapped after it cannot show over the lock screen.
+fn lock_must_rise(kind: WindowKind, obscured: bool) -> bool {
+    kind == WindowKind::Lock && obscured
 }
 
 /// The window an input or expose event is addressed to.
@@ -2011,6 +2039,14 @@ pub fn screen_size() -> Result<(u32, u32), PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_covered_lock_window_raises_itself() {
+        assert!(lock_must_rise(WindowKind::Lock, true));
+        assert!(!lock_must_rise(WindowKind::Lock, false));
+        assert!(!lock_must_rise(WindowKind::Normal, true));
+        assert!(!lock_must_rise(WindowKind::Desktop, true));
+    }
 
     fn modifier_mapping(keycodes: &[u8]) -> GetModifierMappingReply {
         let mut keycodes = keycodes.to_vec();
