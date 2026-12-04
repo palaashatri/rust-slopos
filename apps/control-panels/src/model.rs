@@ -281,6 +281,22 @@ pub fn bluetooth_lines(snapshot: &BluetoothSnapshot) -> Vec<String> {
 /// Where Control Panels keeps the display layout, in the settings folder.
 pub const DISPLAYS_FILE: &str = "displays.conf";
 
+/// Where Control Panels keeps the UI scale chosen for each monitor.
+pub const SCALE_FILE: &str = "ui-scale.conf";
+
+/// The UI scale choices: Automatic (with what it would use), then 1×–3×.
+pub fn scale_choices(suggested: Option<u32>) -> Vec<String> {
+    vec![
+        match suggested {
+            Some(factor) => format!("Automatic ({factor}×)"),
+            None => "Automatic (1×, size unknown)".to_owned(),
+        },
+        "1×".to_owned(),
+        "2×".to_owned(),
+        "3×".to_owned(),
+    ]
+}
+
 /// "HDMI-1" with "(built-in)" for laptop panels.
 pub fn output_label(output: &slopos_services::display::DisplayOutput) -> String {
     let builtin = ["eDP", "LVDS", "DSI"]

@@ -75,14 +75,16 @@ const ROTATION_ID: u64 = 44;
 const PLACEMENT_ID: u64 = 45;
 const DISPLAY_ON_ID: u64 = 46;
 const MAIN_DISPLAY_ID: u64 = 47;
+const SCALE_ID: u64 = 48;
 const KEEP_DIALOG_ID: u64 = 610;
 const REVERT_TIMER: u64 = 1;
-const DISPLAY_POPUPS: [u64; 5] = [
+const DISPLAY_POPUPS: [u64; 6] = [
     OUTPUT_ID,
     RESOLUTION_ID,
     REFRESH_ID,
     ROTATION_ID,
     PLACEMENT_ID,
+    SCALE_ID,
 ];
 const SOUND_POPUPS: [u64; 4] = [OUTPUT_DEVICE_ID, INPUT_DEVICE_ID, APP_ID, APP_OUTPUT_ID];
 /// Where Control Panels keeps keyboard and mouse settings.
@@ -276,6 +278,10 @@ pub struct ControlPanels {
     refresh: PopUpButton,
     rotation: PopUpButton,
     placement: PopUpButton,
+    /// UI scale of the output being edited (Automatic, 1×, 2×, 3×).
+    scale: PopUpButton,
+    /// The scales kept per monitor.
+    scales: display::UiScales,
     display_on: Checkbox,
     main_display: Checkbox,
     /// A display change waiting to be kept or reverted.
@@ -471,6 +477,11 @@ impl ControlPanels {
             refresh: PopUpButton::new(REFRESH_ID, "Refresh rate"),
             rotation: PopUpButton::new(ROTATION_ID, "Rotation"),
             placement: PopUpButton::new(PLACEMENT_ID, "Position"),
+            scale: PopUpButton::new(SCALE_ID, "UI scale"),
+            scales: config
+                .as_ref()
+                .map(|dir| display::load_scales(&dir.join(model::SCALE_FILE)))
+                .unwrap_or_default(),
             display_on: Checkbox::new(DISPLAY_ON_ID, "Use this display", false),
             main_display: Checkbox::new(MAIN_DISPLAY_ID, "Show the menu bar here", false),
             keep: None,
@@ -652,6 +663,7 @@ impl ControlPanels {
             &mut self.refresh,
             &mut self.rotation,
             &mut self.placement,
+            &mut self.scale,
         ]
         .into_iter()
         .enumerate()
@@ -663,8 +675,8 @@ impl ControlPanels {
                 height: 20,
             };
         }
-        self.display_on = self.display_on.clone().at(x + 110, top + 186);
-        self.main_display = self.main_display.clone().at(x + 110, top + 210);
+        self.display_on = self.display_on.clone().at(x + 110, top + 218);
+        self.main_display = self.main_display.clone().at(x + 110, top + 242);
         if let Some(pending) = &mut self.keep {
             pending.dialog.layout(self.window);
         }
@@ -789,6 +801,7 @@ impl ControlPanels {
                 REFRESH_ID,
                 ROTATION_ID,
                 PLACEMENT_ID,
+                SCALE_ID,
                 DISPLAY_ON_ID,
                 MAIN_DISPLAY_ID,
             ],
@@ -836,6 +849,7 @@ impl ControlPanels {
             RESOLUTION_ID => &self.resolution,
             REFRESH_ID => &self.refresh,
             ROTATION_ID => &self.rotation,
+            SCALE_ID => &self.scale,
             _ => &self.placement,
         }
     }
@@ -880,6 +894,7 @@ impl ControlPanels {
         self.refresh.focused = f == Some(REFRESH_ID);
         self.rotation.focused = f == Some(ROTATION_ID);
         self.placement.focused = f == Some(PLACEMENT_ID);
+        self.scale.focused = f == Some(SCALE_ID);
         self.display_on.focused = f == Some(DISPLAY_ON_ID);
         self.main_display.focused = f == Some(MAIN_DISPLAY_ID);
         self.bluetooth_power.focused = f == Some(BLUETOOTH_ID);
@@ -1143,6 +1158,7 @@ impl ControlPanels {
                 &mut self.refresh,
                 &mut self.rotation,
                 &mut self.placement,
+                &mut self.scale,
             ] {
                 popup.set_items(Vec::new(), None);
                 popup.enabled = false;
@@ -1212,6 +1228,12 @@ impl ControlPanels {
                 self.placement.enabled = false;
             }
         }
+        let suggested = output.suggested_scale();
+        self.scale.set_items(
+            model::scale_choices(suggested),
+            Some(self.scales.chosen(&output.name).map_or(0, |f| f as usize)),
+        );
+        self.scale.enabled = config.enabled;
         self.display_on.checked = config.enabled;
         self.display_on.enabled = !busy && snapshot.outputs.len() > 1;
         self.main_display.checked = config.primary;
@@ -1230,6 +1252,7 @@ impl ControlPanels {
             RESOLUTION_ID => &mut self.resolution,
             REFRESH_ID => &mut self.refresh,
             ROTATION_ID => &mut self.rotation,
+            SCALE_ID => &mut self.scale,
             _ => &mut self.placement,
         }
     }
@@ -1248,6 +1271,9 @@ impl ControlPanels {
         let anchor = (0..after.len())
             .find(|&i| i != index && after[i].primary && after[i].enabled)
             .or_else(|| (0..after.len()).find(|&i| i != index && after[i].enabled));
+        if id == SCALE_ID {
+            return self.scale_chosen(index, choice);
+        }
         match id {
             RESOLUTION_ID => {
                 let Some(&(width, height)) = display::sizes(output).get(choice) else {
@@ -1313,6 +1339,42 @@ impl ControlPanels {
             _ => return,
         }
         self.change_displays(before, after);
+    }
+
+    /// The UI scale of output `index` was chosen: 0 is Automatic, 1..=3 are
+    /// fixed factors. Not an X change, so there is nothing to revert; the
+    /// choice is saved with the factor the session will export, and apps
+    /// started after the next login use it.
+    fn scale_chosen(&mut self, index: usize, choice: usize) {
+        let Ok(snapshot) = self.displays.as_ref() else {
+            return;
+        };
+        let Some(output) = snapshot.outputs.get(index) else {
+            return;
+        };
+        let factor = match choice {
+            0 => None,
+            1..=3 => Some(choice as u32),
+            _ => return,
+        };
+        let mut scales = self.scales.clone();
+        scales.set(&output.name, factor);
+        scales.session = Some(display::session_scale(snapshot, &scales));
+        let applies = display::effective_scale(output, &scales);
+        let name = model::output_label(output);
+        let Some(path) = self.config.as_ref().map(|dir| dir.join(model::SCALE_FILE)) else {
+            return self.fail("No settings folder to keep the UI scale in.");
+        };
+        match display::save_scales(&path, &scales) {
+            Ok(()) => {
+                self.scales = scales;
+                self.sync_displays();
+                self.notice(format!(
+                    "{name}: UI scale {applies}×, kept. Apps started after the next login use it."
+                ));
+            }
+            Err(error) => self.fail(format!("Couldn't keep the UI scale: {error}")),
+        }
     }
 
     /// Fill the Keyboard & Mouse controls from the X server's settings.
@@ -2597,6 +2659,7 @@ impl ControlPanels {
                         RESOLUTION_ID => &self.resolution,
                         REFRESH_ID => &self.refresh,
                         ROTATION_ID => &self.rotation,
+                        SCALE_ID => &self.scale,
                         _ => &self.placement,
                     };
                     if id == PLACEMENT_ID && popup.items().is_empty() {
@@ -2836,6 +2899,7 @@ impl ControlPanels {
             &self.refresh,
             &self.rotation,
             &self.placement,
+            &self.scale,
             &self.output_device,
             &self.input_device,
             &self.app,
@@ -2968,6 +3032,7 @@ impl App for ControlPanels {
                     &self.refresh,
                     &self.rotation,
                     &self.placement,
+                    &self.scale,
                 ] {
                     nodes.extend(popup.accessibility_nodes());
                 }
@@ -3084,6 +3149,7 @@ impl App for ControlPanels {
                     RESOLUTION_ID => self.resolution.focus_node(),
                     REFRESH_ID => self.refresh.focus_node(),
                     ROTATION_ID => self.rotation.focus_node(),
+                    SCALE_ID => self.scale.focus_node(),
                     _ => self.placement.focus_node(),
                 }),
                 other => other,
@@ -3114,6 +3180,25 @@ fn apply_saved_displays() -> Result<(), String> {
     }
 }
 
+/// `--apply-scale`: keep the session's UI scale (`session=` in the scale
+/// file) in step with the monitors connected now, so that a monitor change
+/// since the last login is not served a stale factor. Nothing saved is not an
+/// error; the toolkit then falls back to the environment, then to 1.
+fn apply_saved_scale() -> Result<(), String> {
+    let Some(path) = wallpaper::config_dir().map(|dir| dir.join(model::SCALE_FILE)) else {
+        return Ok(());
+    };
+    let mut scales = display::load_scales(&path);
+    let client = display::DisplayClient::connect().map_err(|e| e.to_string())?;
+    let snapshot = client.snapshot().map_err(|e| e.to_string())?;
+    let factor = display::session_scale(&snapshot, &scales);
+    if scales.session == Some(factor) || (scales.outputs.is_empty() && scales.session.is_none()) {
+        return Ok(());
+    }
+    scales.session = Some(factor);
+    display::save_scales(&path, &scales).map_err(|e| e.to_string())
+}
+
 /// `--apply-input`: put back the saved keyboard and mouse settings.
 fn apply_saved_input() -> Result<(), String> {
     use slopos_services::input;
@@ -3130,11 +3215,14 @@ fn main() {
         let _ = env_logger::try_init();
     }
     let argument = std::env::args().nth(1);
-    if let Some(flag @ ("--restore" | "--apply-displays" | "--apply-input")) = argument.as_deref() {
+    if let Some(flag @ ("--restore" | "--apply-displays" | "--apply-scale" | "--apply-input")) =
+        argument.as_deref()
+    {
         let mut failed = false;
         type Step = fn() -> Result<(), String>;
-        let steps: [(&str, Step); 2] = [
+        let steps: [(&str, Step); 3] = [
             ("--apply-displays", apply_saved_displays),
+            ("--apply-scale", apply_saved_scale),
             ("--apply-input", apply_saved_input),
         ];
         for (name, step) in steps {
@@ -3849,6 +3937,73 @@ mod tests {
         assert!(app.status_error && app.status.contains("Interactive authentication"));
         assert_eq!(app.lines().1[0], "Time zone: UTC");
         assert!(app.tz_set.enabled, "the change can be tried again");
+    }
+
+    #[test]
+    fn the_ui_scale_is_chosen_kept_and_read_back_per_monitor() {
+        use slopos_services::display::{DisplayMode, DisplayOutput, Rotation};
+        let (commands, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (_sender, updates) = std::sync::mpsc::channel();
+        let mut app = ControlPanels::new(Some(Services::for_tests(commands, updates)));
+        let dir = tempfile::tempdir().unwrap();
+        app.config = Some(dir.path().to_owned());
+        // A 13.3" 4K panel: 3840 px over 294 mm is 331 dpi, which suggests 3×.
+        let output = DisplayOutput {
+            id: 1,
+            name: "eDP-1".into(),
+            enabled: true,
+            primary: true,
+            modes: vec![DisplayMode {
+                id: 10,
+                width: 3840,
+                height: 2160,
+                refresh_millihz: 60000,
+            }],
+            preferred: Some(10),
+            mode: Some(10),
+            rotation: Rotation::Normal,
+            rotations: vec![Rotation::Normal],
+            x: 0,
+            y: 0,
+            crtc: 100,
+            crtcs: vec![100],
+            width_mm: 294,
+            height_mm: 165,
+        };
+        let suggested = output.suggested_scale().unwrap();
+        app.apply_update(Update::Displays(Ok(DisplaySnapshot {
+            availability: Availability::Available,
+            outputs: vec![output],
+            min_size: (320, 200),
+            max_size: (8192, 8192),
+        })));
+        let mut control = Control::default();
+        app.event(&Event::MenuChosen { menu: 1, item: 2 }, &mut control);
+        assert_eq!(app.panel(), Panel::Display);
+        // Nothing chosen: Automatic, showing what it would use.
+        assert_eq!(app.scale.value(), format!("Automatic ({suggested}×)"));
+        assert!(app.scale.enabled);
+        app.scale_chosen(0, 2);
+        assert_eq!(app.scale.value(), "2×");
+        assert!(app.status.contains("UI scale 2×"), "{}", app.status);
+        let path = dir.path().join(model::SCALE_FILE);
+        let kept = display::load_scales(&path);
+        assert_eq!(kept.chosen("eDP-1"), Some(2));
+        // The session exports the main display's factor.
+        assert_eq!(kept.session, Some(2));
+        // A new Control Panels reads the kept choice back.
+        assert_eq!(app.scales, kept);
+        // Automatic removes the choice and the session follows the suggestion.
+        app.scale_chosen(0, 0);
+        let kept = display::load_scales(&path);
+        assert_eq!(kept.chosen("eDP-1"), None);
+        assert_eq!(kept.session, Some(suggested));
+        assert!(app.scale.value().starts_with("Automatic"));
+        // Out of range is ignored; the Tab chain reaches the pop-up.
+        let before = app.status.clone();
+        app.scale_chosen(0, 9);
+        assert_eq!(app.status, before);
+        assert!(app.focus_ids().contains(&SCALE_ID));
     }
 
     #[test]
