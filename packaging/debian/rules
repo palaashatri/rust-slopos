@@ -13,7 +13,7 @@ override_dh_auto_test:
 	cargo test --workspace --locked
 
 override_dh_auto_install:
-	for binary in slopos-session slopos-shell slopos-dock slopos-catalogue slopos-settings slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-volume-mixer slopos-software slopos-text-editor slopos-portal slopos-file-chooser slopos-screenshot slopos-lock slopos-system-monitor slopos-system-information slopos-archive-utility slopos-fonts slopos-disks slopos-help; do \
+	for binary in $$(grep -hv '^#' packaging/binaries.txt packaging/binaries-legacy.txt); do \
 		install -Dm755 $(CARGO_TARGET_DIR)/release/$$binary debian/slopos-i/usr/bin/$$binary; \
 	done
 	install -Dm644 packaging/slopos-portals.conf debian/slopos-i/usr/share/xdg-desktop-portal/slopos-portals.conf
