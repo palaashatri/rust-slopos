@@ -245,3 +245,23 @@ pub fn activate(window: u32) -> Result<(), String> {
     };
     run().map_err(|error| error.to_string())
 }
+
+/// Ask the window manager to close `window`, as its close button does.
+pub fn close(window: u32) -> Result<(), String> {
+    let run = || -> Result<(), Box<dyn std::error::Error>> {
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots[screen].root;
+        let atom = conn.intern_atom(false, b"_NET_CLOSE_WINDOW")?.reply()?.atom;
+        // Time 0 (current), source indication 2: a pager acting for the user.
+        let message = ClientMessageEvent::new(32, window, atom, [0, 2, 0, 0, 0]);
+        conn.send_event(
+            false,
+            root,
+            EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
+            message,
+        )?;
+        conn.flush()?;
+        Ok(())
+    };
+    run().map_err(|error| error.to_string())
+}
