@@ -250,9 +250,9 @@
         ],
         "source_sha": "5b44d1b25c22cab6c0deb16eb48dd137be74f80d"
       },
-      "status": "VERIFIED",
-      "summary": "42 unit tests, live private-bus run (9 PASS), bounds/ownership checks. xdg-desktop-portal frontend and real app clients NOT_RUN",
-      "updated_utc": "2026-12-04T09:47:04+00:00"
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:47:05+00:00"
     },
     "SCREENSHOT-01": {
       "base_sha": "30311f714dab90d2be3a8d113c7339170566dfeb",
@@ -344,6 +344,33 @@
       "summary": "On branch p1/finish-remaining; hardware checks NOT_RUN",
       "updated_utc": "2026-12-04T09:07:12+00:00"
     },
+    "TK-03": {
+      "base_sha": "603ae6e5db6185ed2accd3028655c977ddea7af8",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/tk03-unit.log",
+            "command": "cargo test -p slopos-ui -p slopos-ui-gallery --locked (tree, table, tabs, drag, fractional scale filters included)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "8a18f07fdc5c542d021e34f4be2117b3220e6e69f0968d7ac75b9ca5a2cd82e1"
+          },
+          {
+            "artifact": ".work/p1/evidence/tk03-visual.png",
+            "command": "slopos-ui-gallery --component data-views at 1x and 2x (TabStrip, TreeView, TableView)",
+            "kind": "visual",
+            "resolution": "480x300 at 1x and 960x600 at 2x",
+            "result": "PASS",
+            "review": "Reviewed 1x (left) and 2x (right): tabs, tree rows with disclosure and selection, table header and rows render with whole-pixel edges, focus ring just outside the focused control, no clipped text; redundant tree markers removed after the first review.",
+            "sha256": "7f293aebe04d0f23371ba9a46ef96c6345359611db203979ba5c596d331b38d1"
+          }
+        ],
+        "source_sha": "603ae6e5db6185ed2accd3028655c977ddea7af8"
+      },
+      "status": "VERIFIED",
+      "summary": "Unit tests incl. fractional scale; data-views fixture visual references",
+      "updated_utc": "2026-12-04T09:47:19+00:00"
+    },
     "UI-01": {
       "base_sha": "e548e82565aefb2827d9212bb154a533925647ea",
       "evidence": {
@@ -413,5 +440,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T09:47:04+00:00"
+  "updated_utc": "2026-12-04T09:47:19+00:00"
 }
