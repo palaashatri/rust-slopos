@@ -568,6 +568,31 @@
       "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:15:12+00:00"
     },
+    "SHELL-02": {
+      "base_sha": "3d2c504986ab2f688050c2b894db676883c79775",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/shell02-unit.log",
+            "command": "cargo test -p slopos-core -p slopos-topbar --locked (launcher_search model and the bar launcher)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "0ce6499cf5aeb1f2e663c31b30ad371bba038466b485e6bdd5652dd593eb4243"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell02-runtime.log",
+            "command": "scripts/qa/launcher-search.sh on Xvfb+Openbox: keyboard-only file, panel and confirmed action results",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "e7b6ff6bb15c9e2141af2e13d7e217fb9108cf01f872bcbda53aa1a65dd951f2"
+          }
+        ],
+        "source_sha": "3d2c504986ab2f688050c2b894db676883c79775"
+      },
+      "status": "VERIFIED",
+      "summary": "190 unit tests across core and topbar, 9 live PASS. Many-app session NOT_RUN; file results open their folder",
+      "updated_utc": "2026-12-04T10:21:26+00:00"
+    },
     "STORE-01": {
       "base_sha": "511eac703b31382c2485457f9c6c8e975dd95d9d",
       "evidence": {
@@ -720,5 +745,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:16:40+00:00"
+  "updated_utc": "2026-12-04T10:21:26+00:00"
 }
