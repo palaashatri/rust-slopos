@@ -183,7 +183,9 @@ pub fn decode_bytes_checked(
         return Err(DecodeError::Cancelled);
     }
     if looks_like_svg(data) {
-        let image = Image::from_svg(data, SVG_RASTER_SIZE)
+        // A file the user opens may come from anywhere: it must not read local
+        // files or inflate embedded data through its references.
+        let image = Image::from_svg_isolated(data, SVG_RASTER_SIZE)
             .map_err(|error| DecodeError::Damaged(error.to_string()))?;
         let (width, height) = (image.width(), image.height());
         return Ok(Decoded {
@@ -413,6 +415,28 @@ pub(crate) mod tests {
     use super::*;
     use image::{ImageEncoder, RgbaImage};
     use std::cell::Cell;
+
+    #[test]
+    fn an_svg_cannot_pull_a_local_file_into_the_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.png");
+        RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]))
+            .save(&secret)
+            .unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">
+                 <image xlink:href="{}" width="10" height="10"/>
+               </svg>"#,
+            secret.display()
+        );
+        let decoded = decode_bytes_checked(svg.as_bytes(), &|| false).unwrap();
+        assert_eq!(decoded.format, "SVG");
+        // Nothing was drawn: every pixel is still transparent.
+        assert!(
+            decoded.image.data().chunks(4).all(|pixel| pixel[3] == 0),
+            "the referenced local file was drawn"
+        );
+    }
 
     pub fn png(width: u32, height: u32) -> Vec<u8> {
         let mut image = RgbaImage::new(width, height);
