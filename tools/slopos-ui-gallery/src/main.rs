@@ -1,6 +1,7 @@
 //! Component gallery for the SLOPOS toolkit: one window per fixture, and a
 //! headless `--snapshot FILE` mode for review and QA captures.
 
+mod data_views;
 mod widgets;
 
 use slopos_ui::controls::button::{Button, ButtonOutcome};
@@ -18,7 +19,7 @@ use slopos_ui::scene::{Command, Scene};
 use slopos_ui::scene_raster::replay_to_raster;
 use slopos_ui::text::Font;
 
-const USAGE: &str = "usage: slopos-ui-gallery [--component surface|button-plate|buttons|text-field|widgets] [--scale INTEGER] [--snapshot FILE]";
+const USAGE: &str = "usage: slopos-ui-gallery [--component surface|button-plate|buttons|text-field|widgets|data-views] [--scale INTEGER] [--snapshot FILE]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GalleryFixture {
@@ -27,6 +28,7 @@ enum GalleryFixture {
     Buttons,
     TextField,
     Widgets,
+    DataViews,
 }
 
 impl GalleryFixture {
@@ -37,6 +39,7 @@ impl GalleryFixture {
             Self::Buttons => (320, 120),
             Self::TextField => (320, 130),
             Self::Widgets => widgets::SIZE,
+            Self::DataViews => data_views::SIZE,
         }
     }
 
@@ -47,6 +50,7 @@ impl GalleryFixture {
             Self::Buttons => "Buttons",
             Self::TextField => "Text Fields",
             Self::Widgets => "Widgets",
+            Self::DataViews => "Data views",
         }
     }
 }
@@ -82,8 +86,9 @@ fn parse_arguments(arguments: &[String]) -> Result<GalleryOptions, &'static str>
                     "buttons" => GalleryFixture::Buttons,
                     "text-field" => GalleryFixture::TextField,
                     "widgets" => GalleryFixture::Widgets,
+                    "data-views" => GalleryFixture::DataViews,
                     _ => return Err(
-                        "supported components are surface, button-plate, buttons, text-field and widgets",
+                        "supported components are surface, button-plate, buttons, text-field, widgets and data-views",
                     ),
                 });
             }
@@ -339,7 +344,7 @@ fn paint_fixture(
             }
         }
         // Painted by `widgets::Widgets`, never through `Gallery`.
-        GalleryFixture::Widgets => {}
+        GalleryFixture::Widgets | GalleryFixture::DataViews => {}
         GalleryFixture::TextField => {
             surface.clear(slopos_ui::theme::palette().surface)?;
             for field in &mut gallery.fields {
@@ -363,6 +368,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         let mut window = WindowOptions::new("Widgets", "slopos-ui-gallery", width, height);
+        window.scale = Some(options.scale);
+        platform::run(window, app, |_| {})?;
+        return Ok(());
+    }
+    if options.fixture == GalleryFixture::DataViews {
+        let mut app = data_views::DataViews::new();
+        if let Some(path) = options.snapshot {
+            let surface = RasterSurface::new(width, height, options.scale)?;
+            app.paint(&surface);
+            surface.save_png(&path)?;
+            return Ok(());
+        }
+        let mut window = WindowOptions::new("Data views", "slopos-ui-gallery", width, height);
         window.scale = Some(options.scale);
         platform::run(window, app, |_| {})?;
         return Ok(());
