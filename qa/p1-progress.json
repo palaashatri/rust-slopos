@@ -593,6 +593,31 @@
       "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:21:26+00:00"
     },
+    "SHELL-03": {
+      "base_sha": "6abad6ebecf97ee18b3b55776ddd6d66c025ac15",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/shell03-unit.log",
+            "command": "cargo test -p slopos-desktop -p slopos-fileops --locked (rename, clash refusal, Trash guard, shared dialogs)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "7849cccb47362eef4033fc15e3b1b5a615d4b9db49d037f79590eb2e1cf62a64"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell03-runtime.log",
+            "command": "scripts/qa/desktop-ops.sh on Xvfb+Openbox: F2 rename, clash refused, Delete and drop-on-Trash move files to the Trash",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "4e59d07a1d7e12c0d5a0ce0ff57349a28b45a5485473e63918bf46bf1501aa79"
+          }
+        ],
+        "source_sha": "6abad6ebecf97ee18b3b55776ddd6d66c025ac15"
+      },
+      "status": "VERIFIED",
+      "summary": "31 unit tests, 7 live PASS. GAP: dragging between the desktop and Files windows needs XDND in slopos-ui and is NOT built; rename, Trash and drop-on-Trash verified",
+      "updated_utc": "2026-12-04T10:23:52+00:00"
+    },
     "STORE-01": {
       "base_sha": "511eac703b31382c2485457f9c6c8e975dd95d9d",
       "evidence": {
@@ -745,5 +770,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:21:26+00:00"
+  "updated_utc": "2026-12-04T10:23:52+00:00"
 }
