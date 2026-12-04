@@ -33,6 +33,15 @@ impl Item {
             .unwrap_or(&self.fallback_name)
     }
 
+    /// What stays the same about this tile while the Dock's list changes:
+    /// the application id, or the fallback name for an unknown program.
+    pub fn identity(&self) -> &str {
+        self.app
+            .as_ref()
+            .map(|app| app.id.as_str())
+            .unwrap_or(&self.fallback_name)
+    }
+
     pub fn icon(&self) -> &str {
         self.app
             .as_ref()
