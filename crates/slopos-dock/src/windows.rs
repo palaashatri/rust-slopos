@@ -241,6 +241,9 @@ pub fn activate(window: u32) -> Result<(), String> {
             message,
         )?;
         conn.flush()?;
+        // A round trip, so the server has handled the request before this
+        // connection closes.
+        conn.get_input_focus()?.reply()?;
         Ok(())
     };
     run().map_err(|error| error.to_string())
@@ -261,6 +264,9 @@ pub fn close(window: u32) -> Result<(), String> {
             message,
         )?;
         conn.flush()?;
+        // A round trip, so the server has handled the request before this
+        // connection closes.
+        conn.get_input_focus()?.reply()?;
         Ok(())
     };
     run().map_err(|error| error.to_string())

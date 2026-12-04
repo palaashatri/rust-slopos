@@ -42,7 +42,7 @@ check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1;
 start_xvfb "$WORK/xvfb.log" || exit 2
 openbox >"$WORK/openbox.log" 2>&1 & PIDS="$PIDS $!"
 sleep 1
-"$BIN_DIR/slopos-dock" >"$WORK/dock.log" 2>&1 & DOCK=$!; PIDS="$PIDS $DOCK"
+RUST_LOG=debug "$BIN_DIR/slopos-dock" >"$WORK/dock.log" 2>&1 & DOCK=$!; PIDS="$PIDS $DOCK"
 sleep 2
 "$BIN_DIR/slopos-calculator" >"$WORK/calc1.log" 2>&1 & PIDS="$PIDS $!"
 sleep 1
@@ -101,6 +101,7 @@ check "the previews sit above the Dock (they end at $bottom, the Dock starts at 
 
 # Crossing from the tile into the popover keeps it open.
 xdotool mousemove "$tile_x" $((py + 75))
+xdotool mousemove_relative 1 0
 sleep 1.2
 grab "$WORK/crossed.png"
 box2=$(changed "$WORK/base.png" "$WORK/crossed.png")
@@ -121,7 +122,9 @@ xdotool mousemove "$tile_x" $((DOCK_Y + 30))
 sleep 1
 second_x=$((px + 10 + 176 + 8 + 88)); thumb_y=$((py + 10 + 55))
 xdotool mousemove "$second_x" "$thumb_y"
+xdotool mousemove_relative 1 0   # a hand always moves a little after arriving
 sleep 0.5
+[ -n "$OUT" ] && import -window root "$OUT/dock-previews-before-click.png"
 xdotool click 1
 sleep 1
 active=$(xdotool getactivewindow 2>/dev/null)
@@ -133,6 +136,7 @@ sleep 1
 xdotool mousemove "$tile_x" $((DOCK_Y + 30))
 sleep 1
 xdotool mousemove "$second_x" "$thumb_y"
+xdotool mousemove_relative 1 0   # a hand always moves a little after arriving
 sleep 0.5
 xdotool click 2
 sleep 1.5

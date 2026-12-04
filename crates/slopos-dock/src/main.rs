@@ -398,6 +398,12 @@ impl Dock {
     }
 
     fn handle_preview_popup(&mut self, event: &Event, control: &mut Control) {
+        // Any pointer activity in the popover means the pointer is in it, even
+        // when it arrived without moving (the toolkit sends no enter event).
+        if !matches!(event, Event::PointerLeft) {
+            let effect = self.hover.popup_entered();
+            self.apply_preview(effect, control);
+        }
         match event {
             Event::PointerMoved { x, y } => {
                 let effect = self.hover.popup_entered();
