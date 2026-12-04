@@ -328,7 +328,7 @@ impl Dock {
         if windows.is_empty() {
             return;
         }
-        let layout = preview::layout(windows.len());
+        let layout = preview::layout_within(windows.len(), self.screen.0.saturating_sub(8));
         let tile_rect = self.tile_bounds(tile);
         let rect = Rect {
             x: tile_rect.x + TILE as i32 / 2 - layout.size.0 as i32 / 2,

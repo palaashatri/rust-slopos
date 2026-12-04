@@ -202,7 +202,15 @@ pub struct Layout {
 
 /// Lays out `count` thumbnails (at most [`MAX_THUMBNAILS`]) in rows of at most
 /// [`MAX_COLUMNS`]. A count of zero gives an empty layout.
+#[cfg(test)]
 pub fn layout(count: usize) -> Layout {
+    layout_within(count, u32::MAX)
+}
+
+/// As [`layout`], with fewer columns when the popover would be wider than
+/// `max_width` (at least one column, so a very narrow screen still gets a
+/// popover whose every cell can be reached).
+pub fn layout_within(count: usize, max_width: u32) -> Layout {
     let count = count.min(MAX_THUMBNAILS);
     if count == 0 {
         return Layout {
@@ -210,7 +218,9 @@ pub fn layout(count: usize) -> Layout {
             cells: Vec::new(),
         };
     }
-    let columns = count.min(MAX_COLUMNS);
+    let fitting =
+        (max_width.saturating_sub(2 * PADDING).saturating_add(GAP) / (THUMB.0 + GAP)).max(1);
+    let columns = count.min(MAX_COLUMNS).min(fitting as usize);
     let rows = count.div_ceil(columns);
     let cell_height = THUMB.1 + TITLE_HEIGHT;
     let cells = (0..count)
@@ -404,6 +414,23 @@ mod tests {
             assert!(cell.x as u32 + cell.width <= many.size.0);
             assert!((cell.y as u32 + cell.height + TITLE_HEIGHT) <= many.size.1);
         }
+    }
+
+    #[test]
+    fn a_narrow_screen_gets_fewer_columns_and_every_cell_stays_inside() {
+        // 320 logical pixels (a 1280-pixel display at scale 4).
+        let narrow = layout_within(6, 320);
+        assert!(narrow.size.0 <= 320, "popover width {}", narrow.size.0);
+        assert_eq!(narrow.cells.len(), 6);
+        for cell in &narrow.cells {
+            assert!(cell.x as u32 + cell.width <= narrow.size.0);
+            assert!((cell.y as u32 + cell.height + TITLE_HEIGHT) <= narrow.size.1);
+        }
+        // Narrower than one column: still one column, nothing dropped.
+        let tiny = layout_within(3, 50);
+        assert_eq!(tiny.cells.len(), 3);
+        assert!(tiny.cells.iter().all(|c| c.x == PADDING as i32));
+        assert_eq!(layout_within(4, 10_000), layout(4));
     }
 
     #[test]
