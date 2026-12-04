@@ -147,6 +147,38 @@
       "summary": "committed at 38d96c3; single-agent verification",
       "updated_utc": "2026-10-30T06:21:37+00:00"
     },
+    "FILES-03": {
+      "base_sha": "c3e3c82cc28fce6d0d1954b65ce348738a502a95",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/files03-unit.log",
+            "command": "cargo test -p slopos-files --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "40879b1f5c78f55f44ddb63a5ea885a8f139e944d4333fe2047d844cf0a55641"
+          },
+          {
+            "artifact": ".work/p1/evidence/files03-runtime.log",
+            "command": "scripts/qa/files-large-network.sh on Xvfb+Openbox (9000-entry folder, End scroll, sftp and smb addresses)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "8cdddea2fd5164293eec8c1731c64affb755e0e4f1f7715980c4a87b6ba8571e"
+          },
+          {
+            "artifact": ".work/p1/evidence/files03-security.log",
+            "command": "network provider: address validation, no passwords in addresses, timeout, output cap, read-only listing, distinct auth/unreachable states",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "24bb2f8a5ed0d64a99f7493a2db58ee61ba00f25da056aa4f0bab78746684f7b"
+          }
+        ],
+        "source_sha": "c3e3c82cc28fce6d0d1954b65ce348738a502a95"
+      },
+      "status": "VERIFIED",
+      "summary": "102 unit tests, live 9000-entry folder and network-address run (8 PASS). Credential prompts via a secret agent are NOT implemented (no agent exists); auth failure is shown as text. Real SMB/SFTP servers NOT_RUN",
+      "updated_utc": "2026-12-04T10:09:14+00:00"
+    },
     "IBUS-01": {
       "base_sha": "8d6f4de6c3b2d7c87b2dd33b0600f338608328c4",
       "evidence": {
@@ -168,8 +200,8 @@
         ],
         "source_sha": "8d6f4de6c3b2d7c87b2dd33b0600f338608328c4"
       },
-      "status": "VERIFIED",
-      "summary": "395 toolkit unit tests and 11 fake-daemon D-Bus tests; live ibus-daemon NOT_RUN",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:06:32+00:00"
     },
     "IMAGE-01": {
@@ -547,5 +579,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:06:32+00:00"
+  "updated_utc": "2026-12-04T10:09:14+00:00"
 }
