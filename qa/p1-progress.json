@@ -111,8 +111,8 @@
         ],
         "source_sha": "4e0d3c7895c516efef0cad3e0b4014c1af3c999d"
       },
-      "status": "VERIFIED",
-      "summary": "44 unit tests as non-root, 16 live PASS, visual review. IME composition NOT_RUN",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:10:54+00:00"
     },
     "FILES-01": {
@@ -395,6 +395,47 @@
       "summary": "baseline recorded in ledger",
       "updated_utc": "2026-10-30T05:43:08+00:00"
     },
+    "PANELS-01": {
+      "base_sha": "a03823a189baae84cf72ea86b4818bbfc500266a",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/panels01-unit.log",
+            "command": "cargo test -p slopos-control-panels --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "b29b5e1ab951c43651c00d4495ccf33a233ae7efaf76f7a9301d959ecd979adb"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels01-runtime-all.log",
+            "command": "scripts/qa/app-runtime.sh (1x,2x) and scripts/qa/control-panels-journey.sh (all 11 categories)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "a098a7a9c8475f3db640ca06dad0855b1043be13fbdf845d8f964d4587060af6"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels-visual.png",
+            "command": "all 11 Control Panels categories on Xvfb with no system services",
+            "kind": "visual",
+            "resolution": "per-panel captures of the app window",
+            "result": "PASS",
+            "review": "Reviewed: every category shows its real state or an Unavailable reason with the provider error (NetworkManager, PulseAudio, BlueZ, timedated, power, CUPS), controls are disabled when unavailable, Display shows the real screen size, Keyboard shows the real layout, Dock shows the saved auto-hide setting. Known polish: the Date & Time error line is clipped at the right edge.",
+            "sha256": "39191dbeed68f31280b4af1ca3f6b7130149233710032f2f3b84bce9e859eec0"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels01-security.log",
+            "command": "denied and refused provider actions keep provider state; no value is invented",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "3898c291298994667f6e89aea227b2d1e68a3e726e0900081cbe5a7dcc72b382"
+          }
+        ],
+        "source_sha": "a03823a189baae84cf72ea86b4818bbfc500266a"
+      },
+      "status": "VERIFIED",
+      "summary": "32 unit tests, live 11-panel walk-through (23 PASS), visual review, provider denial tests. Live system providers NOT_RUN",
+      "updated_utc": "2026-12-04T10:12:20+00:00"
+    },
     "PORTAL-01": {
       "base_sha": "5b44d1b25c22cab6c0deb16eb48dd137be74f80d",
       "evidence": {
@@ -613,5 +654,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:10:54+00:00"
+  "updated_utc": "2026-12-04T10:12:21+00:00"
 }
