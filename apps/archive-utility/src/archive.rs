@@ -279,6 +279,11 @@ enum Flow {
 
 type Visit<'a> = dyn FnMut(&Header, &mut dyn Read) -> Result<Flow, ArchiveError> + 'a;
 
+/// Largest zstd window accepted (the window is memory the decoder allocates
+/// from the archive's own header). Above the decoder's 128 MiB default so
+/// ordinary `--long` archives open, and still bounded.
+const ZSTD_MAX_WINDOW: u64 = 256 * 1024 * 1024;
+
 /// Calls `visit` for each item in order, with a reader for its data.
 fn walk(archive: &Path, format: Format, visit: &mut Visit<'_>) -> Result<(), ArchiveError> {
     let file =
@@ -291,8 +296,18 @@ fn walk(archive: &Path, format: Format, visit: &mut Visit<'_>) -> Result<(), Arc
             visit,
         ),
         Format::TarZst => {
-            let mut decoder = ruzstd::StreamingDecoder::new(BufReader::new(file))
-                .map_err(|error| ArchiveError::NotArchive(error.to_string()))?;
+            let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+                BufReader::new(file),
+                ZSTD_MAX_WINDOW,
+            )
+            .map_err(|error| match error {
+                ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig {
+                    requested, ..
+                } => ArchiveError::NotArchive(format!(
+                    "the zstd window is {requested} bytes; the limit is {ZSTD_MAX_WINDOW}"
+                )),
+                other => ArchiveError::NotArchive(other.to_string()),
+            })?;
             walk_tar(&mut decoder, visit)
         }
         Format::TarXz => with_xz(file, |reader| walk_tar(reader, visit)),
@@ -314,7 +329,11 @@ fn walk_zip<R: Read + io::Seek>(reader: R, visit: &mut Visit<'_>) -> Result<(), 
             Kind::File
         };
         let header = Header {
-            raw_name: entry.name().to_owned(),
+            // A name zip cannot decode is given a form the path checks refuse.
+            raw_name: entry
+                .name()
+                .map(|name| name.into_owned())
+                .unwrap_or_else(|_| "../undecodable-name".to_owned()),
             kind,
             size: entry.size(),
             mode: entry.unix_mode().unwrap_or(0o644),
@@ -701,6 +720,21 @@ mod tests {
         );
         assert_eq!(listing.total_size(), 5);
         assert!(listing.first_refusal().is_none());
+    }
+
+    #[test]
+    fn a_zstd_frame_that_asks_for_a_huge_window_is_refused_not_allocated() {
+        // Magic, a frame header with a window descriptor of 2^40 bytes, then
+        // an empty last raw block. The decoder must refuse the window.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bomb.tar.zst");
+        fs::write(
+            &path,
+            [0x28, 0xB5, 0x2F, 0xFD, 0x00, 30 << 3, 0x01, 0x00, 0x00],
+        )
+        .unwrap();
+        let error = list(&path).unwrap_err().to_string();
+        assert!(error.contains("window"), "{error}");
     }
 
     #[test]
