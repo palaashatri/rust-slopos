@@ -23,7 +23,7 @@ use slopos_ui::text::Font;
 
 use capture::{Backend, CaptureError, X11Backend};
 use geometry::{fit_within, Preview};
-use model::{Delay, Mode};
+use model::{Delay, Mode, StartOptions};
 
 const WINDOW_BACKGROUND: Color = Color {
     red: 0xdd,
@@ -64,6 +64,9 @@ const NOTICE_NODE: u64 = 2;
 const PREVIEW_NODE: u64 = 3;
 const FIRST_CONTROL_ID: u64 = 10;
 
+/// Starts a program with one path argument.
+type Opener = Box<dyn FnMut(&str, &Path) -> Result<(), String>>;
+
 const NOTICE: &str = "Recording is not available in this build";
 const REGION_HINT: &str = "Drag over the screen to select a region";
 
@@ -74,6 +77,10 @@ enum Action {
     Take,
     SaveSelection,
     CancelRegion,
+    /// Open the last saved screenshot in the Image Viewer.
+    OpenSaved,
+    /// Open the folder the last screenshot was saved in, in Files.
+    ShowSaved,
 }
 
 struct Item {
@@ -158,6 +165,12 @@ pub struct ScreenshotApp {
     restoring: Vec<u32>,
     restore_retries: u32,
     status: String,
+    /// The last screenshot saved by this window, for Open and Show in Files.
+    saved: Option<PathBuf>,
+    /// Starts a program with one path; replaced in tests.
+    opener: Opener,
+    /// Begin the capture on the first event (from `--take`).
+    pending_take: bool,
     focused: Option<usize>,
     font: Font,
     /// Counts countdowns started, so each one has its own timer id.
@@ -213,6 +226,36 @@ impl ScreenshotApp {
                 height: 28,
             },
         ));
+        let half = (WIDTH as i32 - 2 * MARGIN - GAP) / 2;
+        for (index, (label, name, action)) in [
+            (
+                "Open",
+                "Open the last screenshot in the Image Viewer",
+                Action::OpenSaved,
+            ),
+            (
+                "Show in Files",
+                "Show the folder of the last screenshot in Files",
+                Action::ShowSaved,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = FIRST_CONTROL_ID + main_items.len() as u64;
+            main_items.push(Item::new(
+                id,
+                label,
+                name,
+                action,
+                Rect {
+                    x: MARGIN + index as i32 * (half + GAP),
+                    y: 190,
+                    width: half as u32,
+                    height: 26,
+                },
+            ));
+        }
         let mut app = Self {
             backend,
             pictures,
@@ -226,6 +269,9 @@ impl ScreenshotApp {
             restoring: Vec::new(),
             restore_retries: 0,
             status: String::new(),
+            saved: None,
+            opener: Box::new(open_with_program),
+            pending_take: false,
             focused: None,
             font: Font::system(13.0),
             countdown_generation: 0,
@@ -261,6 +307,7 @@ impl ScreenshotApp {
     fn sync(&mut self) {
         let (mode, delay) = (self.mode, self.delay);
         let counting = self.counting();
+        let has_saved = self.saved.is_some() && self.picker.is_none();
         let selection = self.picker.as_ref().and_then(Picker::selection).is_some();
         for item in self.items_mut() {
             match item.action {
@@ -290,6 +337,7 @@ impl ScreenshotApp {
                     item.accessible_name = name;
                 }
                 Action::CancelRegion => {}
+                Action::OpenSaved | Action::ShowSaved => item.button.enabled = has_saved,
             }
         }
     }
@@ -298,18 +346,23 @@ impl ScreenshotApp {
         matches!(self.phase, Phase::Countdown { .. })
     }
 
+    /// Moves focus to the next (or previous) enabled control, wrapping round;
+    /// a disabled button is never a stop.
     fn move_focus(&mut self, forward: bool) {
         let count = self.items().len();
-        if count == 0 {
-            return;
+        let mut next = self.focused;
+        for _ in 0..count {
+            next = Some(match next {
+                Some(current) if forward => (current + 1) % count,
+                Some(current) => (current + count - 1) % count,
+                None if forward => 0,
+                None => count - 1,
+            });
+            if next.is_some_and(|index| self.items()[index].button.enabled) {
+                self.set_focus(next);
+                return;
+            }
         }
-        let next = match self.focused {
-            Some(current) if forward => (current + 1) % count,
-            Some(current) => (current + count - 1) % count,
-            None if forward => 0,
-            None => count - 1,
-        };
-        self.set_focus(Some(next));
     }
 
     /// Moves keyboard focus. Reports whether the visible focus changed.
@@ -349,9 +402,41 @@ impl ScreenshotApp {
             Action::Take => self.take(control),
             Action::SaveSelection => self.save_selection(control),
             Action::CancelRegion => self.cancel_region(control),
+            Action::OpenSaved => self.open_saved(false),
+            Action::ShowSaved => self.open_saved(true),
         }
         self.sync();
         control.request_redraw();
+    }
+
+    /// Opens the last saved screenshot (or its folder) in the program that
+    /// handles it, and says so in the status line when that fails.
+    fn open_saved(&mut self, folder: bool) {
+        let Some(path) = self.saved.clone() else {
+            return;
+        };
+        let (program, target) = if folder {
+            ("slopos-files", path.parent().map(Path::to_path_buf))
+        } else {
+            ("slopos-image-viewer", Some(path))
+        };
+        let Some(target) = target else {
+            self.status = "The screenshot has no folder to show".into();
+            return;
+        };
+        if let Err(error) = (self.opener)(program, &target) {
+            self.status = format!("Could not open it: {error}");
+        }
+    }
+
+    /// Applies the command-line start options.
+    pub fn with_start(mut self, options: StartOptions) -> Self {
+        if let Some(mode) = options.mode {
+            self.mode = mode;
+        }
+        self.pending_take = options.take;
+        self.sync();
+        self
     }
 
     fn take(&mut self, control: &mut Control) {
@@ -501,12 +586,16 @@ impl ScreenshotApp {
             return;
         };
         self.status = match paths::save_png(image, &dir, unix_now()) {
-            Ok(path) => format!(
-                "Saved {}",
-                path.file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            ),
+            Ok(path) => {
+                let text = format!(
+                    "Saved {}",
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                );
+                self.saved = Some(path);
+                text
+            }
             Err(error) => format!("Could not save the screenshot: {error}"),
         };
     }
@@ -656,7 +745,7 @@ impl ScreenshotApp {
             let _ = item.button.paint(surface, &self.font);
         }
         self.text(surface, &self.status, MARGIN, 170);
-        self.text(surface, NOTICE, MARGIN, 214);
+        self.text(surface, NOTICE, MARGIN, 230);
         let folder = match &self.pictures {
             Some(path) => format!(
                 "Saves to {}",
@@ -664,7 +753,7 @@ impl ScreenshotApp {
             ),
             None => "No Pictures folder is available".into(),
         };
-        self.text(surface, &folder, MARGIN, 236);
+        self.text(surface, &folder, MARGIN, 252);
     }
 
     fn paint_picker(&self, surface: &RasterSurface, picker: &Picker) {
@@ -725,6 +814,10 @@ fn unix_now() -> u64 {
 
 impl App for ScreenshotApp {
     fn event(&mut self, event: &Event, control: &mut Control) {
+        if self.pending_take && !matches!(event, Event::CloseRequested) {
+            self.pending_take = false;
+            self.run(Action::Take, control);
+        }
         match event {
             Event::CloseRequested => {
                 self.restore_windows(control);
@@ -900,11 +993,25 @@ fn main() {
     }
     let mut options = WindowOptions::new("Screenshot", capture::APP_ID, WIDTH, HEIGHT);
     options.resizable = false;
-    let app = ScreenshotApp::new(Box::new(X11Backend::default()), pictures_folder());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let start = match StartOptions::parse(&args) {
+        Ok(start) => start,
+        Err(error) => {
+            eprintln!("slopos-screenshot: {error}");
+            std::process::exit(2);
+        }
+    };
+    let app =
+        ScreenshotApp::new(Box::new(X11Backend::default()), pictures_folder()).with_start(start);
     if let Err(error) = platform::run(options, app, |_| {}) {
         eprintln!("slopos-screenshot: {error}");
         std::process::exit(1);
     }
+}
+
+/// Starts `program` with one path argument, detached.
+fn open_with_program(program: &str, path: &Path) -> Result<(), String> {
+    slopos_core::process::launch(program, &[&path.to_string_lossy()]).map(|_| ())
 }
 
 fn argument(name: &str) -> Option<String> {
@@ -1031,6 +1138,116 @@ mod tests {
 
     fn timer(app: &mut ScreenshotApp, id: u64) {
         app.event(&Event::Timer(id), &mut Control::default());
+    }
+
+    type Opened = Rc<RefCell<Vec<(String, PathBuf)>>>;
+
+    fn recording_opener(app: &mut ScreenshotApp, fail: bool) -> Opened {
+        let log = Opened::default();
+        let sink = log.clone();
+        app.opener = Box::new(move |program, path| {
+            sink.borrow_mut()
+                .push((program.to_string(), path.to_path_buf()));
+            if fail {
+                Err("not installed".into())
+            } else {
+                Ok(())
+            }
+        });
+        log
+    }
+
+    fn enabled(app: &ScreenshotApp, label: &str) -> bool {
+        app.items()
+            .iter()
+            .find(|item| item.button.label == label)
+            .map(|item| item.button.enabled)
+            .unwrap_or_else(|| panic!("no control labelled {label}"))
+    }
+
+    #[test]
+    fn open_and_show_in_files_wait_for_a_saved_screenshot_then_open_it() {
+        let (mut app, dir) = app_with(FakeBackend::new(200, 100));
+        let opened = recording_opener(&mut app, false);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Window");
+        assert!(!enabled(&app, "Open") && !enabled(&app, "Show in Files"));
+        press(&mut app, &mut control, "Open");
+        assert!(
+            opened.borrow().is_empty(),
+            "a disabled button opened something"
+        );
+        press(&mut app, &mut control, "Take Screenshot");
+        let saved = saved_files(&dir);
+        assert_eq!(saved.len(), 1);
+        assert!(enabled(&app, "Open") && enabled(&app, "Show in Files"));
+        press(&mut app, &mut control, "Open");
+        press(&mut app, &mut control, "Show in Files");
+        let opened = opened.borrow();
+        assert_eq!(
+            opened[0],
+            ("slopos-image-viewer".to_string(), saved[0].clone())
+        );
+        assert_eq!(
+            opened[1],
+            ("slopos-files".to_string(), dir.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_reported_in_the_status_line() {
+        let (mut app, _dir) = app_with(FakeBackend::new(200, 100));
+        let _ = recording_opener(&mut app, true);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Window");
+        press(&mut app, &mut control, "Take Screenshot");
+        press(&mut app, &mut control, "Open");
+        assert_eq!(app.status, "Could not open it: not installed");
+    }
+
+    #[test]
+    fn start_options_choose_the_mode_and_take_on_the_first_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = StartOptions::parse(&["--mode".to_string(), "window".to_string()]).unwrap();
+        let app = ScreenshotApp::new(
+            Box::new(FakeBackend::new(200, 100)),
+            Some(dir.path().to_path_buf()),
+        )
+        .with_start(options);
+        assert_eq!(app.mode, Mode::Window);
+        assert!(!app.pending_take, "--take was not given");
+
+        let options = StartOptions::parse(&[
+            "--mode".to_string(),
+            "window".to_string(),
+            "--take".to_string(),
+        ])
+        .unwrap();
+        let mut app = ScreenshotApp::new(
+            Box::new(FakeBackend::new(200, 100)),
+            Some(dir.path().to_path_buf()),
+        )
+        .with_start(options);
+        assert!(saved_files(&dir).is_empty(), "captured before the app ran");
+        app.event(&Event::PointerLeft, &mut Control::default());
+        assert_eq!(saved_files(&dir).len(), 1);
+        app.event(&Event::PointerLeft, &mut Control::default());
+        assert_eq!(saved_files(&dir).len(), 1, "took a second screenshot");
+    }
+
+    #[test]
+    fn closing_before_the_first_event_does_not_start_a_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = ScreenshotApp::new(
+            Box::new(FakeBackend::new(200, 100)),
+            Some(dir.path().to_path_buf()),
+        )
+        .with_start(StartOptions {
+            mode: None,
+            take: true,
+        });
+        app.event(&Event::CloseRequested, &mut Control::default());
+        assert!(saved_files(&dir).is_empty());
     }
 
     #[test]
@@ -1657,7 +1874,9 @@ mod tests {
         assert_eq!(tree.focus, accesskit::NodeId(ROOT_NODE));
         key(&mut app, &mut Control::default(), Key::Tab, false);
         let tree = app.accessibility().expect("tree");
-        assert_eq!(tree.focus, accesskit::NodeId(FIRST_CONTROL_ID));
+        // Save selection is disabled until a region is dragged, so Tab skips
+        // it and lands on Cancel.
+        assert_eq!(tree.focus, accesskit::NodeId(FIRST_CONTROL_ID + 1));
     }
 
     #[test]
@@ -1673,6 +1892,28 @@ mod tests {
         // Take Screenshot with no delay starts the capture: the windows hide.
         key(&mut app, &mut control, Key::Enter, false);
         assert_eq!(app.phase, Phase::Settling { mode: Mode::Screen });
+    }
+
+    #[test]
+    fn tab_skips_disabled_buttons_until_a_screenshot_is_saved() {
+        let (mut app, _dir) = app_with(FakeBackend::new(200, 100));
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Window");
+        let order = |app: &mut ScreenshotApp, control: &mut Control| {
+            let mut labels = Vec::new();
+            for _ in 0..app.items().len() {
+                key(app, control, Key::Tab, false);
+                let index = app.focused.expect("focus");
+                labels.push(app.items()[index].button.label.clone());
+            }
+            labels
+        };
+        let before = order(&mut app, &mut control);
+        assert!(!before.iter().any(|l| l == "Open" || l == "Show in Files"));
+        press(&mut app, &mut control, "Take Screenshot");
+        let after = order(&mut app, &mut control);
+        assert!(after.iter().any(|l| l == "Open"));
+        assert!(after.iter().any(|l| l == "Show in Files"));
     }
 
     #[test]
