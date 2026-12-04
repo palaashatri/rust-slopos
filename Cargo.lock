@@ -4002,6 +4002,7 @@ dependencies = [
  "libc",
  "log",
  "slopos-core",
+ "slopos-fileops",
  "slopos-mixer",
  "slopos-services",
  "slopos-ui",
