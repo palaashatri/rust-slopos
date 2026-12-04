@@ -432,9 +432,9 @@
         ],
         "source_sha": "a03823a189baae84cf72ea86b4818bbfc500266a"
       },
-      "status": "VERIFIED",
-      "summary": "32 unit tests, live 11-panel walk-through (23 PASS), visual review, provider denial tests. Live system providers NOT_RUN",
-      "updated_utc": "2026-12-04T10:12:20+00:00"
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:12:21+00:00"
     },
     "PORTAL-01": {
       "base_sha": "5b44d1b25c22cab6c0deb16eb48dd137be74f80d",
@@ -501,6 +501,40 @@
       "status": "INTEGRATED",
       "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T09:46:36+00:00"
+    },
+    "SHELL-01": {
+      "base_sha": "e744812ae867e660e171196df37152d0677fca77",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/shell01-unit.log",
+            "command": "cargo test -p slopos-topbar --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "76551e1c8be10c8b5c79988ef3fa26cf93b8841c4283bef28e858a23315d204c"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell01-runtime-all.log",
+            "command": "scripts/qa/topbar-shell.sh, scripts/qa/topbar-mixer.sh and scripts/smoke-session.sh (full session) on Xvfb+Openbox",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "137243eb7d9bb3486ba3845772290c3d9f271f50053ba91cbb43916b3d71279d"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell01-visual.png",
+            "command": "top bar: unavailable states, notification toast, clock popover, Network popover",
+            "kind": "visual",
+            "resolution": "top-right 640x330 crops of a 1280x800 display",
+            "result": "PASS",
+            "review": "Reviewed: the bar shows Battery, Bluetooth and Network as unavailable with no invented values; a Notify call appears as a toast with app name, summary and body; the clock popover shows the date and the timedate provider reason with Date and Time Preferences; the Network popover shows the NetworkManager reason with Network Preferences; the active item is highlighted. Background is black because no desktop is running in this check.",
+            "sha256": "e8c5e18f03fcafb69a7de2b9f4289ee4261c90e42d39df44e14514af96d3934e"
+          }
+        ],
+        "source_sha": "e744812ae867e660e171196df37152d0677fca77"
+      },
+      "status": "VERIFIED",
+      "summary": "114 unit tests, 13 live PASS plus full session smoke, visual review. Real providers, OSD on hardware and reduced motion on a real session NOT_RUN",
+      "updated_utc": "2026-12-04T10:15:12+00:00"
     },
     "STORE-01": {
       "base_sha": "511eac703b31382c2485457f9c6c8e975dd95d9d",
@@ -654,5 +688,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:12:21+00:00"
+  "updated_utc": "2026-12-04T10:15:12+00:00"
 }
