@@ -10,6 +10,7 @@
 //! `~/.config/slopos-i/dock.conf`.
 
 mod autohide;
+mod keys;
 mod model;
 mod pins;
 mod preview;
@@ -64,12 +65,18 @@ const ROOT_NODE: u64 = 1;
 const MENU_POPUP: u64 = 1;
 /// The window previews' popup.
 const PREVIEW_POPUP: u64 = 3;
+/// The name label that holds the keyboard while the Dock is navigated by key.
+const KEY_POPUP: u64 = 4;
+/// X keysym of F3: Ctrl+F3 moves the keyboard focus to the Dock.
+const XK_F3: u32 = 0xffc0;
 /// The menu's accessibility id. Its items are derived from it, so it must not
 /// be the root (1) or a tile (100 and up).
 const MENU_NODE: u64 = 2;
 /// The auto-hide checkbox, always in the tree, so an assistive technology can
 /// change the setting without a pointer.
 const AUTO_HIDE_NODE: u64 = 3;
+/// The open window previews' group. Its thumbnails are `(PREVIEW_NODE << 32) | (n + 1)`.
+const PREVIEW_NODE: u64 = 4;
 const FIRST_TILE_NODE: u64 = 100;
 
 struct Dock {
@@ -94,6 +101,8 @@ struct Dock {
     /// Thumbnail pictures by window id; `None` while loading or unavailable.
     thumb_images: HashMap<u32, Option<Image>>,
     thumbs: Option<thumbs::Requests>,
+    /// Keyboard navigation, while it is active.
+    nav: Option<keys::Navigator>,
 }
 
 /// The windows shown in the previews popover, top-most first.
@@ -127,6 +136,7 @@ impl Dock {
             preview: None,
             thumb_images: HashMap::new(),
             thumbs: None,
+            nav: None,
         };
         dock.rebuild();
         dock
@@ -303,6 +313,186 @@ impl Dock {
         }
     }
 
+    // ---- Keyboard ------------------------------------------------------
+
+    /// The tile that has the keyboard focus, if any.
+    fn focused_tile(&self) -> Option<usize> {
+        self.nav.map(|nav| match nav.focus {
+            keys::Focus::Tile(tile) | keys::Focus::Preview { tile, .. } => tile,
+        })
+    }
+
+    /// Ctrl+F3: reveal the Dock and take the keyboard. Starts on the active
+    /// tile, or the first.
+    fn enter_keyboard(&mut self, control: &mut Control) {
+        if self.items.is_empty() || self.nav.is_some() {
+            return;
+        }
+        if self.menu.is_open() {
+            self.close_menu(control);
+        }
+        self.dismiss_preview(control);
+        let active = self.snapshot.active;
+        let start = self
+            .items
+            .iter()
+            .position(|item| item.is_active(active))
+            .unwrap_or(0);
+        self.nav = Some(keys::Navigator::at(start));
+        let effect = self.auto.show();
+        self.apply(effect, control);
+        let effect = self.auto.hold(true);
+        self.apply(effect, control);
+        self.place_key_label(control);
+        control.request_redraw();
+    }
+
+    fn leave_keyboard(&mut self, control: &mut Control) {
+        if self.nav.take().is_none() {
+            return;
+        }
+        self.dismiss_preview(control);
+        control.close_popup(KEY_POPUP);
+        if !self.menu.is_open() {
+            let effect = self.auto.hold(false);
+            self.apply(effect, control);
+        }
+        control.request_redraw();
+    }
+
+    /// The label above the focused tile; it is also the popup that holds the
+    /// keyboard grab.
+    fn place_key_label(&mut self, control: &mut Control) {
+        let Some(tile) = self.focused_tile() else {
+            return;
+        };
+        let (width, height) = self.key_label_size(tile);
+        let bounds = self.tile_bounds(tile);
+        control.open_popup(
+            KEY_POPUP,
+            Rect {
+                x: bounds.x + TILE as i32 / 2 - width as i32 / 2,
+                y: -(height as i32) - 4,
+                width,
+                height,
+            },
+            true,
+        );
+    }
+
+    fn key_label_size(&self, tile: usize) -> (u32, u32) {
+        let text = self.items.get(tile).map_or("", Item::name);
+        let extent = measure(text, &self.label_font());
+        (
+            extent.width.ceil() as u32 + 16,
+            extent.height.ceil() as u32 + 8,
+        )
+    }
+
+    fn label_font(&self) -> Font {
+        Font::system(13.0)
+    }
+
+    fn paint_key_label(&self, surface: &RasterSurface) {
+        let Some(tile) = self.focused_tile() else {
+            return;
+        };
+        let (width, height) = (surface.logical_width(), surface.logical_height());
+        let _ = surface.clear(BODY);
+        let _ = surface.stroke_rect(
+            Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            Color::BLACK,
+        );
+        let text = self.items.get(tile).map_or("", Item::name);
+        let _ = surface.draw_text(text, 8, 4, &self.label_font(), Color::BLACK);
+    }
+
+    fn handle_key_popup(&mut self, event: &Event, control: &mut Control) {
+        let Event::KeyPressed { key, modifiers } = event else {
+            // A press outside the label, on the Dock or elsewhere, ends it.
+            if matches!(event, Event::PointerPressed { .. }) {
+                self.leave_keyboard(control);
+            }
+            return;
+        };
+        let Some(mut nav) = self.nav else {
+            return;
+        };
+        let outcome = nav.key(key.clone(), *modifiers, &*self);
+        self.nav = Some(nav);
+        match outcome {
+            keys::Outcome::Ignored => {}
+            keys::Outcome::Moved => {
+                self.show_keyboard_focus(control);
+            }
+            keys::Outcome::Leave => self.leave_keyboard(control),
+            keys::Outcome::Activate(tile) => {
+                if let Some(item) = self.items.get(tile) {
+                    let action = model::click(item, self.snapshot.active);
+                    self.leave_keyboard(control);
+                    self.perform(action);
+                }
+            }
+            keys::Outcome::OpenPreview(tile) => {
+                self.show_preview(tile, control);
+                self.show_keyboard_focus(control);
+            }
+            keys::Outcome::ClosePreview => {
+                self.dismiss_preview(control);
+                control.request_redraw();
+            }
+            keys::Outcome::ActivateWindow { tile, window } => {
+                if let Some(id) = self.preview_window(tile, window) {
+                    self.leave_keyboard(control);
+                    if let Err(error) = windows::activate(id) {
+                        log::warn!("Dock cannot reach window {id}: {error}");
+                    }
+                }
+            }
+            keys::Outcome::CloseWindow { tile, window } => {
+                if let Some(id) = self.preview_window(tile, window) {
+                    self.leave_keyboard(control);
+                    if let Err(error) = windows::close(id) {
+                        log::warn!("Dock cannot close window {id}: {error}");
+                    }
+                }
+            }
+            keys::Outcome::Menu(tile) => {
+                let x = self.tile_bounds(tile).x + TILE as i32 / 2;
+                self.leave_keyboard(control);
+                self.open_menu(x, control);
+            }
+        }
+    }
+
+    /// Mirror the keyboard focus into what is drawn: the label follows the
+    /// tile, the previews highlight the focused thumbnail.
+    fn show_keyboard_focus(&mut self, control: &mut Control) {
+        let Some(nav) = self.nav else {
+            return;
+        };
+        match nav.focus {
+            keys::Focus::Tile(_) => self.place_key_label(control),
+            keys::Focus::Preview { window, .. } => {
+                if let Some(preview) = &mut self.preview {
+                    preview.hovered = Some(window);
+                }
+            }
+        }
+        control.request_redraw();
+    }
+
+    /// The window id of thumbnail `window` of `tile`'s open previews.
+    fn preview_window(&self, tile: usize, window: usize) -> Option<u32> {
+        let preview = self.preview.as_ref().filter(|p| p.tile == tile)?;
+        preview.windows.get(window).map(|w| w.id)
+    }
+
     fn apply_preview(&mut self, effect: preview::Effect, control: &mut Control) {
         match effect {
             preview::Effect::None => {}
@@ -363,7 +553,8 @@ impl Dock {
         }
         control.close_popup(PREVIEW_POPUP);
         self.thumb_images.clear();
-        if !self.menu.is_open() {
+        // Keyboard mode keeps its own hold until `leave_keyboard`.
+        if !self.menu.is_open() && self.nav.is_none() {
             let effect = self.auto.hold(false);
             self.apply(effect, control);
         }
@@ -515,8 +706,22 @@ impl Dock {
         let Some(snapshot) = latest else { return };
         let had = self.items.len();
         let had_separator = self.has_separator();
+        // The focused tile keeps its application when an earlier tile goes.
+        let focused = self.nav.and_then(|nav| match nav.focus {
+            keys::Focus::Tile(tile) | keys::Focus::Preview { tile, .. } => self
+                .items
+                .get(tile)
+                .map(|item| (item.identity().to_owned(), tile)),
+        });
         self.snapshot = snapshot;
         self.rebuild();
+        if let (Some((identity, old)), Some(nav)) = (focused, self.nav.as_mut()) {
+            if let Some(now) = self.items.iter().position(|i| i.identity() == identity) {
+                if now != old {
+                    nav.focus = keys::Focus::Tile(now);
+                }
+            }
+        }
         // Previews of windows that are gone, or of a tile that moved, close.
         let stale = self.preview.as_ref().is_some_and(|preview| {
             let current: Vec<u32> = self
@@ -539,7 +744,32 @@ impl Dock {
         if self.items.len() != had || self.has_separator() != had_separator {
             control.set_geometry(self.current_geometry());
         }
+        if let Some(mut nav) = self.nav {
+            if stale {
+                if let keys::Focus::Preview { tile, .. } = nav.focus {
+                    nav.focus = keys::Focus::Tile(tile);
+                }
+            }
+            if nav.reconcile(&*self) {
+                self.nav = Some(nav);
+                self.place_key_label(control);
+            } else {
+                self.leave_keyboard(control);
+            }
+        }
         control.request_redraw();
+    }
+}
+
+impl keys::Layout for Dock {
+    fn tiles(&self) -> usize {
+        self.items.len()
+    }
+
+    fn previews(&self, tile: usize) -> usize {
+        self.items
+            .get(tile)
+            .map_or(0, |item| item.windows.len().min(preview::MAX_THUMBNAILS))
     }
 }
 
@@ -562,14 +792,19 @@ impl App for Dock {
                     self.hovered = hovered;
                     control.request_redraw();
                 }
-                let effect = match hovered {
-                    Some(tile) => {
-                        let windows = !self.items[tile].windows.is_empty();
-                        self.hover.tile_entered(tile, windows)
-                    }
-                    None => self.hover.tile_left(),
-                };
-                self.apply_preview(effect, control);
+                // While the keyboard drives the Dock, the pointer drifting
+                // over another tile must not swap the open preview out from
+                // under the focused thumbnail.
+                if self.nav.is_none() {
+                    let effect = match hovered {
+                        Some(tile) => {
+                            let windows = !self.items[tile].windows.is_empty();
+                            self.hover.tile_entered(tile, windows)
+                        }
+                        None => self.hover.tile_left(),
+                    };
+                    self.apply_preview(effect, control);
+                }
             }
             Event::PointerLeft => {
                 let effect = self.auto.pointer_left();
@@ -584,6 +819,7 @@ impl App for Dock {
                 // A press on the reveal strip shows the Dock first.
                 let effect = self.auto.pointer_moved();
                 self.apply(effect, control);
+                self.leave_keyboard(control);
                 self.dismiss_preview(control);
                 if self.menu.is_open() {
                     // A press on the Dock dismisses its menu, as one anywhere else does.
@@ -606,6 +842,12 @@ impl App for Dock {
             Event::Timer(id) => {
                 let effect = self.auto.timer(*id);
                 self.apply(effect, control);
+            }
+            Event::GlobalKey { keysym, modifiers } if *keysym == XK_F3 && modifiers.control => {
+                self.enter_keyboard(control);
+            }
+            Event::Popup { id, event } if *id == KEY_POPUP => {
+                self.handle_key_popup(event, control);
             }
             Event::Popup { id, event } if *id == PREVIEW_POPUP => {
                 self.handle_preview_popup(event, control);
@@ -634,6 +876,21 @@ impl App for Dock {
                 let on = !self.auto.enabled();
                 self.set_autohide(on, control);
             }
+            Event::Accessibility(AccessibilityRequest::Click(id)) if id >> 32 == PREVIEW_NODE => {
+                let index = (id & 0xffff_ffff).checked_sub(1).map(|n| n as usize);
+                let target = self.preview.as_ref().and_then(|preview| {
+                    index
+                        .and_then(|i| preview.windows.get(i))
+                        .map(|window| window.id)
+                });
+                if let Some(window) = target {
+                    if let Err(error) = windows::activate(window) {
+                        log::warn!("Dock cannot reach window {window}: {error}");
+                    }
+                    self.leave_keyboard(control);
+                    self.dismiss_preview(control);
+                }
+            }
             Event::Accessibility(AccessibilityRequest::Click(id)) => {
                 let index = id.checked_sub(FIRST_TILE_NODE).map(|index| index as usize);
                 if let Some(item) = index.and_then(|index| self.items.get(index)) {
@@ -647,6 +904,8 @@ impl App for Dock {
     fn paint_popup(&mut self, id: u64, surface: &RasterSurface) {
         if id == MENU_POPUP {
             let _ = self.menu.paint(surface);
+        } else if id == KEY_POPUP {
+            self.paint_key_label(surface);
         } else if id == PREVIEW_POPUP {
             self.paint_preview(surface);
         }
@@ -728,6 +987,18 @@ impl App for Dock {
                     HOVER_TILE,
                 );
             }
+            if self.focused_tile() == Some(index) {
+                // A black frame marks the keyboard focus.
+                let _ = surface.stroke_rect(
+                    Rect {
+                        x: bounds.x + 1,
+                        y: bounds.y - 1,
+                        width: bounds.width - 2,
+                        height: bounds.height + 2,
+                    },
+                    Color::BLACK,
+                );
+            }
             let offset = (TILE - ICON) as i32 / 2 + i32::from(pressed);
             let (icon_x, icon_y) = (bounds.x + offset, bounds.y + offset);
             match self.icon(item.icon()) {
@@ -790,6 +1061,42 @@ impl App for Dock {
         nodes.push((NodeId(AUTO_HIDE_NODE), toggle));
         children.push(NodeId(AUTO_HIDE_NODE));
         let mut focus = NodeId(ROOT_NODE);
+        if let Some(tile) = self.focused_tile() {
+            focus = NodeId(FIRST_TILE_NODE + tile as u64);
+        }
+        if let Some(preview) = &self.preview {
+            // The window previews are part of the Dock's tree, one button per
+            // window, so an assistive technology can raise a window without a
+            // pointer. Their on-screen bounds are not reported.
+            let mut group = Node::new(Role::Group);
+            let name = self.items.get(preview.tile).map_or("", Item::name);
+            group.set_label(format!("Windows of {name}"));
+            let mut thumbs = Vec::new();
+            for (index, window) in preview.windows.iter().enumerate() {
+                let id = NodeId((PREVIEW_NODE << 32) | (index as u64 + 1));
+                let mut node = Node::new(Role::Button);
+                node.set_label(if window.title.is_empty() {
+                    "(untitled)"
+                } else {
+                    window.title.as_str()
+                });
+                node.add_action(A11yAction::Click);
+                nodes.push((id, node));
+                thumbs.push(id);
+                if self.nav.is_some_and(|nav| {
+                    nav.focus
+                        == keys::Focus::Preview {
+                            tile: preview.tile,
+                            window: index,
+                        }
+                }) {
+                    focus = id;
+                }
+            }
+            group.set_children(thumbs);
+            nodes.push((NodeId(PREVIEW_NODE), group));
+            children.push(NodeId(PREVIEW_NODE));
+        }
         if self.menu.is_open() {
             // The right-click menu (its auto-hide item) is part of the Dock.
             children.push(NodeId(MENU_NODE));
@@ -886,6 +1193,14 @@ fn main() {
     };
     options.resizable = false;
     options.position = Some((geometry.x, geometry.y));
+    // Ctrl+F3 moves the keyboard focus to the Dock.
+    options.global_keys = vec![(
+        XK_F3,
+        slopos_ui::event::Modifiers {
+            control: true,
+            ..Default::default()
+        },
+    )];
     let result = platform::run(options, dock, move |proxy| {
         let thumb_proxy = proxy.clone();
         if let Err(error) = thumb_worker.spawn(move || thumb_proxy.wake()) {
@@ -949,6 +1264,7 @@ mod tests {
             preview: None,
             thumb_images: HashMap::new(),
             thumbs: None,
+            nav: None,
         };
         dock.rebuild();
         dock
@@ -1277,5 +1593,298 @@ mod tests {
             .collect();
         // The Dock, its tiles, then the auto-hide checkbox that is always present.
         assert_eq!(labels, ["Dock", "Files, 2 windows", "Dock auto-hide"]);
+    }
+    fn ctrl() -> slopos_ui::event::Modifiers {
+        slopos_ui::event::Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    }
+
+    fn key(dock: &mut Dock, key: slopos_ui::event::Key, control: &mut Control) {
+        dock.event(
+            &Event::Popup {
+                id: KEY_POPUP,
+                event: Box::new(Event::KeyPressed {
+                    key,
+                    modifiers: Default::default(),
+                }),
+            },
+            control,
+        );
+    }
+
+    fn opened(control: &Control, id: u64) -> Option<(Rect, bool)> {
+        control
+            .popup_requests()
+            .iter()
+            .rev()
+            .find_map(|request| match request {
+                platform::PopupRequest::Open {
+                    id: open,
+                    rect,
+                    grab,
+                } if *open == id => Some((*rect, *grab)),
+                _ => None,
+            })
+    }
+
+    fn closed(control: &Control, id: u64) -> bool {
+        control
+            .popup_requests()
+            .iter()
+            .any(|r| matches!(r, platform::PopupRequest::Close { id: c } if *c == id))
+    }
+
+    #[test]
+    fn ctrl_f3_takes_the_keyboard_on_the_active_tile_and_shows_a_hidden_dock() {
+        let mut dock = dock(
+            vec![app("a"), app("b")],
+            vec![window(2, "A"), window(3, "B")],
+        );
+        dock.auto = AutoHide::new(true);
+        assert!(dock.auto.hidden());
+        let mut control = Control::default();
+        dock.event(
+            &Event::GlobalKey {
+                keysym: XK_F3,
+                modifiers: ctrl(),
+            },
+            &mut control,
+        );
+        assert!(!dock.auto.hidden(), "the Dock is shown");
+        let (_, grab) = opened(&control, KEY_POPUP).expect("a label popup holds the keys");
+        assert!(grab);
+        let tree = dock.accessibility().unwrap();
+        let tile = dock.snapshot.active.and_then(|_| {
+            dock.items
+                .iter()
+                .position(|i| i.is_active(dock.snapshot.active))
+        });
+        assert_eq!(
+            tree.focus,
+            accesskit::NodeId(FIRST_TILE_NODE + tile.unwrap_or(0) as u64)
+        );
+    }
+
+    #[test]
+    fn other_shortcuts_and_an_empty_dock_do_not_start_keyboard_mode() {
+        let mut dock = dock(vec![app("a")], Vec::new());
+        let mut control = Control::default();
+        dock.event(
+            &Event::GlobalKey {
+                keysym: XK_F3,
+                modifiers: Default::default(),
+            },
+            &mut control,
+        );
+        assert!(dock.nav.is_none() && opened(&control, KEY_POPUP).is_none());
+        let mut empty = Dock {
+            items: Vec::new(),
+            ..dock
+        };
+        empty.enter_keyboard(&mut control);
+        assert!(empty.nav.is_none());
+    }
+
+    #[test]
+    fn arrows_move_the_label_and_the_focus_ring_and_enter_leaves() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a"), app("b"), app("c")], Vec::new());
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        assert_eq!(dock.focused_tile(), Some(0));
+        let first = opened(&control, KEY_POPUP).unwrap().0;
+        key(&mut dock, Key::Right, &mut control);
+        assert_eq!(dock.focused_tile(), Some(1));
+        let second = opened(&control, KEY_POPUP).unwrap().0;
+        assert!(second.x != first.x, "the label follows the tile");
+        key(&mut dock, Key::Enter, &mut control);
+        assert!(dock.nav.is_none());
+        assert!(closed(&control, KEY_POPUP));
+    }
+
+    #[test]
+    fn up_opens_the_previews_and_arrows_pick_a_window_then_escape_steps_back() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(
+            vec![app("a")],
+            vec![window(2, "A"), window(3, "A"), window(4, "A")],
+        );
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        assert!(opened(&control, PREVIEW_POPUP).is_some());
+        assert_eq!(dock.preview.as_ref().unwrap().hovered, Some(0));
+        key(&mut dock, Key::Right, &mut control);
+        assert_eq!(dock.preview.as_ref().unwrap().hovered, Some(1));
+        key(&mut dock, Key::Escape, &mut control);
+        assert!(dock.preview.is_none(), "the previews closed");
+        assert_eq!(dock.focused_tile(), Some(0), "the tile keeps the focus");
+        key(&mut dock, Key::Escape, &mut control);
+        assert!(dock.nav.is_none());
+    }
+
+    #[test]
+    fn leaving_releases_auto_hide_so_the_dock_hides_again() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a")], Vec::new());
+        dock.auto = AutoHide::new(true);
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Escape, &mut control);
+        assert!(
+            !control.timer_requests().is_empty(),
+            "a hide is scheduled once the keyboard is done"
+        );
+    }
+
+    #[test]
+    fn the_menu_key_opens_the_context_menu_for_the_tile() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a")], Vec::new());
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Other(keys::XK_MENU), &mut control);
+        assert!(dock.nav.is_none());
+        assert!(dock.menu.is_open());
+        assert!(opened(&control, MENU_POPUP).is_some());
+    }
+
+    #[test]
+    fn a_press_on_the_dock_ends_keyboard_mode() {
+        let mut dock = dock(vec![app("a")], Vec::new());
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        dock.event(
+            &Event::PointerPressed {
+                x: 20,
+                y: 20,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert!(dock.nav.is_none());
+    }
+
+    #[test]
+    fn a_window_list_that_loses_the_focused_windows_steps_the_focus_back() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a")], vec![window(2, "A")]);
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        assert!(dock.preview.is_some());
+        let (sender, receiver) = mpsc::channel();
+        dock.updates = receiver;
+        sender.send(Snapshot::default()).unwrap();
+        dock.apply_updates(&mut control);
+        assert!(dock.preview.is_none());
+        assert_eq!(dock.focused_tile(), Some(0));
+        assert!(matches!(dock.nav.unwrap().focus, keys::Focus::Tile(0)));
+    }
+    #[test]
+    fn open_previews_are_in_the_tree_and_a_click_on_a_thumbnail_closes_them() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a")], vec![window(2, "A"), window(3, "A")]);
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        key(&mut dock, Key::Right, &mut control);
+        let tree = dock.accessibility().unwrap();
+        let group = tree
+            .nodes
+            .iter()
+            .find(|(id, _)| id.0 == PREVIEW_NODE)
+            .expect("the previews are in the tree");
+        assert_eq!(group.1.children().len(), 2);
+        let second = accesskit::NodeId((PREVIEW_NODE << 32) | 2);
+        assert_eq!(tree.focus, second, "the focused thumbnail has the focus");
+        let thumb = tree.nodes.iter().find(|(id, _)| *id == second).unwrap();
+        assert!(thumb.1.label().is_some());
+        dock.event(
+            &Event::Accessibility(AccessibilityRequest::Click(second.0)),
+            &mut control,
+        );
+        assert!(dock.preview.is_none() && dock.nav.is_none());
+        let after = dock.accessibility().unwrap();
+        assert!(!after.nodes.iter().any(|(id, _)| id.0 == PREVIEW_NODE));
+    }
+
+    #[test]
+    fn closing_keyboard_opened_previews_keeps_auto_hide_held_until_keyboard_mode_ends() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(vec![app("a")], vec![window(2, "A"), window(3, "A")]);
+        dock.auto = AutoHide::new(true);
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        assert!(dock.preview.is_some());
+        key(&mut dock, Key::Down, &mut control);
+        assert!(dock.preview.is_none() && dock.nav.is_some());
+        assert!(dock.auto.held(), "the Dock stays up while keys are held");
+        dock.leave_keyboard(&mut control);
+        assert!(!dock.auto.held());
+    }
+
+    #[test]
+    fn the_pointer_drifting_over_another_tile_keeps_the_keyboard_preview_open() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(
+            vec![app("a"), app("b")],
+            vec![window(2, "A"), window(3, "A"), window(4, "B")],
+        );
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        assert!(dock.preview.is_some());
+        let before = dock.preview.as_ref().map(|p| p.tile);
+        let other = dock.tile_bounds(1);
+        let timers = control.timer_requests().len();
+        dock.event(
+            &Event::PointerMoved {
+                x: other.x + 5,
+                y: other.y + 5,
+            },
+            &mut control,
+        );
+        assert_eq!(
+            control.timer_requests().len(),
+            timers,
+            "hovering must not schedule a preview switch while keys drive the Dock"
+        );
+        assert_eq!(dock.preview.as_ref().map(|p| p.tile), before);
+    }
+
+    #[test]
+    fn the_focused_tile_keeps_its_application_when_an_earlier_tile_disappears() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(
+            vec![app("a")],
+            vec![window(2, "A"), window(5, "B"), window(6, "C")],
+        );
+        let (sender, receiver) = mpsc::channel();
+        dock.updates = receiver;
+        dock.rebuild();
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Right, &mut control);
+        key(&mut dock, Key::Right, &mut control);
+        let focused = match dock.nav.unwrap().focus {
+            keys::Focus::Tile(tile) => dock.items[tile].identity().to_owned(),
+            other => panic!("unexpected focus {other:?}"),
+        };
+        // The window of the second tile closes; the focused one moves up.
+        sender
+            .send(Snapshot {
+                windows: vec![window(2, "A"), window(6, "C")],
+                active: Some(2),
+            })
+            .unwrap();
+        dock.apply_updates(&mut control);
+        match dock.nav.unwrap().focus {
+            keys::Focus::Tile(tile) => assert_eq!(dock.items[tile].identity(), focused),
+            other => panic!("unexpected focus {other:?}"),
+        }
     }
 }
