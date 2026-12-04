@@ -1,0 +1,27 @@
+# The binaries every SLOPOS-I install ships, one per line. The Debian and
+# Arch packages, install.sh and the live ISO all read this file, and a test in
+# crates/slopos-session checks it covers every component the session starts.
+slopos-session
+slopos-topbar
+slopos-desktop
+slopos-dock
+slopos-polkit-agent
+slopos-calculator
+slopos-image-viewer
+slopos-files
+slopos-media
+slopos-control-panels
+slopos-software
+slopos-text-editor
+slopos-terminal
+slopos-screenshot
+slopos-lock
+slopos-system-monitor
+slopos-system-information
+slopos-archive-utility
+slopos-fonts
+slopos-disks
+slopos-help
+slopos-volume-mixer
+slopos-portal
+slopos-file-chooser

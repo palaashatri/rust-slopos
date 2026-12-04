@@ -104,7 +104,7 @@ mkdir -p chroot/usr/bin \
          chroot/usr/share/themes \
          chroot/usr/share/icons
 
-for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-catalogue slopos-settings slopos-volume-mixer slopos-control-panels slopos-files slopos-image-viewer slopos-media slopos-software slopos-screenshot slopos-system-monitor slopos-lock; do
+for binary in $(grep -hv "^#" "$ROOT/packaging/binaries.txt" "$ROOT/packaging/binaries-legacy.txt"); do
   install -Dm755 "$ROOT/target/release/$binary" "chroot/usr/bin/$binary"
 done
 install -Dm755 "$ROOT/scripts/start-slopos-i" "chroot/usr/bin/start-slopos-i"
