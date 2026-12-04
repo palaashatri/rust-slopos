@@ -204,7 +204,11 @@ mod tests {
             replay_to_raster_fractional(&sample_scene(), &surface, scale).unwrap();
             for y in 0..5 * factor {
                 for x in 0..6 * factor {
-                    assert_eq!(surface.pixel(x, y), reference.pixel(x, y), "{factor}x ({x},{y})");
+                    assert_eq!(
+                        surface.pixel(x, y),
+                        reference.pixel(x, y),
+                        "{factor}x ({x},{y})"
+                    );
                 }
             }
         }
@@ -218,7 +222,18 @@ mod tests {
         let mut scene = Scene::new(3);
         scene.push(Command::Clear(Color::WHITE)).unwrap();
         // Logical 0..3 -> device 0..4 (3.75 rounds to 4); 3..6 -> 4..8 (7.5 rounds to 8).
-        for (x, color) in [(0, Color::BLACK), (3, Color { red: 255, green: 0, blue: 0, alpha: 255 })] {
+        for (x, color) in [
+            (0, Color::BLACK),
+            (
+                3,
+                Color {
+                    red: 255,
+                    green: 0,
+                    blue: 0,
+                    alpha: 255,
+                },
+            ),
+        ] {
             scene
                 .push(Command::FillRect {
                     rect: Rect {

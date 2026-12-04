@@ -2262,7 +2262,11 @@ mod upload_tests {
         }
         struct QuitOnWake;
         impl crate::platform::App for QuitOnWake {
-            fn event(&mut self, event: &crate::event::Event, control: &mut crate::platform::Control) {
+            fn event(
+                &mut self,
+                event: &crate::event::Event,
+                control: &mut crate::platform::Control,
+            ) {
                 if matches!(event, crate::event::Event::Wake) {
                     control.quit();
                 }

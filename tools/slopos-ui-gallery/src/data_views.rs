@@ -286,7 +286,11 @@ mod tests {
                         painted |= pixel != clear;
                     }
                 }
-                assert!(painted, "{label} did not paint at {factor}x (clear {clear:08x}, {:?})", colors.surface);
+                assert!(
+                    painted,
+                    "{label} did not paint at {factor}x (clear {clear:08x}, {:?})",
+                    colors.surface
+                );
             }
         }
     }
