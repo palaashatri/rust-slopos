@@ -549,9 +549,20 @@ impl ScreenshotApp {
         }
         self.startup_take = false;
         self.startup_retries = 0;
-        if self.settle_retries < SETTLE_RETRIES && self.backend.any_visible(&self.hidden) {
-            self.settle_retries += 1;
-            control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
+        if self.backend.any_visible(&self.hidden) {
+            if self.settle_retries < SETTLE_RETRIES {
+                self.settle_retries += 1;
+                control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
+                return;
+            }
+            // Still on screen after every look: a grab would contain this
+            // app, so stop, show the windows again and say so.
+            self.settle_retries = 0;
+            self.phase = Phase::Idle;
+            self.status = "This window would not hide, so nothing was captured.".into();
+            self.restore_windows(control);
+            self.sync();
+            control.request_redraw();
             return;
         }
         self.settle_retries = 0;
@@ -1430,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_never_unmaps_cannot_block_the_capture() {
+    fn a_window_that_never_unmaps_stops_the_capture_and_comes_back() {
         let mut backend = FakeBackend::new(200, 100);
         backend.visible_checks = u32::MAX;
         let (mut app, dir) = app_with(backend);
@@ -1442,7 +1453,9 @@ mod tests {
         }
         timer(&mut app, SETTLE_TIMER);
         assert_eq!(app.phase, Phase::Idle, "gave up waiting after the bound");
-        assert_eq!(saved_files(&dir).len(), 1);
+        assert!(saved_files(&dir).is_empty(), "a picture with the app in it");
+        assert!(app.status.contains("nothing was captured"));
+        assert_eq!(app.hidden.len(), 0, "the windows are being shown again");
     }
 
     #[test]
