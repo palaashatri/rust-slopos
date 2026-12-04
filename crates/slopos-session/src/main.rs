@@ -5,6 +5,7 @@
 
 mod environment;
 mod supervisor;
+mod wake;
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -61,7 +62,14 @@ fn main() -> ExitCode {
     log::info!("Starting SLOPOS-I X11 session supervisor");
 
     environment::configure();
-    install_signal_handlers();
+    let waker = match wake::Waker::new() {
+        Ok(waker) => waker,
+        Err(error) => {
+            log::error!("could not create the wake-up pipe: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    waker.install(stop_handler);
     restore_settings();
     // After the restore, which brings the kept scale up to date with the
     // monitors connected now, and before any app is started.
@@ -88,7 +96,24 @@ fn main() -> ExitCode {
         .then(|| Child::new("SLOPOS Dock", Policy::Important, spawn_dock));
 
     while RUNNING.load(Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(250));
+        // Sleep until a child exits, the session is told to stop, or a
+        // delayed restart falls due. An idle session wakes for none of them.
+        let due = [
+            wm.next_wakeup(),
+            compositor.next_wakeup(),
+            polkit.next_wakeup(),
+            shell.next_wakeup(),
+            lock_watch.next_wakeup(),
+            dock.as_ref().and_then(Child::next_wakeup),
+            desktop.as_ref().and_then(Child::next_wakeup),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        waker.wait(due.map(|at| at.saturating_duration_since(std::time::Instant::now())));
+        if !RUNNING.load(Ordering::SeqCst) {
+            break;
+        }
         if let Err(error) = wm.supervise() {
             // Without a window manager the X session is unusable; end it so
             // the display manager can offer a fresh login.
@@ -414,17 +439,9 @@ fn logout() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn install_signal_handlers() {
-    // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
-    unsafe {
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            libc::signal(signal, stop_handler as *const () as usize);
-        }
-    }
-}
-
 extern "C" fn stop_handler(_signal: libc::c_int) {
     RUNNING.store(false, Ordering::SeqCst);
+    wake::poke_from_handler();
 }
 
 #[cfg(test)]
