@@ -31,9 +31,9 @@
         ],
         "source_sha": "b434f9442b6094a68db77a7ffc66c6eec52c2e81"
       },
-      "status": "VERIFIED",
-      "summary": "Unit tests, live 1x/2x runtime (50 PASS) and visual review",
-      "updated_utc": "2026-12-04T09:39:57+00:00"
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:39:59+00:00"
     },
     "CALC-01": {
       "base_sha": "9f4c24b944a81287af973b3bb80aa60a686729ed",
@@ -222,6 +222,40 @@
       "summary": "baseline recorded in ledger",
       "updated_utc": "2026-10-30T05:43:08+00:00"
     },
+    "SCREENSHOT-01": {
+      "base_sha": "30311f714dab90d2be3a8d113c7339170566dfeb",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/screenshot-unit.log",
+            "command": "cargo test -p slopos-screenshot --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "87eea39637f3498b312ac51c694840dac6bb56ac6156d0cdf888850f502747e9"
+          },
+          {
+            "artifact": ".work/p1/evidence/screenshot-runtime.log",
+            "command": "scripts/qa/screenshot-runtime.sh on Xvfb+Openbox: Screen, Region drag+Enter, Escape",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "ccbb9b345c9adbfc8e1f5fda16d1d4f8171a7334d7ef878fd3b26e4986134e51"
+          },
+          {
+            "artifact": ".work/p1/evidence/screenshot-visual.png",
+            "command": "control window and Region picker on Xvfb+Openbox",
+            "kind": "visual",
+            "resolution": "1280x800 root captures",
+            "result": "PASS",
+            "review": "Reviewed: control window shows Mode, Delay and Take Screenshot with focus ring, honest 'Recording is not available in this build' and the real save folder; the Region picker shows the captured screen preview with Save selection (disabled until a drag), Cancel and the Drag to select hint. The preview is a plain root colour because the test screen has nothing else on it.",
+            "sha256": "e264c4563c693a0e75491149a1d90a61693e58788ee1f2cd99f95500b1084e84"
+          }
+        ],
+        "source_sha": "30311f714dab90d2be3a8d113c7339170566dfeb"
+      },
+      "status": "VERIFIED",
+      "summary": "61 unit tests, live Screen/Region/Escape run (12 PASS), visual review",
+      "updated_utc": "2026-12-04T09:46:36+00:00"
+    },
     "STORE-01": {
       "base_sha": "511eac703b31382c2485457f9c6c8e975dd95d9d",
       "evidence": {
@@ -347,5 +381,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T09:39:57+00:00"
+  "updated_utc": "2026-12-04T09:46:36+00:00"
 }
