@@ -294,6 +294,7 @@ pub fn scale_choices(suggested: Option<u32>) -> Vec<String> {
         "1×".to_owned(),
         "2×".to_owned(),
         "3×".to_owned(),
+        "4×".to_owned(),
     ]
 }
 

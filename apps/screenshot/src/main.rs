@@ -417,6 +417,9 @@ impl ScreenshotApp {
                 }
             }
             Mode::Screen | Mode::Region => {
+                // A restore check from the capture before this one must not
+                // show these windows again while this capture settles.
+                self.restoring.clear();
                 self.hidden = self.backend.hide_own_windows();
                 self.settle_retries = 0;
                 self.phase = Phase::Settling { mode: self.mode };
@@ -473,10 +476,20 @@ impl ScreenshotApp {
         if self.restoring.is_empty() {
             return;
         }
-        if self.backend.any_visible(&self.restoring) || self.restore_retries >= RESTORE_RETRIES {
+        // Only the windows still missing are asked again: one that came back
+        // must not hide the others that did not.
+        let backend = &mut self.backend;
+        let missing: Vec<u32> = self
+            .restoring
+            .iter()
+            .copied()
+            .filter(|&window| !backend.any_visible(&[window]))
+            .collect();
+        if missing.is_empty() || self.restore_retries >= RESTORE_RETRIES {
             self.restoring.clear();
             return;
         }
+        self.restoring = missing;
         self.restore_retries += 1;
         self.backend.show_windows(&self.restoring);
         control.start_timer(RESTORE_CHECK, RESTORE_TIMER);
@@ -1314,6 +1327,28 @@ mod tests {
             "asks again only RESTORE_RETRIES times"
         );
         assert!(app.restoring.is_empty());
+    }
+
+    #[test]
+    fn a_new_capture_cancels_the_restore_checks_of_the_one_before() {
+        let shown = ShownLog::default();
+        let mut backend = FakeBackend::new(200, 100);
+        backend.shown = shown.clone();
+        let (mut app, _dir) = app_with(backend);
+        let mut control = Control::default();
+        press(&mut app, &mut control, "Take Screenshot");
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(
+            app.restoring,
+            vec![7],
+            "restore of the first capture pending"
+        );
+        // A second capture starts before the restore check fires.
+        press(&mut app, &mut control, "Take Screenshot");
+        assert!(app.restoring.is_empty(), "the old restore is dropped");
+        let before = shown.borrow().len();
+        timer(&mut app, RESTORE_TIMER);
+        assert_eq!(shown.borrow().len(), before, "no window shown mid-capture");
     }
 
     #[test]

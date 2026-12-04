@@ -278,7 +278,7 @@ pub struct ControlPanels {
     refresh: PopUpButton,
     rotation: PopUpButton,
     placement: PopUpButton,
-    /// UI scale of the output being edited (Automatic, 1×, 2×, 3×).
+    /// UI scale of the output being edited (Automatic, 1×, 2×, 3×, 4×).
     scale: PopUpButton,
     /// The scales kept per monitor.
     scales: display::UiScales,
@@ -1341,7 +1341,7 @@ impl ControlPanels {
         self.change_displays(before, after);
     }
 
-    /// The UI scale of output `index` was chosen: 0 is Automatic, 1..=3 are
+    /// The UI scale of output `index` was chosen: 0 is Automatic, 1..=4 are
     /// fixed factors. Not an X change, so there is nothing to revert; the
     /// choice is saved with the factor the session will export, and apps
     /// started after the next login use it.
@@ -1354,7 +1354,7 @@ impl ControlPanels {
         };
         let factor = match choice {
             0 => None,
-            1..=3 => Some(choice as u32),
+            1..=4 => Some(choice as u32),
             _ => return,
         };
         let mut scales = self.scales.clone();
@@ -3999,6 +3999,9 @@ mod tests {
         assert_eq!(kept.chosen("eDP-1"), None);
         assert_eq!(kept.session, Some(suggested));
         assert!(app.scale.value().starts_with("Automatic"));
+        // A kept 4x is shown, not blank.
+        app.scale_chosen(0, 4);
+        assert_eq!(app.scale.value(), "4×");
         // Out of range is ignored; the Tab chain reaches the pop-up.
         let before = app.status.clone();
         app.scale_chosen(0, 9);

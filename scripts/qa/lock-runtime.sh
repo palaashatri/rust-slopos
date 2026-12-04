@@ -34,21 +34,24 @@ WORK="$(mktemp -d)"
 chmod 755 "$WORK"
 export DISPLAY="${SLOPOS_LOCK_RUNTIME_DISPLAY:-:99}"
 FAILED=0
-XVFB= OPENBOX= LOCK=
+XVFB= OPENBOX= LOCK= CREATED=
 cleanup() {
   [ -n "$LOCK" ] && kill "$LOCK" 2>/dev/null
   [ -n "$OPENBOX" ] && kill "$OPENBOX" 2>/dev/null
   [ -n "$XVFB" ] && kill "$XVFB" 2>/dev/null
   wait 2>/dev/null
   rm -f "$PAMFILE"
-  userdel -r "$QA_USER" >/dev/null 2>&1
+  # Only an account this run created is removed, never a pre-existing one.
+  [ -n "$CREATED" ] && userdel -r "$QA_USER" >/dev/null 2>&1
   rm -rf "$WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
 
+id "$QA_USER" >/dev/null 2>&1 && { echo "lock-runtime: $QA_USER already exists; refusing to touch it" >&2; exit 2; }
 useradd -m -s /bin/bash "$QA_USER" || { echo "lock-runtime: cannot add a user" >&2; exit 2; }
+CREATED=1
 printf '%s:%s\n' "$QA_USER" "$GOOD" | chpasswd
 UID_QA=$(id -u "$QA_USER")
 RUN="$WORK/run"; mkdir -p "$RUN"; chown "$QA_USER" "$RUN"; chmod 700 "$RUN"

@@ -556,9 +556,25 @@ impl Provider {
             }
         }
         drop(stdin);
-        let status = child
-            .wait()
+        // stdout can close while the program keeps running: the same deadline
+        // still bounds the wait, and the whole group is killed when it passes.
+        let (status_tx, status_rx) = mpsc::channel();
+        thread::Builder::new()
+            .name("files-network-wait".into())
+            .spawn(move || {
+                let _ = status_tx.send(child.wait());
+            })
             .map_err(|error| NetError::Failed(error.to_string()))?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let status = match status_rx.recv_timeout(left) {
+            Ok(status) => status.map_err(|error| NetError::Failed(error.to_string()))?,
+            Err(_) => {
+                kill_group(group);
+                // Reaped by the waiting thread once the kill lands.
+                let _ = status_rx.recv_timeout(Duration::from_secs(2));
+                return Err(NetError::TimedOut);
+            }
+        };
         if status.success() {
             return Ok(());
         }
@@ -704,6 +720,20 @@ mod tests {
     #[test]
     fn a_provider_that_never_finishes_signing_in_is_stopped_at_the_limit() {
         let provider = shell("printf 'Password: '; sleep 30", Duration::from_millis(400));
+        let started = Instant::now();
+        let result = provider.mount(
+            &parse("sftp://alice@host/"),
+            &Credentials::new("alice", "pw".into()),
+        );
+        assert_eq!(result.unwrap_err(), NetError::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_provider_that_closes_stdout_but_keeps_running_is_still_stopped() {
+        // stdout is closed at once, so the prompt reader ends; the program
+        // lives on and must not hold the worker past the deadline.
+        let provider = shell("exec 1>&-; sleep 30", Duration::from_millis(400));
         let started = Instant::now();
         let result = provider.mount(
             &parse("sftp://alice@host/"),
