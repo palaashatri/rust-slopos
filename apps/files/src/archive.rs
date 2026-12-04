@@ -85,10 +85,12 @@ pub fn link_stays_inside(link: &Path, target: &Path) -> bool {
 }
 
 /// Whether a link to be created at `path` (under `root`) with `target` would
-/// stay inside `root`, judged by the real location of its parent folder: the
-/// path may run through symbolic links that were created earlier.
+/// stay inside `root`. The folder holding the link is judged by its real
+/// location, and the target is walked component by component, following any
+/// symbolic link an earlier entry already created, so a `..` after such a
+/// link cannot climb out of the root.
 fn lands_inside(root: &Path, path: &Path, target: &Path) -> bool {
-    let (Ok(real_root), Some(parent), Some(name)) =
+    let (Ok(real_root), Some(parent), Some(_)) =
         (root.canonicalize(), path.parent(), path.file_name())
     else {
         return false;
@@ -96,10 +98,43 @@ fn lands_inside(root: &Path, path: &Path, target: &Path) -> bool {
     let Ok(real_parent) = parent.canonicalize() else {
         return false;
     };
-    match real_parent.strip_prefix(&real_root) {
-        Ok(inside) => link_stays_inside(&inside.join(name), target),
-        Err(_) => false,
+    if !real_parent.starts_with(&real_root) || target.is_absolute() {
+        return false;
     }
+    let mut here = real_parent;
+    let mut pending: std::collections::VecDeque<std::ffi::OsString> =
+        std::collections::VecDeque::new();
+    let push_front = |queue: &mut std::collections::VecDeque<std::ffi::OsString>, p: &Path| {
+        for c in p.components().rev() {
+            queue.push_front(c.as_os_str().to_owned());
+        }
+    };
+    push_front(&mut pending, target);
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == ".." {
+            if !here.pop() || !here.starts_with(&real_root) {
+                return false;
+            }
+        } else if part == "." || part.is_empty() {
+        } else {
+            let next = here.join(&part);
+            match std::fs::symlink_metadata(&next) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    hops += 1;
+                    let Ok(inner) = std::fs::read_link(&next) else {
+                        return false;
+                    };
+                    if hops > 40 || inner.is_absolute() {
+                        return false;
+                    }
+                    push_front(&mut pending, &inner);
+                }
+                _ => here = next,
+            }
+        }
+    }
+    here.starts_with(&real_root)
 }
 
 /// How much an extraction may write.
@@ -945,5 +980,24 @@ mod tests {
             fs::remove_dir_all(out).unwrap();
         }
         eprintln!("tar.xz/tar.zst formats checked: {ran}");
+    }
+    #[test]
+    fn a_link_target_that_runs_through_earlier_links_is_judged_by_where_it_ends() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("out");
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        symlink("x", root.join("a")).unwrap();
+        symlink(".", root.join("x/deep")).unwrap();
+        // a/deep is the root again, so a/deep/../../outside is above it.
+        assert!(!lands_inside(
+            &root,
+            &root.join("q"),
+            Path::new("a/deep/../../outside")
+        ));
+        // The same depth without the climb stays inside.
+        assert!(lands_inside(&root, &root.join("q"), Path::new("a/deep/x")));
+        assert!(lands_inside(&root, &root.join("q"), Path::new("x/../a")));
+        assert!(!lands_inside(&root, &root.join("q"), Path::new("/etc")));
     }
 }
