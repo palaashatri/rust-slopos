@@ -4,7 +4,6 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn home() -> Option<PathBuf> {
     env::var_os("HOME")
@@ -70,58 +69,13 @@ fn create_unique_dir(parent: &Path, base: &str) -> Result<PathBuf, String> {
     Err(format!("too many untitled folders in {}", parent.display()))
 }
 
-/// Empty the Trash. `gio trash --empty` also clears the trash folders of
-/// other mounted volumes; without gio, the home trash is emptied directly.
+/// Empty the Trash: the home trash and the per-volume trash of every mounted
+/// volume, through the same code Files uses. A failure on one item stops the
+/// run and names it.
 pub fn empty_trash() -> Result<(), String> {
-    if let Some(gio) = slopos_core::process::resolve_program("gio") {
-        let status = Command::new(gio)
-            .args(["trash", "--empty"])
-            .status()
-            .map_err(|error| format!("could not run gio: {error}"))?;
-        return if status.success() {
-            Ok(())
-        } else {
-            Err(format!("gio trash --empty failed ({status})"))
-        };
-    }
-    let data = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| home().map(|home| home.join(".local/share")))
-        .ok_or("HOME is not set")?;
-    empty_trash_dir(&data.join("Trash"))
-}
-
-fn empty_trash_dir(trash: &Path) -> Result<(), String> {
-    let mut failures = Vec::new();
-    for sub in ["files", "info", "expunged"] {
-        let dir = trash.join(sub);
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            // file_type() does not follow symlinks, so a link to a folder
-            // outside the Trash is removed as a link, never traversed.
-            let result = match entry.file_type() {
-                Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
-                Ok(_) => fs::remove_file(&path),
-                Err(error) => Err(error),
-            };
-            if let Err(error) = result {
-                failures.push(format!("{}: {error}", path.display()));
-            }
-        }
-    }
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} item(s) could not be deleted:\n{}",
-            failures.len(),
-            failures.join("\n")
-        ))
-    }
+    slopos_fileops::trash::empty()
+        .map(|_| ())
+        .map_err(|error| format!("could not empty the Trash: {error}"))
 }
 
 #[cfg(test)]
@@ -161,26 +115,5 @@ mod tests {
         let created = create_unique_dir(&dir, "untitled folder").unwrap();
         assert_eq!(created, dir.join("untitled folder 2"));
         assert!(dir.join("untitled folder/keep.txt").exists());
-    }
-
-    #[test]
-    fn emptying_the_trash_removes_links_without_following_them() {
-        let root = temp("trash");
-        let outside = root.join("outside");
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join("precious.txt"), "keep me").unwrap();
-
-        let trash = root.join("Trash");
-        fs::create_dir_all(trash.join("files/old dir")).unwrap();
-        fs::write(trash.join("files/old dir/a.txt"), "x").unwrap();
-        fs::write(trash.join("files/b.txt"), "y").unwrap();
-        fs::create_dir_all(trash.join("info")).unwrap();
-        fs::write(trash.join("info/b.txt.trashinfo"), "[Trash Info]").unwrap();
-        std::os::unix::fs::symlink(&outside, trash.join("files/link")).unwrap();
-
-        empty_trash_dir(&trash).unwrap();
-        assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), 0);
-        assert_eq!(fs::read_dir(trash.join("info")).unwrap().count(), 0);
-        assert!(outside.join("precious.txt").exists());
     }
 }
