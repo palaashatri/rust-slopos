@@ -57,6 +57,12 @@ impl AutoHide {
         self.enabled
     }
 
+    /// Something (a menu, previews, keyboard mode) is keeping the Dock up.
+    #[cfg(test)]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
     pub fn hidden(&self) -> bool {
         self.hidden
     }
@@ -69,6 +75,17 @@ impl AutoHide {
         }
         self.pointer_inside = true;
         // Whatever hide was pending is no longer wanted.
+        self.generation += 1;
+        if std::mem::replace(&mut self.hidden, false) {
+            Effect::Reveal
+        } else {
+            Effect::None
+        }
+    }
+
+    /// Show the Dock without the pointer, for the keyboard. Pair it with
+    /// `hold(true)` so it stays up until the keyboard is done with it.
+    pub fn show(&mut self) -> Effect {
         self.generation += 1;
         if std::mem::replace(&mut self.hidden, false) {
             Effect::Reveal
