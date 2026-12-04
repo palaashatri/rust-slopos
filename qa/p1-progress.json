@@ -589,8 +589,8 @@
         ],
         "source_sha": "3d2c504986ab2f688050c2b894db676883c79775"
       },
-      "status": "VERIFIED",
-      "summary": "190 unit tests across core and topbar, 9 live PASS. Many-app session NOT_RUN; file results open their folder",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:21:26+00:00"
     },
     "STORE-01": {
