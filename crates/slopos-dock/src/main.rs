@@ -792,14 +792,19 @@ impl App for Dock {
                     self.hovered = hovered;
                     control.request_redraw();
                 }
-                let effect = match hovered {
-                    Some(tile) => {
-                        let windows = !self.items[tile].windows.is_empty();
-                        self.hover.tile_entered(tile, windows)
-                    }
-                    None => self.hover.tile_left(),
-                };
-                self.apply_preview(effect, control);
+                // While the keyboard drives the Dock, the pointer drifting
+                // over another tile must not swap the open preview out from
+                // under the focused thumbnail.
+                if self.nav.is_none() {
+                    let effect = match hovered {
+                        Some(tile) => {
+                            let windows = !self.items[tile].windows.is_empty();
+                            self.hover.tile_entered(tile, windows)
+                        }
+                        None => self.hover.tile_left(),
+                    };
+                    self.apply_preview(effect, control);
+                }
             }
             Event::PointerLeft => {
                 let effect = self.auto.pointer_left();
@@ -1820,6 +1825,35 @@ mod tests {
         assert!(dock.auto.held(), "the Dock stays up while keys are held");
         dock.leave_keyboard(&mut control);
         assert!(!dock.auto.held());
+    }
+
+    #[test]
+    fn the_pointer_drifting_over_another_tile_keeps_the_keyboard_preview_open() {
+        use slopos_ui::event::Key;
+        let mut dock = dock(
+            vec![app("a"), app("b")],
+            vec![window(2, "A"), window(3, "A"), window(4, "B")],
+        );
+        let mut control = Control::default();
+        dock.enter_keyboard(&mut control);
+        key(&mut dock, Key::Up, &mut control);
+        assert!(dock.preview.is_some());
+        let before = dock.preview.as_ref().map(|p| p.tile);
+        let other = dock.tile_bounds(1);
+        let timers = control.timer_requests().len();
+        dock.event(
+            &Event::PointerMoved {
+                x: other.x + 5,
+                y: other.y + 5,
+            },
+            &mut control,
+        );
+        assert_eq!(
+            control.timer_requests().len(),
+            timers,
+            "hovering must not schedule a preview switch while keys drive the Dock"
+        );
+        assert_eq!(dock.preview.as_ref().map(|p| p.tile), before);
     }
 
     #[test]

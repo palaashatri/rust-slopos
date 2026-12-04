@@ -69,15 +69,27 @@ xdotool mousemove 2 2          # the pointer stays out of the way
 sleep 0.5
 
 AREA="$((DOCK_W + 600))x400+$((DOCK_X - 300))+$((DOCK_Y - 420))"
-grab() { import -window root -crop "$AREA" +repage "$1"; }
-differs() { compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*'; }
+# A failed capture or comparison stops the run: it must never read as "no
+# difference" or "a difference" and let a check pass on a missing image.
+grab() {
+  import -window root -crop "$AREA" +repage "$1" && [ -s "$1" ] \
+    || { echo "FAIL capture of $1 failed"; exit 1; }
+}
+differs() {
+  local out
+  out=$(compare -metric AE "$1" "$2" null: 2>&1)
+  case $? in 0|1) ;; *) echo "FAIL compare $1 $2 errored: $out" >&2; exit 1;; esac
+  out=${out%% *}
+  case "$out" in ''|*[!0-9]*) echo "FAIL compare gave no number: $out" >&2; exit 1;; esac
+  printf '%s' "$out"
+}
 grab "$WORK/base.png"
 
 xdotool key ctrl+F3
 sleep 1
 grab "$WORK/label.png"
 n=$(differs "$WORK/base.png" "$WORK/label.png")
-[ "${n:-0}" -gt 100 ]
+[ "$n" -gt 100 ]
 check "Ctrl+F3 shows a label above the Dock ($n pixels differ)" $?
 [ -n "$OUT" ] && import -window root "$OUT/dock-keyboard-label.png"
 
@@ -85,7 +97,7 @@ xdotool key Up
 sleep 1
 grab "$WORK/previews.png"
 n2=$(differs "$WORK/label.png" "$WORK/previews.png")
-[ "${n2:-0}" -gt 1000 ]
+[ "$n2" -gt 1000 ]
 check "Up opens the window previews ($n2 more pixels differ)" $?
 [ -n "$OUT" ] && import -window root "$OUT/dock-keyboard-previews.png"
 
@@ -99,7 +111,7 @@ active=$(xdotool getactivewindow 2>/dev/null)
 check "Right, Return raises the second window (active $active, wanted $lower)" $?
 grab "$WORK/after.png"
 n3=$(differs "$WORK/base.png" "$WORK/after.png")
-[ "${n3:-1}" -lt 200 ]
+[ "$n3" -lt 200 ]
 check "the label and previews are gone after Return ($n3 pixels differ)" $?
 
 xdotool key ctrl+F3
@@ -108,7 +120,7 @@ xdotool key Escape
 sleep 1
 grab "$WORK/escaped.png"
 n4=$(differs "$WORK/base.png" "$WORK/escaped.png")
-[ "${n4:-1}" -lt 200 ]
+[ "$n4" -lt 200 ]
 check "Ctrl+F3 then Escape leaves and removes the label ($n4 pixels differ)" $?
 
 xdotool key ctrl+F3
@@ -117,14 +129,14 @@ xdotool key Menu
 sleep 1
 grab "$WORK/menu.png"
 n5=$(differs "$WORK/base.png" "$WORK/menu.png")
-[ "${n5:-0}" -gt 200 ]
+[ "$n5" -gt 200 ]
 check "the Menu key opens the context menu ($n5 pixels differ)" $?
 [ -n "$OUT" ] && import -window root "$OUT/dock-keyboard-menu.png"
 xdotool key Escape
 sleep 1
 grab "$WORK/menu-closed.png"
 n6=$(differs "$WORK/base.png" "$WORK/menu-closed.png")
-[ "${n6:-1}" -lt 200 ]
+[ "$n6" -lt 200 ]
 check "Escape closes the menu ($n6 pixels differ)" $?
 
 kill -0 "$DOCK" 2>/dev/null
