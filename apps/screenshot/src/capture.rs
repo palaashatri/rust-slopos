@@ -6,7 +6,7 @@ use image::RgbaImage;
 use thiserror::Error;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, ImageFormat, ImageOrder,
+    AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, ImageFormat, ImageOrder, MapState,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -38,6 +38,13 @@ pub trait Backend {
     fn hide_own_windows(&mut self) -> Vec<u32>;
     /// Shows windows returned by [`Backend::hide_own_windows`] and focuses them.
     fn show_windows(&mut self, windows: &[u32]);
+    /// Whether any of `windows` is still mapped on screen. A window manager
+    /// unmaps an iconified window some time after the request, and a capture
+    /// taken before that would show this app in its own picture.
+    fn any_visible(&mut self, windows: &[u32]) -> bool {
+        let _ = windows;
+        false
+    }
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -112,12 +119,29 @@ impl Backend for X11Backend {
         windows
     }
 
+    fn any_visible(&mut self, windows: &[u32]) -> bool {
+        let Ok(session) = Session::open(self.display.as_deref()) else {
+            return false;
+        };
+        windows.iter().any(|&window| {
+            session
+                .conn
+                .get_window_attributes(window)
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .is_some_and(|attributes| attributes.map_state == MapState::VIEWABLE)
+        })
+    }
+
     fn show_windows(&mut self, windows: &[u32]) {
         let Ok(session) = Session::open(self.display.as_deref()) else {
             return;
         };
         for &window in windows {
             let _ = session.send_to_root(window, session.atoms._NET_ACTIVE_WINDOW, PAGER_SOURCE);
+            // Some window managers ignore an activation request for an
+            // iconified window; a map request is the ICCCM way to restore it.
+            let _ = session.conn.map_window(window);
         }
         let _ = session.conn.flush();
     }

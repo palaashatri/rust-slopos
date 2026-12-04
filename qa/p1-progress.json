@@ -219,6 +219,31 @@
       "summary": "Native Software window (apps/software store.rs/window.rs) on the STORE-01 signed catalogue and transactions; replaces slopos-catalogue in shell, Dock, install.sh and ISO. 15 unit tests incl. install/update/remove/corrupt-download/untrusted-catalogue through the window; live Xvfb capture with a throwaway-key catalogue (docs/screenshots/p1/software.png). NOT_RUN: real HTTPS install against a published catalogue (no production key yet) and installed-package VM journey.",
       "updated_utc": "2026-10-30T11:26:08+00:00"
     },
+    "SVC-01": {
+      "base_sha": "5cfd803ff7b07b97c8d32fb4aeebafe4dbc17d79",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/svc01-unit.log",
+            "command": "cargo test -p slopos-services --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "34a560ba04a8c1327c26c2d94d81d505982b65c897af26c1029eb3b38164a3c4"
+          },
+          {
+            "artifact": ".work/p1/evidence/svc01-runtime.log",
+            "command": "DISPLAY=:77 cargo test -p slopos-services --locked -- --ignored display:: input:: bluetooth::",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "c369d8756d0157d1c568a3ac4428e0531b17c333380cc07e4a2b21827fb224ea"
+          }
+        ],
+        "source_sha": "5cfd803ff7b07b97c8d32fb4aeebafe4dbc17d79"
+      },
+      "status": "INTEGRATED",
+      "summary": "On branch p1/finish-remaining; hardware checks NOT_RUN",
+      "updated_utc": "2026-12-04T09:07:12+00:00"
+    },
     "UI-01": {
       "base_sha": "e548e82565aefb2827d9212bb154a533925647ea",
       "evidence": {
@@ -288,5 +313,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-11-14T10:56:04+00:00"
+  "updated_utc": "2026-12-04T09:07:12+00:00"
 }
