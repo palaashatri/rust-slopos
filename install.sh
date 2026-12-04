@@ -104,7 +104,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-screenshot slopos-lock slopos-portal slopos-file-chooser slopos-system-information slopos-archive-utility slopos-fonts slopos-disks slopos-help)
+mapfile -t BINARIES < <(grep -v '^#' packaging/binaries.txt)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
