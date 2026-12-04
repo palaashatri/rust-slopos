@@ -6,6 +6,7 @@ license = "MIT"
 description = "SLOPOS Screenshot: whole screen, window and region captures saved as PNG"
 
 [dependencies]
+slopos-core = { path = "../../crates/slopos-core" }
 slopos-ui = { path = "../../crates/slopos-ui" }
 accesskit = { workspace = true }
 env_logger = { workspace = true }

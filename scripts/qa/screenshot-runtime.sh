@@ -170,4 +170,20 @@ check "the app is still running after Escape" $?
 grep -q panicked "$WORK/app.log"
 [ $? -ne 0 ]
 check "no panic in the log" $?
+
+# Quick capture, as the Print key binding starts it: the app opens already set
+# to Screen mode and takes the screenshot without a click.
+kill "$APP" 2>/dev/null; wait "$APP" 2>/dev/null
+before=$(pictures | wc -l)
+"$BIN" --mode screen --take >"$WORK/quick.log" 2>&1 &
+APP=$!
+wait_for_files $((before + 1))
+check "--mode screen --take saves a screenshot without a click" $?
+quick=$(pictures | tail -n 1)
+dims=$(identify -format '%wx%h' "$quick" 2>/dev/null)
+[ "$dims" = "1280x800" ]
+check "the quick capture is the whole 1280x800 screen (got ${dims:-none})" $?
+"$BIN" --frobnicate >"$WORK/bad.log" 2>&1
+[ $? -eq 2 ]
+check "an unknown option is refused with status 2" $?
 exit "$FAILED"

@@ -64,9 +64,81 @@ impl Delay {
     }
 }
 
+/// What the command line asks for at start-up, so a key binding can open the
+/// app already set to a mode and, with `--take`, begin the capture at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    pub mode: Option<Mode>,
+    pub take: bool,
+}
+
+impl StartOptions {
+    /// Reads `--mode screen|window|region` and `--take`. Anything else is an
+    /// error, so a mistyped key binding says so instead of doing nothing.
+    pub fn parse(args: &[String]) -> Result<Self, String> {
+        let mut options = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--take" => options.take = true,
+                "--mode" => {
+                    let value = args.next().ok_or("--mode needs screen, window or region")?;
+                    options.mode = Some(match value.as_str() {
+                        "screen" => Mode::Screen,
+                        "window" => Mode::Window,
+                        "region" => Mode::Region,
+                        other => {
+                            return Err(format!(
+                                "unknown mode {other}: use screen, window or region"
+                            ))
+                        }
+                    });
+                }
+                other => return Err(format!("unknown option {other}")),
+            }
+        }
+        // Window mode captures the window that was active before this one
+        // started; a new Screenshot window takes the focus, so there is no such
+        // window to capture. Refuse the combination instead of saving nothing.
+        if options.take && options.mode == Some(Mode::Window) {
+            return Err("--take cannot be used with --mode window: use screen or region".into());
+        }
+        Ok(options)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn start_options_read_the_mode_and_take() {
+        assert_eq!(StartOptions::parse(&[]), Ok(StartOptions::default()));
+        let options = StartOptions::parse(&args(&["--mode", "region", "--take"])).unwrap();
+        assert_eq!(options.mode, Some(Mode::Region));
+        assert!(options.take);
+        let options = StartOptions::parse(&args(&["--mode", "window"])).unwrap();
+        assert_eq!((options.mode, options.take), (Some(Mode::Window), false));
+    }
+
+    #[test]
+    fn window_mode_cannot_start_a_capture_by_itself() {
+        let error = StartOptions::parse(&args(&["--mode", "window", "--take"])).unwrap_err();
+        assert!(error.contains("--take"), "{error}");
+        assert!(StartOptions::parse(&args(&["--take", "--mode", "window"])).is_err());
+        assert!(StartOptions::parse(&args(&["--mode", "window"])).is_ok());
+    }
+
+    #[test]
+    fn start_options_refuse_what_they_do_not_know() {
+        assert!(StartOptions::parse(&args(&["--mode"])).is_err());
+        assert!(StartOptions::parse(&args(&["--mode", "tall"])).is_err());
+        assert!(StartOptions::parse(&args(&["--frobnicate"])).is_err());
+    }
 
     #[test]
     fn delays_have_the_seconds_the_user_chose() {

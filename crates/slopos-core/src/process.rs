@@ -96,6 +96,13 @@ where
 /// Resolve and launch a program by name. Returns a user-readable error when it
 /// is not installed or cannot start.
 pub fn launch(program: &str, args: &[&str]) -> Result<u32, String> {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    launch_os(program, &args)
+}
+
+/// [`launch`] with arguments that are not necessarily UTF-8, such as a file
+/// path: the bytes reach the program unchanged.
+pub fn launch_os(program: &str, args: &[&OsStr]) -> Result<u32, String> {
     let path = resolve_program(program).ok_or_else(|| format!("{program} is not installed"))?;
     spawn_detached(&path, args).map_err(|error| format!("could not start {program}: {error}"))
 }
@@ -264,6 +271,43 @@ pub const TEXT_EDITORS: &[(&str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_path_that_is_not_utf8_reaches_the_program_unchanged() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "slopos-launch-os-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("record.sh");
+        let output = dir.join("argument");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf %s \"$1\" > '{}'\n", output.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let argument = OsStr::from_bytes(b"/pictures/\xff\xfe.png");
+        launch_os(script.to_str().unwrap(), &[argument]).expect("the script starts");
+        let mut bytes = None;
+        for _ in 0..100 {
+            if let Ok(read) = std::fs::read(&output) {
+                if !read.is_empty() {
+                    bytes = Some(read);
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(bytes.as_deref(), Some(&b"/pictures/\xff\xfe.png"[..]));
+    }
+
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

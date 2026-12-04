@@ -20,6 +20,8 @@
     <keybind key="W-f"><action name="ToggleMaximize"/></keybind>
     <keybind key="W-Left"><action name="DesktopLeft"><wrap>yes</wrap></action></keybind>
     <keybind key="W-Right"><action name="DesktopRight"><wrap>yes</wrap></action></keybind>
+    <keybind key="Print"><action name="Execute"><command>slopos-screenshot --mode screen --take</command></action></keybind>
+    <keybind key="S-Print"><action name="Execute"><command>slopos-screenshot --mode region --take</command></action></keybind>
   </keyboard>
   <mouse>
     <dragThreshold>8</dragThreshold>
