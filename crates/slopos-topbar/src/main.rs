@@ -75,6 +75,9 @@ const MENU_ID: u64 = 100;
 const DIALOG_ID: u64 = 400;
 /// Accessibility node of the OSD (between the bar's items and the menus' ids).
 const OSD_NODE: u64 = BAR_ID + 40;
+/// Accessibility nodes of the toasts: this plus the notification id. Far above
+/// every other id (the menus' are `id << 32 | n`, below 2^45).
+const TOAST_NODE: u64 = 1 << 50;
 const CONTROL_PANELS: &str = "slopos-control-panels";
 const SOFTWARE: &str = "slopos-software";
 const FILES: &str = "slopos-files";
@@ -509,6 +512,20 @@ impl TopBar {
             }
             self.layout_toasts(control);
         }
+    }
+
+    /// What a click on a toast does: run its default action, if it has one,
+    /// and dismiss it. A screen reader's Click does the same.
+    fn activate_toast(&mut self, id: u32, control: &mut Control) {
+        let action = self
+            .toasts
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.default_action().map(str::to_owned));
+        if let (Some(action), Some(server)) = (action, &self.notifications) {
+            server.invoked(id, &action);
+        }
+        self.remove_toast(id, notifications::Reason::Dismissed, control);
     }
 
     fn paint_toast(&self, id: u32, surface: &RasterSurface) -> Result<(), RenderError> {
@@ -1574,6 +1591,11 @@ impl TopBar {
             Event::Accessibility(request) if self.mixer_owns(request) => {
                 self.handle_mixer(event, control);
             }
+            Event::Accessibility(AccessibilityRequest::Click(id)) if *id >= TOAST_NODE => {
+                if let Ok(toast) = u32::try_from(*id - TOAST_NODE) {
+                    self.activate_toast(toast, control);
+                }
+            }
             Event::Accessibility(AccessibilityRequest::Click(id)) => {
                 let index = (*id).checked_sub(BAR_ID + 1).map(|i| i as usize);
                 if let Some(index) = index.filter(|i| *i < self.specs.len()) {
@@ -1936,16 +1958,7 @@ impl App for TopBar {
                         // A click opens the notification's default action
                         // (when it has one) and dismisses it.
                         if let Event::PointerPressed { .. } = event {
-                            let id = (toast - TOAST_POPUP) as u32;
-                            let action = self
-                                .toasts
-                                .iter()
-                                .find(|t| t.id == id)
-                                .and_then(|t| t.default_action().map(str::to_owned));
-                            if let (Some(action), Some(server)) = (action, &self.notifications) {
-                                server.invoked(id, &action);
-                            }
-                            self.remove_toast(id, notifications::Reason::Dismissed, control);
+                            self.activate_toast((toast - TOAST_POPUP) as u32, control);
                         }
                     }
                     _ => {}
@@ -2059,6 +2072,26 @@ impl App for TopBar {
             let mut node = accesskit::Node::new(accesskit::Role::Status);
             node.set_label(osd::text(what, level));
             nodes.push((OSD_NODE, node));
+        }
+        for toast in &self.toasts {
+            // A live region, so a screen reader announces the notice when it
+            // appears. A notice that never expires interrupts (assertive).
+            let mut node = accesskit::Node::new(accesskit::Role::Alert);
+            node.set_label(if toast.app.is_empty() {
+                toast.summary.clone()
+            } else {
+                format!("{}: {}", toast.app, toast.summary)
+            });
+            if !toast.body.is_empty() {
+                node.set_description(toast.body.clone());
+            }
+            node.set_live(if toast.timeout_ms.is_none() {
+                accesskit::Live::Assertive
+            } else {
+                accesskit::Live::Polite
+            });
+            node.add_action(accesskit::Action::Click);
+            nodes.push((TOAST_NODE + u64::from(toast.id), node));
         }
         if self.open.is_some() {
             nodes.extend(self.menu.accessibility_nodes());
@@ -2735,5 +2768,37 @@ mod tests {
         let (bar, date, next) = local_time();
         assert!(bar.len() >= 9 && date.contains(' '));
         assert!((1..=60_000).contains(&next));
+    }
+    #[test]
+    fn a_toast_is_a_live_region_in_the_tree_and_a_click_dismisses_it() {
+        let mut bar = bar();
+        let mut control = Control::default();
+        let quiet = notifications::toast(7, "Mail", "New message", "From Ada", &[], false, 5000);
+        let urgent = notifications::toast(8, "Disk", "Disk failing", "", &[], true, 0);
+        bar.show_toast(quiet, &mut control);
+        bar.show_toast(urgent, &mut control);
+        let tree = bar.accessibility().expect("the bar has a tree");
+        let find = |id: u64| {
+            tree.nodes
+                .iter()
+                .find(|(node, _)| node.0 == id)
+                .map(|(_, node)| node)
+        };
+        let quiet = find(TOAST_NODE + 7).expect("the toast is in the tree");
+        assert_eq!(quiet.role(), accesskit::Role::Alert);
+        assert_eq!(quiet.label(), Some("Mail: New message"));
+        assert_eq!(quiet.description(), Some("From Ada"));
+        assert_eq!(quiet.live(), Some(accesskit::Live::Polite));
+        let urgent = find(TOAST_NODE + 8).expect("the critical toast is in the tree");
+        assert_eq!(urgent.live(), Some(accesskit::Live::Assertive));
+        // A screen reader's Click dismisses it, as a pointer click does.
+        bar.event(
+            &Event::Accessibility(AccessibilityRequest::Click(TOAST_NODE + 7)),
+            &mut control,
+        );
+        assert!(bar.toasts.iter().all(|t| t.id != 7));
+        let after = bar.accessibility().unwrap();
+        assert!(!after.nodes.iter().any(|(id, _)| id.0 == TOAST_NODE + 7));
+        assert!(after.nodes.iter().any(|(id, _)| id.0 == TOAST_NODE + 8));
     }
 }
