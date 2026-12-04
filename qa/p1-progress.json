@@ -332,8 +332,8 @@
         ],
         "source_sha": "0f73d801612a493ccb7ac7af40ba4c4a84abae8e"
       },
-      "status": "VERIFIED",
-      "summary": "Unit tests and a real PAM run on a throwaway account (6 PASS). logind, idle and suspend on a real session NOT_RUN",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:16:40+00:00"
     },
     "MEDIA-01": {
