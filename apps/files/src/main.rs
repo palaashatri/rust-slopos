@@ -329,6 +329,9 @@ struct PendingScan {
     started: bool,
 }
 
+/// Sign-in dialogs shown for one typed address before Files gives up.
+const MAX_SIGN_IN_ATTEMPTS: u8 = 3;
+
 /// What an open dialog is asking about.
 #[derive(Debug, Clone)]
 enum Pending {
@@ -338,6 +341,10 @@ enum Pending {
     ConfirmErase(Vec<TrashItem>),
     ConfirmEmpty,
     Message,
+    /// Asking which user to sign in as at this network location.
+    SignInUser(Location),
+    /// Asking for the password of `user` (empty: the address's own) there.
+    SignInPassword(Location, String),
 }
 
 /// A pointer press on a row that may become a drag. The sources are taken at
@@ -400,6 +407,9 @@ pub struct FilesApp {
     lister: network::Lister,
     /// The network request in flight, by sequence number.
     pending_remote: Option<(u64, Location)>,
+    /// Sign-in dialogs shown for the address being opened; reset when a new
+    /// address is typed, so a wrong password can't be retried forever.
+    sign_in_attempts: u8,
     /// Set while a network location is shown instead of a local folder.
     remote: Option<RemoteView>,
     watcher: Option<Arc<Watcher>>,
@@ -601,6 +611,7 @@ impl FilesApp {
             scanner,
             lister,
             pending_remote: None,
+            sign_in_attempts: 0,
             remote: None,
             watcher,
             pending_scan: None,
@@ -951,7 +962,10 @@ impl FilesApp {
     /// The location bar named a network address: list it on the network worker.
     fn request_network(&mut self, text: &str) {
         match Location::parse(text) {
-            Ok(location) => self.list_network(location),
+            Ok(location) => {
+                self.sign_in_attempts = 0;
+                self.list_network(location);
+            }
             Err(error) => self.set_status(error.to_string()),
         }
     }
@@ -959,8 +973,13 @@ impl FilesApp {
     /// Start listing `location`. Local scans still in flight are dropped so they
     /// cannot replace this view when they finish.
     fn list_network(&mut self, location: Location) {
+        self.list_network_with(location, None);
+    }
+
+    /// As [`Self::list_network`], signing in first when `credentials` are given.
+    fn list_network_with(&mut self, location: Location, credentials: Option<network::Credentials>) {
         let seq = self.serial.wrapping_add(1);
-        match self.lister.request(seq, location.clone()) {
+        match self.lister.request_with(seq, location.clone(), credentials) {
             Ok(()) => {
                 self.serial = seq;
                 self.pending_scan = None;
@@ -993,6 +1012,12 @@ impl FilesApp {
                 }
                 self.item_count_status();
             }
+            Err(
+                error @ (network::NetError::SignInRequired | network::NetError::SignInRejected),
+            ) if self.sign_in_attempts < MAX_SIGN_IN_ATTEMPTS => {
+                self.set_status(error.to_string());
+                self.ask_sign_in(location, &error);
+            }
             Err(error) => {
                 let text = error.to_string();
                 self.set_status(text.clone());
@@ -1000,6 +1025,49 @@ impl FilesApp {
             }
         }
         self.refresh_controls();
+    }
+
+    /// Ask for what the server wants: the user name first when the address has
+    /// none, then the password. The password field is masked, never copied and
+    /// not exposed to assistive technology; the answer goes to the network
+    /// worker and nowhere else.
+    fn ask_sign_in(&mut self, location: Location, error: &network::NetError) {
+        self.sign_in_attempts += 1;
+        let host = location.host.clone();
+        let retry = matches!(error, network::NetError::SignInRejected);
+        let (dialog, pending) = match location.user.clone() {
+            Some(user) => (
+                Dialog::new(
+                    DIALOG_ID,
+                    &format!("Sign in to {host}"),
+                    &if retry {
+                        format!("{error} Enter the password for {user} on {host} again.")
+                    } else {
+                        format!("{host} asks you to sign in. Enter the password for {user}.")
+                    },
+                    &["Cancel", "Sign In"],
+                )
+                .with_secret_field("Password"),
+                Pending::SignInPassword(location, user),
+            ),
+            None => (
+                Dialog::new(
+                    DIALOG_ID,
+                    &format!("Sign in to {host}"),
+                    &if retry {
+                        format!("{error} Enter the user name for {host}.")
+                    } else {
+                        format!("{host} asks you to sign in. Enter your user name.")
+                    },
+                    &["Cancel", "Next"],
+                )
+                .with_field("User name", ""),
+                Pending::SignInUser(location),
+            ),
+        };
+        let mut dialog = dialog;
+        dialog.layout(self.window);
+        self.dialog = Some((dialog, pending));
     }
 
     fn request(&mut self, path: PathBuf, mode: Navigation) {
@@ -1532,6 +1600,33 @@ impl FilesApp {
             Pending::ConfirmDelete(paths) if index == 1 => self.start(Operation::Delete(paths)),
             Pending::ConfirmErase(items) if index == 1 => self.start(Operation::Erase(items)),
             Pending::ConfirmEmpty if index == 1 => self.start(Operation::EmptyTrash),
+            Pending::SignInUser(location) if index == 1 => {
+                let user = text.unwrap_or_default();
+                let user = user.trim();
+                if user.is_empty() {
+                    self.set_status("Sign-in cancelled: no user name was entered.");
+                } else {
+                    let mut dialog = Dialog::new(
+                        DIALOG_ID,
+                        &format!("Sign in to {}", location.host),
+                        &format!("Enter the password for {user} on {}.", location.host),
+                        &["Cancel", "Sign In"],
+                    )
+                    .with_secret_field("Password");
+                    dialog.layout(self.window);
+                    self.dialog =
+                        Some((dialog, Pending::SignInPassword(location, user.to_owned())));
+                }
+            }
+            Pending::SignInPassword(location, user) if index == 1 => {
+                // The text moves into a type that wipes itself and never
+                // prints; the dialog (and its field) is already gone.
+                let credentials = network::Credentials::new(&user, text.unwrap_or_default());
+                self.list_network_with(location, Some(credentials));
+            }
+            Pending::SignInUser(_) | Pending::SignInPassword(..) => {
+                self.set_status("Sign-in cancelled.");
+            }
             _ => {}
         }
     }
@@ -3645,7 +3740,44 @@ mod tests {
         app.pending_remote = Some((8, location.clone()));
         app.apply_network((8, location, Err(network::NetError::SignInRequired)));
         assert!(app.status.contains("Sign-in is required"), "{}", app.status);
-        assert!(app.dialog.is_some());
+        assert!(app.rows.len() == 5);
+        // The address has no user: Files asks for one, then for the password.
+        let (dialog, pending) = app.dialog.take().expect("a sign-in dialog opens");
+        assert!(matches!(pending, Pending::SignInUser(_)), "{pending:?}");
+        assert!(dialog.field_text().is_some());
+        app.dialog_choice(pending, 1, Some("  alice ".into()));
+        let (dialog, pending) = app.dialog.take().expect("the password is asked next");
+        let Pending::SignInPassword(asked, user) = pending.clone() else {
+            panic!("expected the password step, got {pending:?}");
+        };
+        assert_eq!(user, "alice");
+        // The password field is masked and exposed to assistive technology as one.
+        assert!(dialog
+            .accessibility_nodes()
+            .iter()
+            .any(|(_, n)| n.role() == accesskit::Role::PasswordInput));
+        // Cancel sends nothing.
+        app.dialog_choice(pending.clone(), 0, None);
+        assert!(app.pending_remote.is_none());
+        assert!(app.status.contains("cancelled"), "{}", app.status);
+        // Sign In hands the credentials to the network worker.
+        app.dialog_choice(pending, 1, Some("hunter2".into()));
+        assert!(app.pending_remote.is_some());
+        assert!(app.status.contains("Connecting"), "{}", app.status);
+        assert_eq!(asked.host, "nas.example");
+        // A rejected password asks again, with the reason, but only so often.
+        let seq = app.pending_remote.as_ref().unwrap().0;
+        app.apply_network((seq, asked.clone(), Err(network::NetError::SignInRejected)));
+        // The address named no user, so the user is asked again too: the name
+        // may be what the server refused.
+        let (dialog, pending) = app.dialog.take().expect("asked again");
+        assert!(matches!(pending, Pending::SignInUser(_)), "{pending:?}");
+        assert!(dialog.field_text().is_some());
+        app.sign_in_attempts = MAX_SIGN_IN_ATTEMPTS;
+        app.pending_remote = Some((seq + 1, asked.clone()));
+        app.apply_network((seq + 1, asked, Err(network::NetError::SignInRejected)));
+        let (_, pending) = app.dialog.take().expect("a message at the limit");
+        assert!(matches!(pending, Pending::Message), "{pending:?}");
         assert_eq!(app.rows.len(), 5);
         // Going to a local folder leaves the network view.
         app.dialog = None;

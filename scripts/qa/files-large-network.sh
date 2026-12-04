@@ -10,8 +10,8 @@
 #     provider timeout, without freezing the window.
 # The captures are kept in OUT_DIR for review: the status line must read
 # "9000 items" and the network view must show an unreachable message. Real
-# SMB/SFTP servers and sign-in prompts are NOT covered; there is no desktop
-# secret agent yet, so an authentication failure is shown as text only.
+# SMB/SFTP servers are NOT covered here; the sign-in dialogs are checked, with
+# a stand-in gio, by scripts/qa/files-signin.sh.
 # Needs Xvfb, openbox, xdotool, ImageMagick (import, compare), gio.
 set -u
 
