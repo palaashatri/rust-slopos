@@ -172,6 +172,47 @@
       "summary": "committed at 67278b8; single-agent verification",
       "updated_utc": "2026-10-30T06:59:26+00:00"
     },
+    "IMAGE-02": {
+      "base_sha": "121dec24e76065256e86beb4f5275cf94417a4c7",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/image02-unit.log",
+            "command": "cargo test -p slopos-image-viewer -p slopos-ui --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "70b006bc97a4a402f6622f9bc27ea9a2aec176c6a80d008efd34e5570e63ae24"
+          },
+          {
+            "artifact": ".work/p1/evidence/image02-runtime.log",
+            "command": "scripts/qa/image-viewer.sh on Xvfb+Openbox (open, next/prev, truncated file, fit, 1:1, zoom, Home/End)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "85574307e35a2932728e5a61cd4b1e7e2f84640e65300d4c1272f6d3ad1f9c6b"
+          },
+          {
+            "artifact": ".work/p1/evidence/image02-visual.png",
+            "command": "image viewer: JPEG, PNG, truncated-file error, fit, 100%, 125%",
+            "kind": "visual",
+            "resolution": "6 captures, each 1280x800 window",
+            "result": "PASS",
+            "review": "Reviewed: JPEG and PNG open with title/status (size, format, zoom, 1 of 3); next shows the PNG; a truncated JPEG shows 'No image' with a plain-text reason and disables Fit/1:1/zoom; Fit, 1:1 and zoom-in change the painted picture. Open dialog and association are covered by the file-chooser/portal work.",
+            "sha256": "f9b4c8a1b0ebb1c788e3a54869d31bd53dc2d6d1acd21f9def6ceae6d5f526d8"
+          },
+          {
+            "artifact": ".work/p1/evidence/package-check.log",
+            "command": "scripts/run-debian-package-qa.sh (DEB_BUILD_OPTIONS=nocheck): payload has slopos-image-viewer and its desktop entry",
+            "kind": "package",
+            "result": "PASS",
+            "sha256": "677f6c26eb71e9b08cfbab6407e84b276e961141cd028b3dcd07f36086e4d1d0"
+          }
+        ],
+        "source_sha": "121dec24e76065256e86beb4f5275cf94417a4c7"
+      },
+      "status": "VERIFIED",
+      "summary": "Unit, live Xvfb journey (9 PASS), visual review, package payload. Pan by drag and association via real xdg-open NOT_RUN",
+      "updated_utc": "2026-12-04T10:06:22+00:00"
+    },
     "MEDIA-01": {
       "base_sha": "d04b72e6da2f7bf2e34b3d6a4b60fd6fdfabba59",
       "evidence": {
@@ -196,6 +237,47 @@
       "status": "INTEGRATED",
       "summary": "committed at d04b72e; single-agent verification",
       "updated_utc": "2026-10-30T08:04:18+00:00"
+    },
+    "MEDIA-02": {
+      "base_sha": "121dec24e76065256e86beb4f5275cf94417a4c7",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/media02-unit.log",
+            "command": "cargo test -p slopos-media --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "2c8aff78177a4e811eb295c4d5782e624530422739285dbbdcfe92325be0851d"
+          },
+          {
+            "artifact": ".work/p1/evidence/media02-runtime.log",
+            "command": "scripts/qa/media-player.sh on Xvfb+Openbox (play, pause, resume, missing H.264 decoder)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "b3d7509456a53447b6ebff07556cca2007300d908e16228b13f65499ca46b422"
+          },
+          {
+            "artifact": ".work/p1/evidence/media02-visual.png",
+            "command": "media player: playing, paused, resumed, missing decoder",
+            "kind": "visual",
+            "resolution": "6 captures from live Xvfb playback",
+            "result": "PASS",
+            "review": "Reviewed: video frames advance between captures, the timecode and seek bar move, Pause/Play label follows state, subtitles control and volume present; a file with no installed H.264 decoder shows a plain-text 'A decoder for this file is missing' with install advice and disabled controls. Audio output is NOT_RUN (no sound device).",
+            "sha256": "a6bdad0fed99c9627c0528b88ac12bed0abb8f434b8324fbbdf6a86b73dd4a18"
+          },
+          {
+            "artifact": ".work/p1/evidence/package-check.log",
+            "command": "scripts/run-debian-package-qa.sh (DEB_BUILD_OPTIONS=nocheck): payload has slopos-media and its desktop entry",
+            "kind": "package",
+            "result": "PASS",
+            "sha256": "677f6c26eb71e9b08cfbab6407e84b276e961141cd028b3dcd07f36086e4d1d0"
+          }
+        ],
+        "source_sha": "121dec24e76065256e86beb4f5275cf94417a4c7"
+      },
+      "status": "VERIFIED",
+      "summary": "Unit, live playback (7 PASS), visual review, package payload. Audio output and A/V sync with a sound device NOT_RUN",
+      "updated_utc": "2026-12-04T10:06:22+00:00"
     },
     "P1-00": {
       "base_sha": "85035ffb2c957e200d19c9b6c874270779aaa2c8",
@@ -440,5 +522,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T09:47:20+00:00"
+  "updated_utc": "2026-12-04T10:06:22+00:00"
 }
