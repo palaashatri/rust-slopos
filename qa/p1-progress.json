@@ -304,6 +304,38 @@
       "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:06:23+00:00"
     },
+    "LOCK-01": {
+      "base_sha": "0f73d801612a493ccb7ac7af40ba4c4a84abae8e",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/lock01-unit.log",
+            "command": "cargo test -p slopos-session --locked (lock state machine, PAM verdicts, screen, idle, watcher)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "09f4a9fd72424c5fe3ae1528abde1d3f69a04d3e73026c926870d3f1258b617f"
+          },
+          {
+            "artifact": ".work/p1/evidence/lock01-runtime.log",
+            "command": "scripts/qa/lock-runtime.sh: real PAM on a throwaway account (refuse without service, wrong password stays locked, right password unlocks)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "41db1f5d7ff0555d1e34b4624cb4e9aa2c1b8f664c18a0fcb57a10788023d492"
+          },
+          {
+            "artifact": ".work/p1/evidence/lock01-security.log",
+            "command": "no password in output, NUL-byte refusal, fail-closed on dead or silent checker, lockout never touches the account, password hidden from accessibility",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "5c46a99ad0e19fcf9decca89ce1c2eafdce3a6d23e18e64d2c65699a60379827"
+          }
+        ],
+        "source_sha": "0f73d801612a493ccb7ac7af40ba4c4a84abae8e"
+      },
+      "status": "VERIFIED",
+      "summary": "Unit tests and a real PAM run on a throwaway account (6 PASS). logind, idle and suspend on a real session NOT_RUN",
+      "updated_utc": "2026-12-04T10:16:40+00:00"
+    },
     "MEDIA-01": {
       "base_sha": "d04b72e6da2f7bf2e34b3d6a4b60fd6fdfabba59",
       "evidence": {
@@ -532,8 +564,8 @@
         ],
         "source_sha": "e744812ae867e660e171196df37152d0677fca77"
       },
-      "status": "VERIFIED",
-      "summary": "114 unit tests, 13 live PASS plus full session smoke, visual review. Real providers, OSD on hardware and reduced motion on a real session NOT_RUN",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:15:12+00:00"
     },
     "STORE-01": {
@@ -688,5 +720,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:15:12+00:00"
+  "updated_utc": "2026-12-04T10:16:40+00:00"
 }
