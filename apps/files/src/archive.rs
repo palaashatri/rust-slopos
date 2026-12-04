@@ -84,6 +84,24 @@ pub fn link_stays_inside(link: &Path, target: &Path) -> bool {
     true
 }
 
+/// Whether a link to be created at `path` (under `root`) with `target` would
+/// stay inside `root`, judged by the real location of its parent folder: the
+/// path may run through symbolic links that were created earlier.
+fn lands_inside(root: &Path, path: &Path, target: &Path) -> bool {
+    let (Ok(real_root), Some(parent), Some(name)) =
+        (root.canonicalize(), path.parent(), path.file_name())
+    else {
+        return false;
+    };
+    let Ok(real_parent) = parent.canonicalize() else {
+        return false;
+    };
+    match real_parent.strip_prefix(&real_root) {
+        Ok(inside) => link_stays_inside(&inside.join(name), target),
+        Err(_) => false,
+    }
+}
+
 /// How much an extraction may write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -250,6 +268,12 @@ impl Unpacker<'_> {
             let path = self.root.join(relative);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(io_error(parent))?;
+            }
+            // Links made earlier in this loop can sit in this link's path, so
+            // the names the archive gave are not where the link would land.
+            // Judge it by where it really is: its parent resolved on disk.
+            if !lands_inside(&self.root, &path, target) {
+                continue;
             }
             // An existing name keeps the file that is already there.
             let _ = symlink(target, &path);
@@ -793,6 +817,47 @@ mod tests {
         // setuid is dropped.
         let mode = fs::metadata(out.join("file.txt")).unwrap().mode();
         assert_eq!(mode & 0o7000, 0);
+    }
+
+    #[test]
+    fn a_link_made_through_an_earlier_link_cannot_point_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner");
+        fs::create_dir(&inner).unwrap();
+        let archive = inner.join("chain.tar");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut tar = tar::Builder::new(file);
+            let mut link = |name: &str, target: &str| {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(0o777);
+                let bytes = name.as_bytes();
+                header.as_old_mut().name[..bytes.len()].copy_from_slice(bytes);
+                header.set_link_name(target).unwrap();
+                header.set_cksum();
+                tar.append(&header, &b""[..]).unwrap();
+            };
+            // l1 points at the extraction root itself, which is inside it. The
+            // second link is written through l1, so on disk it sits at
+            // root/c/d/l2 and its target climbs out of the root, although
+            // the names in the archive make it look deep enough.
+            link("a/b/l1", "../..");
+            link("a/b/l1/c/d/l2", "../../../../../escape");
+            tar.finish().unwrap();
+        }
+        let out = extract(&archive, &Job::default()).unwrap();
+        let listing = tree(&out);
+        assert!(
+            listing.iter().any(|line| line == "a/b/l1 -> ../.."),
+            "{listing:?}"
+        );
+        assert!(
+            !listing.iter().any(|line| line.contains("escape")),
+            "a link that leaves the folder was created: {listing:?}"
+        );
+        assert!(!dir.path().join("escape").exists());
     }
 
     #[test]
