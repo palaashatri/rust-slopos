@@ -468,6 +468,31 @@
       "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:12:21+00:00"
     },
+    "PANELS-02": {
+      "base_sha": "76de3e2217a7270d31d8419e3a773e59477a9853",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/panels02-unit.log",
+            "command": "cargo test -p slopos-control-panels --locked (printers, per-monitor scale, tap to click, Dock setting)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "788e994cf77ea505976a459604ef48f4c22518b180b5d9303493bc21c4146544"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels02-runtime.log",
+            "command": "scripts/qa/panels-dock.sh (Dock panel writes dock.conf) and the panels walk-through for Printers and Keyboard & Mouse",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "c4dbbc4e81d0cace2368676ab488504995bceeb5667baaea81fdf5fcbb1b42af"
+          }
+        ],
+        "source_sha": "76de3e2217a7270d31d8419e3a773e59477a9853"
+      },
+      "status": "VERIFIED",
+      "summary": "Unit tests and live Dock save check. GAP: per-monitor scale is displayed, not settable; live CUPS, touchpad and multi-monitor NOT_RUN",
+      "updated_utc": "2026-12-04T10:24:58+00:00"
+    },
     "PORTAL-01": {
       "base_sha": "5b44d1b25c22cab6c0deb16eb48dd137be74f80d",
       "evidence": {
@@ -614,8 +639,8 @@
         ],
         "source_sha": "6abad6ebecf97ee18b3b55776ddd6d66c025ac15"
       },
-      "status": "VERIFIED",
-      "summary": "31 unit tests, 7 live PASS. GAP: dragging between the desktop and Files windows needs XDND in slopos-ui and is NOT built; rename, Trash and drop-on-Trash verified",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:23:52+00:00"
     },
     "STORE-01": {
@@ -770,5 +795,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:23:52+00:00"
+  "updated_utc": "2026-12-04T10:24:58+00:00"
 }
