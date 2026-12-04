@@ -97,6 +97,12 @@ impl StartOptions {
                 other => return Err(format!("unknown option {other}")),
             }
         }
+        // Window mode captures the window that was active before this one
+        // started; a new Screenshot window takes the focus, so there is no such
+        // window to capture. Refuse the combination instead of saving nothing.
+        if options.take && options.mode == Some(Mode::Window) {
+            return Err("--take cannot be used with --mode window: use screen or region".into());
+        }
         Ok(options)
     }
 }
@@ -117,6 +123,14 @@ mod tests {
         assert!(options.take);
         let options = StartOptions::parse(&args(&["--mode", "window"])).unwrap();
         assert_eq!((options.mode, options.take), (Some(Mode::Window), false));
+    }
+
+    #[test]
+    fn window_mode_cannot_start_a_capture_by_itself() {
+        let error = StartOptions::parse(&args(&["--mode", "window", "--take"])).unwrap_err();
+        assert!(error.contains("--take"), "{error}");
+        assert!(StartOptions::parse(&args(&["--take", "--mode", "window"])).is_err());
+        assert!(StartOptions::parse(&args(&["--mode", "window"])).is_ok());
     }
 
     #[test]

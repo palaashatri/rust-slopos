@@ -1011,7 +1011,7 @@ fn main() {
 
 /// Starts `program` with one path argument, detached.
 fn open_with_program(program: &str, path: &Path) -> Result<(), String> {
-    slopos_core::process::launch(program, &[&path.to_string_lossy()]).map(|_| ())
+    slopos_core::process::launch_os(program, &[path.as_os_str()]).map(|_| ())
 }
 
 fn argument(name: &str) -> Option<String> {
@@ -1217,12 +1217,12 @@ mod tests {
         assert_eq!(app.mode, Mode::Window);
         assert!(!app.pending_take, "--take was not given");
 
-        let options = StartOptions::parse(&[
-            "--mode".to_string(),
-            "window".to_string(),
-            "--take".to_string(),
-        ])
-        .unwrap();
+        // Built directly: the command line refuses window mode with --take, but
+        // the app's own behaviour on the first event is what is checked here.
+        let options = StartOptions {
+            mode: Some(Mode::Window),
+            take: true,
+        };
         let mut app = ScreenshotApp::new(
             Box::new(FakeBackend::new(200, 100)),
             Some(dir.path().to_path_buf()),
