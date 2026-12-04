@@ -84,6 +84,59 @@ pub fn link_stays_inside(link: &Path, target: &Path) -> bool {
     true
 }
 
+/// Whether a link to be created at `path` (under `root`) with `target` would
+/// stay inside `root`. The folder holding the link is judged by its real
+/// location, and the target is walked component by component, following any
+/// symbolic link an earlier entry already created, so a `..` after such a
+/// link cannot climb out of the root.
+fn lands_inside(root: &Path, path: &Path, target: &Path) -> bool {
+    let (Ok(real_root), Some(parent), Some(_)) =
+        (root.canonicalize(), path.parent(), path.file_name())
+    else {
+        return false;
+    };
+    let Ok(real_parent) = parent.canonicalize() else {
+        return false;
+    };
+    if !real_parent.starts_with(&real_root) || target.is_absolute() {
+        return false;
+    }
+    let mut here = real_parent;
+    let mut pending: std::collections::VecDeque<std::ffi::OsString> =
+        std::collections::VecDeque::new();
+    let push_front = |queue: &mut std::collections::VecDeque<std::ffi::OsString>, p: &Path| {
+        for c in p.components().rev() {
+            queue.push_front(c.as_os_str().to_owned());
+        }
+    };
+    push_front(&mut pending, target);
+    let mut hops = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == ".." {
+            if !here.pop() || !here.starts_with(&real_root) {
+                return false;
+            }
+        } else if part == "." || part.is_empty() {
+        } else {
+            let next = here.join(&part);
+            match std::fs::symlink_metadata(&next) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    hops += 1;
+                    let Ok(inner) = std::fs::read_link(&next) else {
+                        return false;
+                    };
+                    if hops > 40 || inner.is_absolute() {
+                        return false;
+                    }
+                    push_front(&mut pending, &inner);
+                }
+                _ => here = next,
+            }
+        }
+    }
+    here.starts_with(&real_root)
+}
+
 /// How much an extraction may write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -250,6 +303,12 @@ impl Unpacker<'_> {
             let path = self.root.join(relative);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(io_error(parent))?;
+            }
+            // Links made earlier in this loop can sit in this link's path, so
+            // the names the archive gave are not where the link would land.
+            // Judge it by where it really is: its parent resolved on disk.
+            if !lands_inside(&self.root, &path, target) {
+                continue;
             }
             // An existing name keeps the file that is already there.
             let _ = symlink(target, &path);
@@ -796,6 +855,47 @@ mod tests {
     }
 
     #[test]
+    fn a_link_made_through_an_earlier_link_cannot_point_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner");
+        fs::create_dir(&inner).unwrap();
+        let archive = inner.join("chain.tar");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut tar = tar::Builder::new(file);
+            let mut link = |name: &str, target: &str| {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_mode(0o777);
+                let bytes = name.as_bytes();
+                header.as_old_mut().name[..bytes.len()].copy_from_slice(bytes);
+                header.set_link_name(target).unwrap();
+                header.set_cksum();
+                tar.append(&header, &b""[..]).unwrap();
+            };
+            // l1 points at the extraction root itself, which is inside it. The
+            // second link is written through l1, so on disk it sits at
+            // root/c/d/l2 and its target climbs out of the root, although
+            // the names in the archive make it look deep enough.
+            link("a/b/l1", "../..");
+            link("a/b/l1/c/d/l2", "../../../../../escape");
+            tar.finish().unwrap();
+        }
+        let out = extract(&archive, &Job::default()).unwrap();
+        let listing = tree(&out);
+        assert!(
+            listing.iter().any(|line| line == "a/b/l1 -> ../.."),
+            "{listing:?}"
+        );
+        assert!(
+            !listing.iter().any(|line| line.contains("escape")),
+            "a link that leaves the folder was created: {listing:?}"
+        );
+        assert!(!dir.path().join("escape").exists());
+    }
+
+    #[test]
     fn bombs_cancel_and_garbage_leave_nothing_behind() {
         let dir = tempfile::tempdir().unwrap();
         // 300 MiB of zeros compresses to well under 1 MiB.
@@ -880,5 +980,24 @@ mod tests {
             fs::remove_dir_all(out).unwrap();
         }
         eprintln!("tar.xz/tar.zst formats checked: {ran}");
+    }
+    #[test]
+    fn a_link_target_that_runs_through_earlier_links_is_judged_by_where_it_ends() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("out");
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        symlink("x", root.join("a")).unwrap();
+        symlink(".", root.join("x/deep")).unwrap();
+        // a/deep is the root again, so a/deep/../../outside is above it.
+        assert!(!lands_inside(
+            &root,
+            &root.join("q"),
+            Path::new("a/deep/../../outside")
+        ));
+        // The same depth without the climb stays inside.
+        assert!(lands_inside(&root, &root.join("q"), Path::new("a/deep/x")));
+        assert!(lands_inside(&root, &root.join("q"), Path::new("x/../a")));
+        assert!(!lands_inside(&root, &root.join("q"), Path::new("/etc")));
     }
 }
