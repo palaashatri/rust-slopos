@@ -1591,11 +1591,6 @@ impl TopBar {
             Event::Accessibility(request) if self.mixer_owns(request) => {
                 self.handle_mixer(event, control);
             }
-            Event::Accessibility(AccessibilityRequest::Click(id)) if *id >= TOAST_NODE => {
-                if let Ok(toast) = u32::try_from(*id - TOAST_NODE) {
-                    self.activate_toast(toast, control);
-                }
-            }
             Event::Accessibility(AccessibilityRequest::Click(id)) => {
                 let index = (*id).checked_sub(BAR_ID + 1).map(|i| i as usize);
                 if let Some(index) = index.filter(|i| *i < self.specs.len()) {
@@ -1962,6 +1957,13 @@ impl App for TopBar {
                         }
                     }
                     _ => {}
+                }
+            }
+            // A toast stays in the tree while a launcher or dialog is open, so
+            // its Click is answered whatever overlay is up.
+            Event::Accessibility(AccessibilityRequest::Click(id)) if *id >= TOAST_NODE => {
+                if let Ok(toast) = u32::try_from(*id - TOAST_NODE) {
+                    self.activate_toast(toast, control);
                 }
             }
             // Keys while a popup grabs the keyboard arrive as popup events;
@@ -2800,5 +2802,22 @@ mod tests {
         let after = bar.accessibility().unwrap();
         assert!(!after.nodes.iter().any(|(id, _)| id.0 == TOAST_NODE + 7));
         assert!(after.nodes.iter().any(|(id, _)| id.0 == TOAST_NODE + 8));
+    }
+
+    #[test]
+    fn a_screen_reader_click_on_a_toast_works_while_the_launcher_is_open() {
+        let mut bar = bar();
+        let mut control = Control::default();
+        bar.show_toast(
+            notifications::toast(9, "Mail", "New message", "", &[], false, 5000),
+            &mut control,
+        );
+        bar.open_launcher(&mut control);
+        assert!(bar.launcher.is_some());
+        bar.event(
+            &Event::Accessibility(AccessibilityRequest::Click(TOAST_NODE + 9)),
+            &mut control,
+        );
+        assert!(bar.toasts.iter().all(|t| t.id != 9));
     }
 }
