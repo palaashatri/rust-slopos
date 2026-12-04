@@ -81,6 +81,40 @@
       "summary": "Merged to main in PR #38 (1aca7d6) with CI green: checks job incl. run-calculator-qa.sh, amd64/arm64 live ISO.",
       "updated_utc": "2026-11-14T10:56:04+00:00"
     },
+    "EDITOR-01": {
+      "base_sha": "4e0d3c7895c516efef0cad3e0b4014c1af3c999d",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/editor01-unit.log",
+            "command": "slopos-text-editor unit tests run as uid 65534 (the permission test needs a non-root user)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "755d4c35288ab268794429c179a12b23f31181adb2885730308373d52b4d4681"
+          },
+          {
+            "artifact": ".work/p1/evidence/editor01-runtime-all.log",
+            "command": "scripts/qa/app-runtime.sh at 1x/2x plus scripts/qa/text-editor-journey.sh (type, Ctrl+S, undo, Unicode text kept)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "86cc8c7abe691b46035c889f48126e5c06d04fd5c91fb68cedf224cb00c8ff7b"
+          },
+          {
+            "artifact": ".work/p1/evidence/editor01-visual.png",
+            "command": "text editor at 1x, 2x and after typing",
+            "kind": "visual",
+            "resolution": "per-window captures at 1x and 2x",
+            "result": "PASS",
+            "review": "Reviewed: empty editor with menu bar, caret, scrollbar and status line (Ready, Ln 1 Col 1) at 1x and 2x with no clipping; after typing, the file shows its Unicode first line (caf\u00e9 \u00fcn\u00ef \u65e5\u672c) and the typed second line with the status Opened note.txt and Ln 2, Col 8.",
+            "sha256": "88d7e244bffea59c837ca0582e81ffca24b9f30bb48f8184fc34c18270504a09"
+          }
+        ],
+        "source_sha": "4e0d3c7895c516efef0cad3e0b4014c1af3c999d"
+      },
+      "status": "VERIFIED",
+      "summary": "44 unit tests as non-root, 16 live PASS, visual review. IME composition NOT_RUN",
+      "updated_utc": "2026-12-04T10:10:54+00:00"
+    },
     "FILES-01": {
       "base_sha": "4c242ccc375f97062ad41387e0b053b2754aa5fa",
       "evidence": {
@@ -175,8 +209,8 @@
         ],
         "source_sha": "c3e3c82cc28fce6d0d1954b65ce348738a502a95"
       },
-      "status": "VERIFIED",
-      "summary": "102 unit tests, live 9000-entry folder and network-address run (8 PASS). Credential prompts via a secret agent are NOT implemented (no agent exists); auth failure is shown as text. Real SMB/SFTP servers NOT_RUN",
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
       "updated_utc": "2026-12-04T10:09:14+00:00"
     },
     "IBUS-01": {
@@ -579,5 +613,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:09:14+00:00"
+  "updated_utc": "2026-12-04T10:10:54+00:00"
 }
