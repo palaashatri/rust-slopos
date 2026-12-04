@@ -1,6 +1,40 @@
 {
   "schema_version": 1,
   "tasks": {
+    "APP-06": {
+      "base_sha": "b434f9442b6094a68db77a7ffc66c6eec52c2e81",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/app06-unit.log",
+            "command": "cargo test -p slopos-disks -p slopos-fonts -p slopos-help -p slopos-system-information -p slopos-archive-utility --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "c60935ff92251e44b4dca011ea6cad46a4a71bb6195555d9cd471b225de18c88"
+          },
+          {
+            "artifact": ".work/p1/evidence/app06-runtime.log",
+            "command": "scripts/qa/app-runtime.sh (x5 apps at SLOPOS_SCALE 1 and 2 on Xvfb+Openbox)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "19a86f786300b913ccaf7db00255b536730562ef776d528714f6878d026c3ada"
+          },
+          {
+            "artifact": ".work/p1/evidence/app06-visual.png",
+            "command": "montage of the five apps at 1x (top) and 2x (bottom)",
+            "kind": "visual",
+            "resolution": "per-window captures at 1x and 2x",
+            "result": "PASS",
+            "review": "Reviewed: Disks shows 'Unavailable: UDisks2 D-Bus error' as text (no udisks in this VM); Fonts lists 228 real faces with preview; System Information shows real kernel, CPU, memory, storage and Unavailable for unrecorded revision and session; Archive Utility shows its empty state with Open. 2x scales without clipping. Known polish: Help shows raw Markdown link syntax and the Disks error text touches the panel edge.",
+            "sha256": "1d72953e2f2623a31b4e7e847d894435bf808793766ca08ba69cfd3a2ebb7700"
+          }
+        ],
+        "source_sha": "b434f9442b6094a68db77a7ffc66c6eec52c2e81"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:39:59+00:00"
+    },
     "CALC-01": {
       "base_sha": "9f4c24b944a81287af973b3bb80aa60a686729ed",
       "evidence": {
@@ -46,6 +80,40 @@
       "status": "INTEGRATED",
       "summary": "Merged to main in PR #38 (1aca7d6) with CI green: checks job incl. run-calculator-qa.sh, amd64/arm64 live ISO.",
       "updated_utc": "2026-11-14T10:56:04+00:00"
+    },
+    "EDITOR-01": {
+      "base_sha": "4e0d3c7895c516efef0cad3e0b4014c1af3c999d",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/editor01-unit.log",
+            "command": "slopos-text-editor unit tests run as uid 65534 (the permission test needs a non-root user)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "755d4c35288ab268794429c179a12b23f31181adb2885730308373d52b4d4681"
+          },
+          {
+            "artifact": ".work/p1/evidence/editor01-runtime-all.log",
+            "command": "scripts/qa/app-runtime.sh at 1x/2x plus scripts/qa/text-editor-journey.sh (type, Ctrl+S, undo, Unicode text kept)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "86cc8c7abe691b46035c889f48126e5c06d04fd5c91fb68cedf224cb00c8ff7b"
+          },
+          {
+            "artifact": ".work/p1/evidence/editor01-visual.png",
+            "command": "text editor at 1x, 2x and after typing",
+            "kind": "visual",
+            "resolution": "per-window captures at 1x and 2x",
+            "result": "PASS",
+            "review": "Reviewed: empty editor with menu bar, caret, scrollbar and status line (Ready, Ln 1 Col 1) at 1x and 2x with no clipping; after typing, the file shows its Unicode first line (caf\u00e9 \u00fcn\u00ef \u65e5\u672c) and the typed second line with the status Opened note.txt and Ln 2, Col 8.",
+            "sha256": "88d7e244bffea59c837ca0582e81ffca24b9f30bb48f8184fc34c18270504a09"
+          }
+        ],
+        "source_sha": "4e0d3c7895c516efef0cad3e0b4014c1af3c999d"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:10:54+00:00"
     },
     "FILES-01": {
       "base_sha": "4c242ccc375f97062ad41387e0b053b2754aa5fa",
@@ -113,6 +181,63 @@
       "summary": "committed at 38d96c3; single-agent verification",
       "updated_utc": "2026-10-30T06:21:37+00:00"
     },
+    "FILES-03": {
+      "base_sha": "c3e3c82cc28fce6d0d1954b65ce348738a502a95",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/files03-unit.log",
+            "command": "cargo test -p slopos-files --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "40879b1f5c78f55f44ddb63a5ea885a8f139e944d4333fe2047d844cf0a55641"
+          },
+          {
+            "artifact": ".work/p1/evidence/files03-runtime.log",
+            "command": "scripts/qa/files-large-network.sh on Xvfb+Openbox (9000-entry folder, End scroll, sftp and smb addresses)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "8cdddea2fd5164293eec8c1731c64affb755e0e4f1f7715980c4a87b6ba8571e"
+          },
+          {
+            "artifact": ".work/p1/evidence/files03-security.log",
+            "command": "network provider: address validation, no passwords in addresses, timeout, output cap, read-only listing, distinct auth/unreachable states",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "24bb2f8a5ed0d64a99f7493a2db58ee61ba00f25da056aa4f0bab78746684f7b"
+          }
+        ],
+        "source_sha": "c3e3c82cc28fce6d0d1954b65ce348738a502a95"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:09:14+00:00"
+    },
+    "IBUS-01": {
+      "base_sha": "8d6f4de6c3b2d7c87b2dd33b0600f338608328c4",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/ibus01-unit.log",
+            "command": "cargo test -p slopos-ui --locked --features ibus",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "0ca66af04de07fb4d5adf309a0c1fa82477df0dae032aacc5f965df4bd6d5771"
+          },
+          {
+            "artifact": ".work/p1/evidence/ibus01-runtime.log",
+            "command": "dbus-run-session cargo test -p slopos-ui --features ibus --test ibus_fake_daemon (fake IBus daemon over a private session bus; live ibus-daemon NOT_RUN)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "81b51c6b7cdebc2f364e839486c78dc95d6ddd0cc8666a14e75a7b3e5a3905f4"
+          }
+        ],
+        "source_sha": "8d6f4de6c3b2d7c87b2dd33b0600f338608328c4"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:06:32+00:00"
+    },
     "IMAGE-01": {
       "base_sha": "67278b821c885688398b6b8a483778cf8a1d1605",
       "evidence": {
@@ -137,6 +262,79 @@
       "status": "INTEGRATED",
       "summary": "committed at 67278b8; single-agent verification",
       "updated_utc": "2026-10-30T06:59:26+00:00"
+    },
+    "IMAGE-02": {
+      "base_sha": "121dec24e76065256e86beb4f5275cf94417a4c7",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/image02-unit.log",
+            "command": "cargo test -p slopos-image-viewer -p slopos-ui --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "70b006bc97a4a402f6622f9bc27ea9a2aec176c6a80d008efd34e5570e63ae24"
+          },
+          {
+            "artifact": ".work/p1/evidence/image02-runtime.log",
+            "command": "scripts/qa/image-viewer.sh on Xvfb+Openbox (open, next/prev, truncated file, fit, 1:1, zoom, Home/End)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "85574307e35a2932728e5a61cd4b1e7e2f84640e65300d4c1272f6d3ad1f9c6b"
+          },
+          {
+            "artifact": ".work/p1/evidence/image02-visual.png",
+            "command": "image viewer: JPEG, PNG, truncated-file error, fit, 100%, 125%",
+            "kind": "visual",
+            "resolution": "6 captures, each 1280x800 window",
+            "result": "PASS",
+            "review": "Reviewed: JPEG and PNG open with title/status (size, format, zoom, 1 of 3); next shows the PNG; a truncated JPEG shows 'No image' with a plain-text reason and disables Fit/1:1/zoom; Fit, 1:1 and zoom-in change the painted picture. Open dialog and association are covered by the file-chooser/portal work.",
+            "sha256": "f9b4c8a1b0ebb1c788e3a54869d31bd53dc2d6d1acd21f9def6ceae6d5f526d8"
+          },
+          {
+            "artifact": ".work/p1/evidence/package-check.log",
+            "command": "scripts/run-debian-package-qa.sh (DEB_BUILD_OPTIONS=nocheck): payload has slopos-image-viewer and its desktop entry",
+            "kind": "package",
+            "result": "PASS",
+            "sha256": "677f6c26eb71e9b08cfbab6407e84b276e961141cd028b3dcd07f36086e4d1d0"
+          }
+        ],
+        "source_sha": "121dec24e76065256e86beb4f5275cf94417a4c7"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:06:23+00:00"
+    },
+    "LOCK-01": {
+      "base_sha": "0f73d801612a493ccb7ac7af40ba4c4a84abae8e",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/lock01-unit.log",
+            "command": "cargo test -p slopos-session --locked (lock state machine, PAM verdicts, screen, idle, watcher)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "09f4a9fd72424c5fe3ae1528abde1d3f69a04d3e73026c926870d3f1258b617f"
+          },
+          {
+            "artifact": ".work/p1/evidence/lock01-runtime.log",
+            "command": "scripts/qa/lock-runtime.sh: real PAM on a throwaway account (refuse without service, wrong password stays locked, right password unlocks)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "41db1f5d7ff0555d1e34b4624cb4e9aa2c1b8f664c18a0fcb57a10788023d492"
+          },
+          {
+            "artifact": ".work/p1/evidence/lock01-security.log",
+            "command": "no password in output, NUL-byte refusal, fail-closed on dead or silent checker, lockout never touches the account, password hidden from accessibility",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "5c46a99ad0e19fcf9decca89ce1c2eafdce3a6d23e18e64d2c65699a60379827"
+          }
+        ],
+        "source_sha": "0f73d801612a493ccb7ac7af40ba4c4a84abae8e"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:16:40+00:00"
     },
     "MEDIA-01": {
       "base_sha": "d04b72e6da2f7bf2e34b3d6a4b60fd6fdfabba59",
@@ -163,6 +361,47 @@
       "summary": "committed at d04b72e; single-agent verification",
       "updated_utc": "2026-10-30T08:04:18+00:00"
     },
+    "MEDIA-02": {
+      "base_sha": "121dec24e76065256e86beb4f5275cf94417a4c7",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/media02-unit.log",
+            "command": "cargo test -p slopos-media --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "2c8aff78177a4e811eb295c4d5782e624530422739285dbbdcfe92325be0851d"
+          },
+          {
+            "artifact": ".work/p1/evidence/media02-runtime.log",
+            "command": "scripts/qa/media-player.sh on Xvfb+Openbox (play, pause, resume, missing H.264 decoder)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "b3d7509456a53447b6ebff07556cca2007300d908e16228b13f65499ca46b422"
+          },
+          {
+            "artifact": ".work/p1/evidence/media02-visual.png",
+            "command": "media player: playing, paused, resumed, missing decoder",
+            "kind": "visual",
+            "resolution": "6 captures from live Xvfb playback",
+            "result": "PASS",
+            "review": "Reviewed: video frames advance between captures, the timecode and seek bar move, Pause/Play label follows state, subtitles control and volume present; a file with no installed H.264 decoder shows a plain-text 'A decoder for this file is missing' with install advice and disabled controls. Audio output is NOT_RUN (no sound device).",
+            "sha256": "a6bdad0fed99c9627c0528b88ac12bed0abb8f434b8324fbbdf6a86b73dd4a18"
+          },
+          {
+            "artifact": ".work/p1/evidence/package-check.log",
+            "command": "scripts/run-debian-package-qa.sh (DEB_BUILD_OPTIONS=nocheck): payload has slopos-media and its desktop entry",
+            "kind": "package",
+            "result": "PASS",
+            "sha256": "677f6c26eb71e9b08cfbab6407e84b276e961141cd028b3dcd07f36086e4d1d0"
+          }
+        ],
+        "source_sha": "121dec24e76065256e86beb4f5275cf94417a4c7"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:06:23+00:00"
+    },
     "P1-00": {
       "base_sha": "85035ffb2c957e200d19c9b6c874270779aaa2c8",
       "evidence": {
@@ -187,6 +426,222 @@
       "status": "INTEGRATED",
       "summary": "baseline recorded in ledger",
       "updated_utc": "2026-10-30T05:43:08+00:00"
+    },
+    "PANELS-01": {
+      "base_sha": "a03823a189baae84cf72ea86b4818bbfc500266a",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/panels01-unit.log",
+            "command": "cargo test -p slopos-control-panels --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "b29b5e1ab951c43651c00d4495ccf33a233ae7efaf76f7a9301d959ecd979adb"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels01-runtime-all.log",
+            "command": "scripts/qa/app-runtime.sh (1x,2x) and scripts/qa/control-panels-journey.sh (all 11 categories)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "a098a7a9c8475f3db640ca06dad0855b1043be13fbdf845d8f964d4587060af6"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels-visual.png",
+            "command": "all 11 Control Panels categories on Xvfb with no system services",
+            "kind": "visual",
+            "resolution": "per-panel captures of the app window",
+            "result": "PASS",
+            "review": "Reviewed: every category shows its real state or an Unavailable reason with the provider error (NetworkManager, PulseAudio, BlueZ, timedated, power, CUPS), controls are disabled when unavailable, Display shows the real screen size, Keyboard shows the real layout, Dock shows the saved auto-hide setting. Known polish: the Date & Time error line is clipped at the right edge.",
+            "sha256": "39191dbeed68f31280b4af1ca3f6b7130149233710032f2f3b84bce9e859eec0"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels01-security.log",
+            "command": "denied and refused provider actions keep provider state; no value is invented",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "3898c291298994667f6e89aea227b2d1e68a3e726e0900081cbe5a7dcc72b382"
+          }
+        ],
+        "source_sha": "a03823a189baae84cf72ea86b4818bbfc500266a"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:12:21+00:00"
+    },
+    "PANELS-02": {
+      "base_sha": "76de3e2217a7270d31d8419e3a773e59477a9853",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/panels02-unit.log",
+            "command": "cargo test -p slopos-control-panels --locked (printers, per-monitor scale, tap to click, Dock setting)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "788e994cf77ea505976a459604ef48f4c22518b180b5d9303493bc21c4146544"
+          },
+          {
+            "artifact": ".work/p1/evidence/panels02-runtime.log",
+            "command": "scripts/qa/panels-dock.sh (Dock panel writes dock.conf) and the panels walk-through for Printers and Keyboard & Mouse",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "c4dbbc4e81d0cace2368676ab488504995bceeb5667baaea81fdf5fcbb1b42af"
+          }
+        ],
+        "source_sha": "76de3e2217a7270d31d8419e3a773e59477a9853"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:24:58+00:00"
+    },
+    "PORTAL-01": {
+      "base_sha": "5b44d1b25c22cab6c0deb16eb48dd137be74f80d",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/portal-unit.log",
+            "command": "cargo test -p slopos-portal --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "3bbd956f7d3c4bde7ce08dbaab2deaec86b82b3eaaae184c7f1aae045212ff27"
+          },
+          {
+            "artifact": ".work/p1/evidence/portal-runtime.log",
+            "command": "scripts/qa/portal-runtime.sh against a private session bus (OpenFile, Escape, foreign Close, missing chooser)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "c98badb43a540e1096c9cffdad28cf060f16e0d9d80dc08ebe7c6650da9ec937"
+          },
+          {
+            "artifact": ".work/p1/evidence/portal-security.log",
+            "command": "bounded requests, request-owner Close, cancel and refusal paths (unit + live gdbus)",
+            "kind": "security",
+            "result": "PASS",
+            "sha256": "cb0fd7eeeca251c7b890c838de04ed6594bdcf59125bda9b65df4ecc548c0895"
+          }
+        ],
+        "source_sha": "5b44d1b25c22cab6c0deb16eb48dd137be74f80d"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:47:05+00:00"
+    },
+    "SCREENSHOT-01": {
+      "base_sha": "30311f714dab90d2be3a8d113c7339170566dfeb",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/screenshot-unit.log",
+            "command": "cargo test -p slopos-screenshot --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "87eea39637f3498b312ac51c694840dac6bb56ac6156d0cdf888850f502747e9"
+          },
+          {
+            "artifact": ".work/p1/evidence/screenshot-runtime.log",
+            "command": "scripts/qa/screenshot-runtime.sh on Xvfb+Openbox: Screen, Region drag+Enter, Escape",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "ccbb9b345c9adbfc8e1f5fda16d1d4f8171a7334d7ef878fd3b26e4986134e51"
+          },
+          {
+            "artifact": ".work/p1/evidence/screenshot-visual.png",
+            "command": "control window and Region picker on Xvfb+Openbox",
+            "kind": "visual",
+            "resolution": "1280x800 root captures",
+            "result": "PASS",
+            "review": "Reviewed: control window shows Mode, Delay and Take Screenshot with focus ring, honest 'Recording is not available in this build' and the real save folder; the Region picker shows the captured screen preview with Save selection (disabled until a drag), Cancel and the Drag to select hint. The preview is a plain root colour because the test screen has nothing else on it.",
+            "sha256": "e264c4563c693a0e75491149a1d90a61693e58788ee1f2cd99f95500b1084e84"
+          }
+        ],
+        "source_sha": "30311f714dab90d2be3a8d113c7339170566dfeb"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:46:36+00:00"
+    },
+    "SHELL-01": {
+      "base_sha": "e744812ae867e660e171196df37152d0677fca77",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/shell01-unit.log",
+            "command": "cargo test -p slopos-topbar --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "76551e1c8be10c8b5c79988ef3fa26cf93b8841c4283bef28e858a23315d204c"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell01-runtime-all.log",
+            "command": "scripts/qa/topbar-shell.sh, scripts/qa/topbar-mixer.sh and scripts/smoke-session.sh (full session) on Xvfb+Openbox",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "137243eb7d9bb3486ba3845772290c3d9f271f50053ba91cbb43916b3d71279d"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell01-visual.png",
+            "command": "top bar: unavailable states, notification toast, clock popover, Network popover",
+            "kind": "visual",
+            "resolution": "top-right 640x330 crops of a 1280x800 display",
+            "result": "PASS",
+            "review": "Reviewed: the bar shows Battery, Bluetooth and Network as unavailable with no invented values; a Notify call appears as a toast with app name, summary and body; the clock popover shows the date and the timedate provider reason with Date and Time Preferences; the Network popover shows the NetworkManager reason with Network Preferences; the active item is highlighted. Background is black because no desktop is running in this check.",
+            "sha256": "e8c5e18f03fcafb69a7de2b9f4289ee4261c90e42d39df44e14514af96d3934e"
+          }
+        ],
+        "source_sha": "e744812ae867e660e171196df37152d0677fca77"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:15:12+00:00"
+    },
+    "SHELL-02": {
+      "base_sha": "3d2c504986ab2f688050c2b894db676883c79775",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/shell02-unit.log",
+            "command": "cargo test -p slopos-core -p slopos-topbar --locked (launcher_search model and the bar launcher)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "0ce6499cf5aeb1f2e663c31b30ad371bba038466b485e6bdd5652dd593eb4243"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell02-runtime.log",
+            "command": "scripts/qa/launcher-search.sh on Xvfb+Openbox: keyboard-only file, panel and confirmed action results",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "e7b6ff6bb15c9e2141af2e13d7e217fb9108cf01f872bcbda53aa1a65dd951f2"
+          }
+        ],
+        "source_sha": "3d2c504986ab2f688050c2b894db676883c79775"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:21:26+00:00"
+    },
+    "SHELL-03": {
+      "base_sha": "6abad6ebecf97ee18b3b55776ddd6d66c025ac15",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/shell03-unit.log",
+            "command": "cargo test -p slopos-desktop -p slopos-fileops --locked (rename, clash refusal, Trash guard, shared dialogs)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "7849cccb47362eef4033fc15e3b1b5a615d4b9db49d037f79590eb2e1cf62a64"
+          },
+          {
+            "artifact": ".work/p1/evidence/shell03-runtime.log",
+            "command": "scripts/qa/desktop-ops.sh on Xvfb+Openbox: F2 rename, clash refused, Delete and drop-on-Trash move files to the Trash",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "4e59d07a1d7e12c0d5a0ce0ff57349a28b45a5485473e63918bf46bf1501aa79"
+          }
+        ],
+        "source_sha": "6abad6ebecf97ee18b3b55776ddd6d66c025ac15"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:23:52+00:00"
     },
     "STORE-01": {
       "base_sha": "511eac703b31382c2485457f9c6c8e975dd95d9d",
@@ -218,6 +673,58 @@
       "status": "IMPLEMENTED",
       "summary": "Native Software window (apps/software store.rs/window.rs) on the STORE-01 signed catalogue and transactions; replaces slopos-catalogue in shell, Dock, install.sh and ISO. 15 unit tests incl. install/update/remove/corrupt-download/untrusted-catalogue through the window; live Xvfb capture with a throwaway-key catalogue (docs/screenshots/p1/software.png). NOT_RUN: real HTTPS install against a published catalogue (no production key yet) and installed-package VM journey.",
       "updated_utc": "2026-10-30T11:26:08+00:00"
+    },
+    "SVC-01": {
+      "base_sha": "5cfd803ff7b07b97c8d32fb4aeebafe4dbc17d79",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/svc01-unit.log",
+            "command": "cargo test -p slopos-services --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "34a560ba04a8c1327c26c2d94d81d505982b65c897af26c1029eb3b38164a3c4"
+          },
+          {
+            "artifact": ".work/p1/evidence/svc01-runtime.log",
+            "command": "DISPLAY=:77 cargo test -p slopos-services --locked -- --ignored display:: input:: bluetooth::",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "c369d8756d0157d1c568a3ac4428e0531b17c333380cc07e4a2b21827fb224ea"
+          }
+        ],
+        "source_sha": "5cfd803ff7b07b97c8d32fb4aeebafe4dbc17d79"
+      },
+      "status": "INTEGRATED",
+      "summary": "On branch p1/finish-remaining; hardware checks NOT_RUN",
+      "updated_utc": "2026-12-04T09:07:12+00:00"
+    },
+    "TK-03": {
+      "base_sha": "603ae6e5db6185ed2accd3028655c977ddea7af8",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/tk03-unit.log",
+            "command": "cargo test -p slopos-ui -p slopos-ui-gallery --locked (tree, table, tabs, drag, fractional scale filters included)",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "8a18f07fdc5c542d021e34f4be2117b3220e6e69f0968d7ac75b9ca5a2cd82e1"
+          },
+          {
+            "artifact": ".work/p1/evidence/tk03-visual.png",
+            "command": "slopos-ui-gallery --component data-views at 1x and 2x (TabStrip, TreeView, TableView)",
+            "kind": "visual",
+            "resolution": "480x300 at 1x and 960x600 at 2x",
+            "result": "PASS",
+            "review": "Reviewed 1x (left) and 2x (right): tabs, tree rows with disclosure and selection, table header and rows render with whole-pixel edges, focus ring just outside the focused control, no clipped text; redundant tree markers removed after the first review.",
+            "sha256": "7f293aebe04d0f23371ba9a46ef96c6345359611db203979ba5c596d331b38d1"
+          }
+        ],
+        "source_sha": "603ae6e5db6185ed2accd3028655c977ddea7af8"
+      },
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:47:20+00:00"
     },
     "UI-01": {
       "base_sha": "e548e82565aefb2827d9212bb154a533925647ea",
@@ -288,5 +795,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-11-14T10:56:04+00:00"
+  "updated_utc": "2026-12-04T10:24:58+00:00"
 }

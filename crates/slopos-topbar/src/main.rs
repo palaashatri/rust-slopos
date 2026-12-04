@@ -35,6 +35,8 @@ use std::time::Duration;
 
 use menu_registrar::MenuRef;
 use menus::{Capabilities, Command, MenuSpec};
+use slopos_core::desktop_entry::DesktopApp;
+use slopos_core::launcher_search::{Action, Target};
 use slopos_core::process;
 use slopos_mixer::MixerView;
 use slopos_ui::accessibility::window_tree;
@@ -314,6 +316,11 @@ pub struct TopBar {
     clock: String,
     date: String,
     launcher: Option<launcher::Launcher>,
+    /// The home-folder snapshot being collected for the open launcher, with
+    /// the opening it belongs to. The walk can stall on a network mount, so it
+    /// never runs on the bar's event thread.
+    launcher_files: Option<(u64, Receiver<Vec<std::path::PathBuf>>)>,
+    launcher_opening: u64,
     icons: IconLookup,
     icon_cache: HashMap<String, Option<Image>>,
     dialog: Option<(Dialog, Pending)>,
@@ -374,6 +381,8 @@ impl TopBar {
             clock,
             date,
             launcher: None,
+            launcher_files: None,
+            launcher_opening: 0,
             icons: IconLookup::from_environment(),
             icon_cache: HashMap::new(),
             dialog: None,
@@ -1269,7 +1278,27 @@ impl TopBar {
         self.close_menu(control);
         let mut apps = slopos_core::desktop_entry::scan_desktop_apps();
         apps.retain(|app| !app.argv.is_empty());
-        self.launcher = Some(launcher::Launcher::new(apps));
+        // Open at once with applications, panels and actions; files join when
+        // the worker has walked the home folder.
+        self.launcher = Some(launcher::Launcher::new(apps, &[]));
+        self.launcher_opening += 1;
+        self.launcher_files = None;
+        if let Some(home) = std::env::var_os("HOME") {
+            let (tx, rx) = mpsc::channel();
+            let slot = self.slot.clone();
+            let spawned = std::thread::Builder::new()
+                .name("launcher-files".into())
+                .spawn(move || {
+                    let files = launcher::scan_home(std::path::Path::new(&home));
+                    // A closed launcher dropped the receiver: nothing to wake.
+                    if tx.send(files).is_ok() {
+                        wake(&slot);
+                    }
+                });
+            if spawned.is_ok() {
+                self.launcher_files = Some((self.launcher_opening, rx));
+            }
+        }
         control.open_popup(
             POPUP_LAUNCHER,
             Rect {
@@ -1283,6 +1312,7 @@ impl TopBar {
     }
 
     fn close_launcher(&mut self, control: &mut Control) {
+        self.launcher_files = None;
         if self.launcher.take().is_some() {
             control.close_popup(POPUP_LAUNCHER);
         }
@@ -1307,6 +1337,18 @@ impl TopBar {
 
     fn receive(&mut self, control: &mut Control) -> bool {
         let mut changed = false;
+        if let Some((opening, files)) = &self.launcher_files {
+            if let Ok(files) = files.try_recv() {
+                // Only the opening that asked for it may take the snapshot.
+                if *opening == self.launcher_opening {
+                    if let Some(launcher) = &mut self.launcher {
+                        launcher.set_files(&files);
+                        changed = true;
+                    }
+                }
+                self.launcher_files = None;
+            }
+        }
         if let Some(updates) = &self.window_updates {
             let latest: Vec<Option<Active>> = updates.try_iter().collect();
             if let Some(active) = latest.into_iter().last() {
@@ -1594,9 +1636,37 @@ impl TopBar {
             return;
         };
         match launcher.handle(event, self.modifiers) {
-            launcher::Outcome::Launch(index) => {
-                let app = launcher.apps[index].clone();
+            launcher::Outcome::Open(target) => {
+                let apps = launcher.apps.clone();
                 self.close_launcher(control);
+                self.open_target(&apps, target, control);
+            }
+            launcher::Outcome::Confirm(target) => {
+                self.close_launcher(control);
+                if let Target::Action(action) = target {
+                    // The same confirmation as the System menu: Cancel is the
+                    // default, so one stray Enter never ends the session.
+                    self.run(command_for_action(action), control);
+                }
+            }
+            launcher::Outcome::Close => self.close_launcher(control),
+            _ => {}
+        }
+    }
+
+    /// Do what a launcher result asks for. Each kind goes through the same
+    /// launch path as the rest of the desktop.
+    fn open_target(&mut self, apps: &[DesktopApp], target: Target, control: &mut Control) {
+        match target {
+            Target::App { id } => {
+                let Some(app) = apps.iter().find(|app| app.id == id) else {
+                    self.message(
+                        "Could not open the application",
+                        "It is no longer installed.",
+                        control,
+                    );
+                    return;
+                };
                 match app.command_for(&[]) {
                     Some(argv) => {
                         if let Err(error) = process::launch(
@@ -1613,8 +1683,23 @@ impl TopBar {
                     ),
                 }
             }
-            launcher::Outcome::Close => self.close_launcher(control),
-            _ => {}
+            Target::Panel { argument } => {
+                let flag = format!("--{argument}");
+                if let Err(error) = process::launch(CONTROL_PANELS, &[flag.as_str()]) {
+                    self.message("Could not open Control Panels", &error, control);
+                }
+            }
+            Target::Action(action) => self.run(command_for_action(action), control),
+            Target::File { path } => {
+                // Files shows the folder that holds the file.
+                let folder = path
+                    .parent()
+                    .map(|parent| parent.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "/".to_owned());
+                if let Err(error) = process::launch(FILES, &[folder.as_str()]) {
+                    self.message("Could not open the folder", &error, control);
+                }
+            }
         }
     }
 
@@ -1768,6 +1853,16 @@ fn notification_count_text(history: &history::History) -> String {
         String::new()
     } else {
         history.len().to_string()
+    }
+}
+
+/// The bar command that performs a launcher session action.
+fn command_for_action(action: Action) -> Command {
+    match action {
+        Action::Lock => Command::Lock,
+        Action::LogOut => Command::LogOut,
+        Action::Restart => Command::Restart,
+        Action::ShutDown => Command::ShutDown,
     }
 }
 

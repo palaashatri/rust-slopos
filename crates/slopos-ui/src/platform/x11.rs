@@ -26,6 +26,7 @@ use super::keys::{grab_masks, key_for, keycodes_for, keysym_for, modifier_mask, 
 #[cfg(feature = "gpu")]
 use super::paint_path::{GpuPaint, RECORD_COMMAND_LIMIT};
 use super::present::{DeviceRect, Frame, Presenter};
+use super::xdnd::Dnd;
 use super::{
     place_popup, scale_from_environment, App, Control, Edge, PopupRequest, WindowKind,
     WindowOptions,
@@ -37,6 +38,12 @@ use crate::render::{
     gpu::WgpuExecutor,
     list::{DrawExecutor, DrawList},
 };
+
+/// The host's own timer for waiting on another program's drag-and-drop
+/// answer. Apps cannot start it: their timer ids are theirs, and this is
+/// intercepted before they see one.
+const DND_TIMER: u64 = u64::MAX;
+const DND_WAIT: Duration = Duration::from_secs(2);
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
@@ -161,7 +168,9 @@ enum A11yMessage {
 }
 
 /// Run `app` in a new window until it quits. `on_proxy` receives a [`Proxy`]
-/// before the loop starts, for threads that need to wake the app.
+/// before the loop starts, for threads that need to wake the app. The app
+/// gets one [`Event::Wake`] as soon as the loop starts, so work that finished
+/// before the proxy existed is still noticed.
 pub fn run<A: App>(
     options: WindowOptions,
     mut app: A,
@@ -313,6 +322,13 @@ pub fn run<A: App>(
     conn.flush()?;
 
     on_proxy(wake.proxy.clone());
+    // A thread started before this point had no proxy to wake the window
+    // with, and its result would sit unseen until some other event arrived
+    // (a failed read finishes at once, and its status never showed). One
+    // wake now makes the app look at anything that completed earlier. Apps
+    // already treat a wake as "check for finished work", so an extra one is
+    // harmless.
+    wake.proxy.wake();
     let (a11y_sender, a11y_messages) = mpsc::channel();
     let mut accessibility = Accessibility::new(a11y_sender, wake.proxy.clone());
 
@@ -324,6 +340,9 @@ pub fn run<A: App>(
     let mut needs_paint = true;
     let mut timers: Vec<(Instant, u64)> = Vec::new();
     let mut clicks = ClickTracker::default();
+    // Drag and drop with other programs' windows (XDND).
+    let mut dnd = Dnd::new(&conn, window, screen.root, options.accept_file_drops)?;
+    let mut drag_release_at = (0, 0);
     // Text this window offers on CLIPBOARD while it owns the selection.
     let mut clipboard: Option<String> = None;
     let max_request = conn.maximum_request_bytes();
@@ -458,6 +477,9 @@ pub fn run<A: App>(
         }
         control.redraw = false;
         control.accessibility_changed = false;
+        if let Some((paths, action)) = control.file_drag.take() {
+            dnd.start(&conn, &paths, action)?;
+        }
         if let Some(text) = control.clipboard.take() {
             conn.set_selection_owner(window, atoms.CLIPBOARD, x11rb::CURRENT_TIME)?;
             clipboard = Some(text);
@@ -606,6 +628,40 @@ pub fn run<A: App>(
                     continue;
                 }
             }
+            // A file drag out of this window follows the pointer and decides, at
+            // the release, whether another window took the drop. The release
+            // reaches the app only when nobody did, after the verdict.
+            if dnd.dragging() {
+                match &event {
+                    XEvent::MotionNotify(motion) if motion.event == window => {
+                        dnd.motion(&conn, motion.root_x, motion.root_y, motion.time)?;
+                    }
+                    XEvent::ButtonRelease(release)
+                        if release.event == window && release.detail == 1 =>
+                    {
+                        drag_release_at = (
+                            i32::from(release.event_x) / factor as i32,
+                            i32::from(release.event_y) / factor as i32,
+                        );
+                        match dnd.release(&conn, release.time)? {
+                            Some(delivered) => {
+                                app.event(&Event::FileDragFinished { delivered }, &mut control);
+                                if delivered {
+                                    timers.retain(|(_, id)| *id != DND_TIMER);
+                                    timers.push((Instant::now() + DND_WAIT, DND_TIMER));
+                                    continue;
+                                }
+                            }
+                            None => {
+                                timers.retain(|(_, id)| *id != DND_TIMER);
+                                timers.push((Instant::now() + DND_WAIT, DND_TIMER));
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let translated = translate(
                 &event,
                 factor,
@@ -685,7 +741,31 @@ pub fn run<A: App>(
                     accessibility.set_bounds(&conn, window, screen.root);
                 }
                 XEvent::SelectionRequest(request) => {
-                    answer_selection(&conn, &atoms, &request, clipboard.as_deref())?;
+                    if !dnd.selection_request(&conn, &request)? {
+                        answer_selection(&conn, &atoms, &request, clipboard.as_deref())?;
+                    }
+                }
+                XEvent::ClientMessage(message)
+                    if message.window == window && dnd.handles(message.type_) =>
+                {
+                    if let Some(event) = dnd.client_message(&conn, &message, factor)? {
+                        let refused = event == Event::FileDragFinished { delivered: false };
+                        app.event(&event, &mut control);
+                        if refused {
+                            // The release was held back until the verdict.
+                            app.event(&released_at(drag_release_at), &mut control);
+                        }
+                    }
+                    if dnd.awaiting_finish() {
+                        // The drop was sent; the target gets a bound to finish.
+                        timers.retain(|(_, id)| *id != DND_TIMER);
+                        timers.push((Instant::now() + DND_WAIT, DND_TIMER));
+                    }
+                }
+                XEvent::SelectionNotify(notify) if dnd.is_drop_notify(&notify) => {
+                    if let Some(event) = dnd.drop_data(&conn, &notify, factor)? {
+                        app.event(&event, &mut control);
+                    }
                 }
                 XEvent::SelectionClear(clear) if clear.selection == atoms.CLIPBOARD => {
                     clipboard = None;
@@ -772,6 +852,17 @@ pub fn run<A: App>(
             timers.drain(..).partition(|(deadline, _)| *deadline <= now);
         timers = pending;
         for (_, id) in due {
+            if id == DND_TIMER {
+                // The target never answered: cancel a waiting release, or
+                // stop waiting for a finished drop.
+                let waiting = dnd.release_pending();
+                dnd.abandon(&conn)?;
+                if waiting {
+                    app.event(&Event::FileDragFinished { delivered: false }, &mut control);
+                    app.event(&released_at(drag_release_at), &mut control);
+                }
+                continue;
+            }
             app.event(&Event::Timer(id), &mut control);
         }
         let drained = wake.drain();
@@ -1608,6 +1699,15 @@ fn x_pixels(frame: &Frame, rect: DeviceRect, lsb_first: bool, out: &mut Vec<u8>)
     }
 }
 
+/// The primary button release an app missed while a file drag was deciding.
+fn released_at((x, y): (i32, i32)) -> Event {
+    Event::PointerReleased {
+        x,
+        y,
+        button: PointerButton::Primary,
+    }
+}
+
 fn translate(
     event: &XEvent,
     factor: u32,
@@ -2235,6 +2335,49 @@ mod upload_tests {
         assert_eq!(out, [7, 1, 1, 0, 7, 1, 2, 0], "little-endian: B, G, R, pad");
         x_pixels(&frame, rect, false, &mut out);
         assert_eq!(out, [0, 1, 1, 7, 0, 2, 1, 7], "big-endian: pad, R, G, B");
+    }
+
+    /// A thread that finishes before the window's proxy exists cannot wake
+    /// the window. The loop therefore delivers one wake of its own when it
+    /// starts, and this app quits on it. A watchdog thread wakes the window
+    /// after three seconds so a missing initial wake fails the test instead
+    /// of hanging it.
+    #[test]
+    fn the_loop_wakes_the_app_once_when_it_starts() {
+        const TEST: &str = "the_loop_wakes_the_app_once_when_it_starts";
+        let _guard = DISPLAY_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if open_display(TEST).is_none() {
+            return;
+        }
+        struct QuitOnWake;
+        impl crate::platform::App for QuitOnWake {
+            fn event(
+                &mut self,
+                event: &crate::event::Event,
+                control: &mut crate::platform::Control,
+            ) {
+                if matches!(event, crate::event::Event::Wake) {
+                    control.quit();
+                }
+            }
+            fn paint(&mut self, _surface: &RasterSurface) {}
+        }
+        let started = Instant::now();
+        let options = crate::platform::WindowOptions::new("Wake", "slopos-wake-test", 80, 60);
+        run(options, QuitOnWake, |proxy| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                proxy.wake();
+            });
+        })
+        .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(2500),
+            "the app only woke when the watchdog fired ({:?})",
+            started.elapsed()
+        );
     }
 
     #[test]

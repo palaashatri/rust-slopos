@@ -15,6 +15,8 @@ mod paint_path;
 /// Damage tracking for presented frames. No X11 types: see the module docs.
 mod present;
 pub mod x11;
+mod xdnd;
+pub use xdnd::{build_uri_list, parse_uri_list};
 
 use std::time::Duration;
 
@@ -64,6 +66,10 @@ pub struct WindowOptions {
     /// arrives as [`Event::GlobalKey`]. A shortcut another client already
     /// grabbed is skipped and logged.
     pub global_keys: Vec<(u32, crate::event::Modifiers)>,
+    /// Take file drops from other programs' windows (XDND): the window
+    /// announces itself as a target and receives [`Event::FileDragOver`],
+    /// [`Event::FileDragLeft`] and [`Event::FilesDropped`].
+    pub accept_file_drops: bool,
 }
 
 impl WindowOptions {
@@ -78,6 +84,7 @@ impl WindowOptions {
             position: None,
             scale: None,
             global_keys: Vec::new(),
+            accept_file_drops: false,
         }
     }
 }
@@ -129,6 +136,7 @@ pub struct Control {
     pub(crate) text_input: Option<bool>,
     pub(crate) input_cursor: Option<Rect>,
     pub(crate) input_reset: bool,
+    pub(crate) file_drag: Option<(Vec<std::path::PathBuf>, crate::event::DropAction)>,
 }
 
 /// A popup change asked for during one event, applied by the host in order.
@@ -156,6 +164,22 @@ impl Control {
 
     pub fn quit(&mut self) {
         self.quit = true;
+    }
+
+    /// Offer `paths` to other programs' windows for as long as the pointer
+    /// button is held (XDND). Call it from the event that starts the drag.
+    /// The app is told how it ended with [`Event::FileDragFinished`].
+    /// The file drag asked for during the last event, if any (for tests).
+    pub fn file_drag(&self) -> Option<&(Vec<std::path::PathBuf>, crate::event::DropAction)> {
+        self.file_drag.as_ref()
+    }
+
+    pub fn start_file_drag(
+        &mut self,
+        paths: Vec<std::path::PathBuf>,
+        action: crate::event::DropAction,
+    ) {
+        self.file_drag = Some((paths, action));
     }
 
     /// Ask the desktop's input method to compose text for this window while

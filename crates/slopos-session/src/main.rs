@@ -63,6 +63,9 @@ fn main() -> ExitCode {
     environment::configure();
     install_signal_handlers();
     restore_settings();
+    // After the restore, which brings the kept scale up to date with the
+    // monitors connected now, and before any app is started.
+    environment::apply_ui_scale();
     environment::apply_root_background();
 
     let mut wm = Child::new("Openbox", Policy::Required, spawn_openbox);
