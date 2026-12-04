@@ -23,7 +23,7 @@ OUT="${2:-}"
 [ -n "$OUT" ] && mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"
 BIN="$BIN_DIR/slopos-screenshot"
 [ -x "$BIN" ] || { echo "screenshot-runtime: $BIN is not built" >&2; exit 2; }
-for tool in Xvfb openbox xdotool display import convert identify; do
+for tool in Xvfb openbox xdotool xprop xwininfo display import convert identify; do
   command -v "$tool" >/dev/null || { echo "screenshot-runtime: $tool is required" >&2; exit 2; }
 done
 
@@ -50,7 +50,27 @@ check() { # check LABEL EXIT-STATUS
 }
 wm_state() { xprop -id "$win" WM_STATE 2>/dev/null | grep -o 'Iconic\|Normal'; }
 wait_normal() { # the app hides itself during a capture; wait for it to come back
-  for _ in $(seq 1 60); do [ "$(wm_state)" = Normal ] && return 0; sleep 0.2; done
+  for _ in $(seq 1 60); do
+    # Normal and stable for a moment: the window is mapped and has repainted.
+    if [ "$(wm_state)" = Normal ]; then sleep 1; [ "$(wm_state)" = Normal ] && return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+wait_picker() { # the picker is the app window resized to the screen preview
+  for _ in $(seq 1 75); do
+    width=$(xwininfo -id "$win" 2>/dev/null | sed -n 's/^ *Width: *//p')
+    [ "$(wm_state)" = Normal ] && [ "${width:-0}" -ge 1000 ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+wait_small() { # back to the control window after the picker closes
+  for _ in $(seq 1 75); do
+    width=$(xwininfo -id "$win" 2>/dev/null | sed -n 's/^ *Width: *//p')
+    [ "$(wm_state)" = Normal ] && [ "${width:-9999}" -lt 600 ] && return 0
+    sleep 0.2
+  done
   return 1
 }
 pictures() { find "$HOME/Pictures" -maxdepth 1 -type f -name '*.png' | sort; }
@@ -110,8 +130,7 @@ xdotool windowfocus --sync "$win" 2>/dev/null
 xdotool mousemove --window "$win" 342 42 click 1
 sleep 0.5
 xdotool mousemove --window "$win" 210 139 click 1
-sleep 0.5
-wait_normal
+wait_picker
 check "the region picker is on screen after the capture" $?
 sleep 1
 [ -n "$OUT" ] && import -window root "$OUT/screenshot-picker.png"
@@ -130,12 +149,13 @@ else
 fi
 
 # Escape in the picker saves nothing.
-wait_normal
+wait_small
+check "the window returns to its control size after the region is saved" $?
 before=$(pictures | wc -l)
 xdotool windowfocus --sync "$win" 2>/dev/null
 xdotool mousemove --window "$win" 210 139 click 1
-sleep 2.5
-wait_normal
+wait_picker
+check "the picker opens again for the Escape check" $?
 xdotool key Escape
 sleep 1
 [ "$(pictures | wc -l)" -eq "$before" ]
