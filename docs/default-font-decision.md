@@ -1,0 +1,32 @@
+# Default font decision
+
+Status: **applied** (text engine, packaging and test pin). Real-screen review of the Calculator and Dock with Inter is NOT_RUN here: this container has Inter installed but no reviewed reference images exist yet.
+
+## Current behaviour
+
+`crates/slopos-ui/src/text.rs` picks the first installed family from
+`Liberation Sans, DejaVu Sans, Noto Sans` for UI text and
+`Liberation Mono, DejaVu Sans Mono, Noto Sans Mono` for monospace.
+
+## Decision
+
+- UI text: **Inter** (SIL OFL 1.1), falling back to the current list.
+- Monospace: **JetBrains Mono** (SIL OFL 1.1), falling back to the current list.
+- Both are open fonts that can ship in the image; record their licence
+  texts with the font files in the package licence audit before shipping.
+
+## What was applied
+
+- `crates/slopos-ui/src/text.rs` prefers Inter and JetBrains Mono, then the
+  old families; a missing font falls back, so text never breaks.
+- `SLOPOS_UI_FONT_SANS` / `SLOPOS_UI_FONT_MONO` put one family first.
+  `.cargo/config.toml` sets them to Liberation so cargo test runs and the
+  Calculator pixel goldens do not depend on optional fonts. Installed
+  sessions do not use cargo and get Inter and JetBrains Mono.
+- `fonts-inter` and `fonts-jetbrains-mono` (both OFL 1.1) are added to the
+  package Depends, the ISO package list and `packaging/deps/ubuntu.txt`.
+
+## Still to do
+
+Render the Calculator, Dock, Files and Control Panels from an installed
+session, review the screenshots, and check text clipping at 1x to 4x.

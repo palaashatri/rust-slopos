@@ -63,6 +63,51 @@ pub struct TextExtent {
     pub height: f32,
 }
 
+/// Environment variable that puts one family first for UI text. Tests and
+/// reference renders use it (through `.cargo/config.toml`) to pin the font so
+/// pixel goldens do not depend on which optional fonts a machine has.
+pub const SANS_OVERRIDE_ENV: &str = "SLOPOS_UI_FONT_SANS";
+/// Same as [`SANS_OVERRIDE_ENV`] for monospace text.
+pub const MONO_OVERRIDE_ENV: &str = "SLOPOS_UI_FONT_MONO";
+
+const SANS_DEFAULTS: [&str; 4] = ["Inter", "Liberation Sans", "DejaVu Sans", "Noto Sans"];
+const MONO_DEFAULTS: [&str; 4] = [
+    "JetBrains Mono",
+    "Liberation Mono",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+];
+
+fn with_override(var: &str, defaults: &[&str]) -> Vec<String> {
+    let mut list = Vec::new();
+    if let Ok(name) = std::env::var(var) {
+        if !name.trim().is_empty() {
+            list.push(name);
+        }
+    }
+    list.extend(defaults.iter().map(|name| name.to_string()));
+    list
+}
+
+fn sans_candidates() -> Vec<String> {
+    with_override(SANS_OVERRIDE_ENV, &SANS_DEFAULTS)
+}
+
+fn mono_candidates() -> Vec<String> {
+    with_override(MONO_OVERRIDE_ENV, &MONO_DEFAULTS)
+}
+
+/// The first candidate that is installed.
+fn preferred_family<'a>(
+    candidates: &'a [String],
+    installed: &dyn Fn(&str) -> bool,
+) -> Option<&'a str> {
+    candidates
+        .iter()
+        .map(String::as_str)
+        .find(|name| installed(name))
+}
+
 struct Engine {
     fonts: FontSystem,
     cache: SwashCache,
@@ -74,23 +119,18 @@ fn engine() -> &'static Mutex<Engine> {
         let mut fonts = FontSystem::new();
         // Prefer the faces SLOPOS ships and themes against.
         let database = fonts.db_mut();
-        for family in ["Liberation Sans", "DejaVu Sans", "Noto Sans"] {
-            if database
+        let installed = |family: &str| {
+            database
                 .faces()
                 .any(|face| face.families.iter().any(|(name, _)| name == family))
-            {
-                database.set_sans_serif_family(family);
-                break;
-            }
+        };
+        let sans = preferred_family(&sans_candidates(), &installed).map(str::to_owned);
+        let mono = preferred_family(&mono_candidates(), &installed).map(str::to_owned);
+        if let Some(family) = sans {
+            database.set_sans_serif_family(family);
         }
-        for family in ["Liberation Mono", "DejaVu Sans Mono", "Noto Sans Mono"] {
-            if database
-                .faces()
-                .any(|face| face.families.iter().any(|(name, _)| name == family))
-            {
-                database.set_monospace_family(family);
-                break;
-            }
+        if let Some(family) = mono {
+            database.set_monospace_family(family);
         }
         Mutex::new(Engine {
             fonts,
@@ -229,6 +269,26 @@ pub(crate) fn rasterize<F: FnMut(i32, i32, Color)>(
 
 #[cfg(test)]
 mod tests {
+    use super::preferred_family;
+
+    #[test]
+    fn the_first_installed_candidate_wins_and_a_missing_font_falls_back() {
+        let list: Vec<String> = ["Inter", "Liberation Sans", "DejaVu Sans"]
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        assert_eq!(preferred_family(&list, &|_| true), Some("Inter"));
+        assert_eq!(
+            preferred_family(&list, &|n| n != "Inter"),
+            Some("Liberation Sans")
+        );
+        assert_eq!(
+            preferred_family(&list, &|n| n == "DejaVu Sans"),
+            Some("DejaVu Sans")
+        );
+        assert_eq!(preferred_family(&list, &|_| false), None);
+    }
+
     use super::*;
 
     #[test]
