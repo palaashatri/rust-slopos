@@ -348,26 +348,31 @@ fn spawn_locker(locker: &Path, sender: Sender<Message>) -> Result<(), String> {
     thread::Builder::new()
         .name("slopos-locker-wait".into())
         .spawn(move || {
-            let clean = match child.wait() {
+            let (clean, notice) = match child.wait() {
                 Ok(status) => {
                     log::info!("screen locker ended ({status})");
-                    if let Some(notice) = not_configured_notice(status.code()) {
-                        // Idle and suspend locks would otherwise do nothing
-                        // with only a log line to say so.
-                        log::error!("{notice}");
-                        tell_the_user(notice);
-                    }
                     // A refused start never covered the screen, so it is not
                     // an unlock to undo, and it must not be retried in a loop.
-                    status.success() || status.code() == Some(i32::from(super::EXIT_NOT_CONFIGURED))
+                    let clean = status.success()
+                        || status.code() == Some(i32::from(super::EXIT_NOT_CONFIGURED));
+                    (clean, not_configured_notice(status.code()))
                 }
                 Err(error) => {
                     log::error!("waiting for the screen locker failed: {error}");
-                    false
+                    (false, None)
                 }
             };
             let lived = started.elapsed();
+            // Report the exit first: the notice below talks to the session bus
+            // and can block, and the watcher must not wait for it to learn the
+            // locker is gone.
             let _ = exit_sender.send(Message::LockerExited { clean, lived });
+            if let Some(notice) = notice {
+                // Idle and suspend locks would otherwise do nothing with only
+                // a log line to say so.
+                log::error!("{notice}");
+                tell_the_user(notice);
+            }
         })
         .map_err(|error| error.to_string())?;
 

@@ -52,10 +52,29 @@ const POWEROFF_COMMANDS: &[(&str, &[&str])] = &[
 /// How long to wait for SLOPOS's locker to say it covers the screen.
 const LOCKER_READY_MS: libc::c_int = 2000;
 
-/// Start `slopos-lock` and report whether it is covering the screen (or still
-/// starting after `LOCKER_READY_MS`). A locker that ends first, for example
-/// because its X grab was refused, returns false so the caller falls back.
+/// Start `slopos-lock` and report whether it is covering the screen, or still
+/// starting after `LOCKER_READY_MS`. A locker that ends first, for example
+/// because its X grab was refused, returns false so the caller falls back. One
+/// that is merely slow stays supervised: if it then ends without ever covering
+/// the screen, the other lockers are tried then (`lock_fallbacks`).
 fn start_own_locker(path: &std::path::Path) -> bool {
+    start_locker(
+        path,
+        LOCKER_READY_MS,
+        Box::new(|| {
+            lock_fallbacks();
+        }),
+    )
+}
+
+/// `start_own_locker` with the deadline and the late-failure action injected,
+/// so both can be tested.
+fn start_locker(
+    path: &std::path::Path,
+    ready_ms: libc::c_int,
+    on_late_failure: Box<dyn FnOnce() + Send>,
+) -> bool {
+    use std::io::Read;
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: pipe2 writes two descriptors into `fds`.
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -72,36 +91,52 @@ fn start_own_locker(path: &std::path::Path) -> bool {
     if unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
         return false;
     }
-    let child = std::process::Command::new(path)
-        .arg("--ready-fd")
-        .arg(write.as_raw_fd().to_string())
-        .spawn();
+    // The shared launcher detaches the locker and reaps it when it ends.
+    let spawned = slopos_core::process::spawn_detached(
+        path,
+        ["--ready-fd".to_owned(), write.as_raw_fd().to_string()],
+    );
     // Only the locker keeps the write end: EOF on the read end means it ended.
     drop(write);
-    let Ok(mut child) = child else {
+    if spawned.is_err() {
         return false;
-    };
-    // Reap it whenever it ends, so it never lingers as a zombie.
-    let _ = std::thread::Builder::new()
-        .name("slopos-locker-reap".into())
-        .spawn(move || {
-            let _ = child.wait();
-        });
+    }
     let mut poll = libc::pollfd {
         fd: read.as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
     };
     // SAFETY: one valid pollfd for the duration of the call.
-    let ready = unsafe { libc::poll(&mut poll, 1, LOCKER_READY_MS) };
-    if ready <= 0 {
-        // Still starting: it is alive, so do not start a second locker.
-        return true;
+    let ready = unsafe { libc::poll(&mut poll, 1, ready_ms) };
+    if ready > 0 {
+        let mut byte = [0u8; 1];
+        // SAFETY: reads at most one byte into a one-byte buffer.
+        let n = unsafe { libc::read(read.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+        return n == 1;
     }
-    let mut byte = [0u8; 1];
-    // SAFETY: reads at most one byte into a one-byte buffer.
-    let n = unsafe { libc::read(read.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
-    n == 1
+    // Still starting. It is alive, so do not start a second locker beside it,
+    // but do not take its word for it either: wait (blocked, not polling) for
+    // either the readiness byte or the end of the process, and fall back if
+    // it ends without having covered the screen.
+    let monitor = std::thread::Builder::new()
+        .name("slopos-locker-ready".into())
+        .spawn(move || {
+            let mut file = std::fs::File::from(read);
+            let mut byte = [0u8; 1];
+            let ready = loop {
+                match file.read(&mut byte) {
+                    Ok(1) => break true,
+                    Ok(_) => break false,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break false,
+                }
+            };
+            if !ready {
+                log::error!("the screen locker ended before it covered the screen; trying another");
+                on_late_failure();
+            }
+        });
+    monitor.is_ok()
 }
 
 /// Lock the session using freedesktop/GNOME screensaver D-Bus APIs or verified system lockers.
@@ -113,7 +148,12 @@ pub fn lock_screen() -> bool {
             return true;
         }
     }
+    lock_fallbacks()
+}
 
+/// The lockers other than SLOPOS's own: the D-Bus screensaver interfaces, then
+/// verified standalone programs.
+fn lock_fallbacks() -> bool {
     // 1. Try freedesktop screensaver D-Bus interface
     if lock_via_dbus(
         "org.freedesktop.ScreenSaver",
@@ -135,11 +175,7 @@ pub fn lock_screen() -> bool {
     }
 
     // 3. Try verified standalone locker binaries
-    if try_commands(CONCRETE_LOCKER_COMMANDS) {
-        return true;
-    }
-
-    false
+    try_commands(CONCRETE_LOCKER_COMMANDS)
 }
 
 /// Determine whether a functional screen locker is actually present and callable.
@@ -338,6 +374,66 @@ mod tests {
             up
         });
         assert!(started, "the locker never reported ready");
+    }
+
+    #[test]
+    fn a_slow_locker_that_then_fails_starts_the_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = script(dir.path(), "sleep 1\nexit 1");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = (0..20).any(|_| {
+            let up = start_locker(
+                &slow,
+                100,
+                Box::new({
+                    let sender = sender.clone();
+                    move || {
+                        let _ = sender.send(());
+                    }
+                }),
+            );
+            if !up {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            up
+        });
+        assert!(started, "a locker still starting counts as locking for now");
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "its failure must start the fallbacks"
+        );
+    }
+
+    #[test]
+    fn a_slow_locker_that_then_signals_ready_starts_no_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = script(dir.path(), "sleep 0.5\neval \"echo ok >&$2\"\nsleep 1");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = (0..20).any(|_| {
+            let up = start_locker(
+                &slow,
+                100,
+                Box::new({
+                    let sender = sender.clone();
+                    move || {
+                        let _ = sender.send(());
+                    }
+                }),
+            );
+            if !up {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            up
+        });
+        assert!(started);
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_millis(2500))
+                .is_err(),
+            "a locker that did cover the screen must not be replaced"
+        );
     }
 
     use super::*;

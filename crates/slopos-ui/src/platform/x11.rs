@@ -1017,8 +1017,10 @@ struct Popup {
     needs_paint: bool,
 }
 
-/// A lock window that something has covered must come back on top, so a
-/// notification or popup mapped after it cannot show over the lock screen.
+/// A lock window that something has covered must come back on top. This is
+/// reactive: the cover can be there until the visibility event arrives and the
+/// raise is processed, so it shortens the time the lock is hidden, it does not
+/// make a notification or popup mapped after it impossible.
 fn lock_must_rise(kind: WindowKind, obscured: bool) -> bool {
     kind == WindowKind::Lock && obscured
 }
