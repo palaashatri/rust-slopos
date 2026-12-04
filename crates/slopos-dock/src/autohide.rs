@@ -77,6 +77,17 @@ impl AutoHide {
         }
     }
 
+    /// Show the Dock without the pointer, for the keyboard. Pair it with
+    /// `hold(true)` so it stays up until the keyboard is done with it.
+    pub fn show(&mut self) -> Effect {
+        self.generation += 1;
+        if std::mem::replace(&mut self.hidden, false) {
+            Effect::Reveal
+        } else {
+            Effect::None
+        }
+    }
+
     /// The pointer left the Dock.
     pub fn pointer_left(&mut self) -> Effect {
         if !self.pointer_inside {
