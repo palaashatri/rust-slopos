@@ -171,6 +171,10 @@ pub struct ScreenshotApp {
     opener: Opener,
     /// Begin the capture on the first event (from `--take`).
     pending_take: bool,
+    /// A `--take` capture is under way and the window manager may not have
+    /// listed this app's windows yet, so an empty hidden list is looked at
+    /// again before the grab.
+    startup_take: bool,
     focused: Option<usize>,
     font: Font,
     /// Counts countdowns started, so each one has its own timer id.
@@ -272,6 +276,7 @@ impl ScreenshotApp {
             saved: None,
             opener: Box::new(open_with_program),
             pending_take: false,
+            startup_take: false,
             focused: None,
             font: Font::system(13.0),
             countdown_generation: 0,
@@ -522,6 +527,14 @@ impl ScreenshotApp {
         };
         // The window manager may not have unmapped our windows yet. Look
         // again shortly, so the picture never contains this app.
+        if self.startup_take && self.hidden.is_empty() && self.settle_retries < SETTLE_RETRIES {
+            // The first event runs before the window manager lists our window.
+            self.hidden = self.backend.hide_own_windows();
+            self.settle_retries += 1;
+            control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
+            return;
+        }
+        self.startup_take = false;
         if self.settle_retries < SETTLE_RETRIES && self.backend.any_visible(&self.hidden) {
             self.settle_retries += 1;
             control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
@@ -816,6 +829,7 @@ impl App for ScreenshotApp {
     fn event(&mut self, event: &Event, control: &mut Control) {
         if self.pending_take && !matches!(event, Event::CloseRequested) {
             self.pending_take = false;
+            self.startup_take = true;
             self.run(Action::Take, control);
         }
         match event {
@@ -1050,6 +1064,8 @@ mod tests {
         shown: ShownLog,
         /// How many visibility checks still report a mapped window.
         visible_checks: u32,
+        /// Calls of `hide_own_windows` that find no window yet.
+        unlisted_calls: u32,
     }
 
     impl FakeBackend {
@@ -1060,6 +1076,7 @@ mod tests {
                 screen_error: None,
                 shown: ShownLog::default(),
                 visible_checks: 0,
+                unlisted_calls: 0,
             }
         }
     }
@@ -1077,6 +1094,10 @@ mod tests {
         }
 
         fn hide_own_windows(&mut self) -> Vec<u32> {
+            if self.unlisted_calls > 0 {
+                self.unlisted_calls -= 1;
+                return Vec::new();
+            }
             vec![7]
         }
 
@@ -1330,6 +1351,26 @@ mod tests {
         assert_eq!(app.phase, Phase::Idle);
         assert_eq!(saved_files(&dir).len(), 1);
         assert_eq!(app.settle_retries, 0);
+    }
+
+    #[test]
+    fn a_startup_take_waits_until_the_window_manager_lists_the_window() {
+        let mut backend = FakeBackend::new(200, 100);
+        backend.unlisted_calls = 2;
+        let (app, dir) = app_with(backend);
+        let mut app = app.with_start(StartOptions {
+            mode: Some(Mode::Screen),
+            take: true,
+        });
+        let mut control = Control::default();
+        app.event(&Event::Wake, &mut control);
+        assert!(app.hidden.is_empty());
+        timer(&mut app, SETTLE_TIMER);
+        assert!(saved_files(&dir).is_empty(), "no window listed yet");
+        timer(&mut app, SETTLE_TIMER);
+        assert!(saved_files(&dir).is_empty(), "still not listed");
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(saved_files(&dir).len(), 1);
     }
 
     #[test]
