@@ -97,6 +97,13 @@ impl Launcher {
         launcher
     }
 
+    /// Adds the files of a snapshot taken after the launcher opened. The
+    /// query stays; results are ranked again with the files included.
+    pub fn set_files(&mut self, files: &[std::path::PathBuf]) {
+        self.model = search::Launcher::new(candidates(&self.apps, files));
+        self.refresh();
+    }
+
     fn refresh(&mut self) {
         self.model.set_query(self.field.text());
         self.rows = self.model.results().cloned().collect();
@@ -319,6 +326,33 @@ mod tests {
             PathBuf::from("/home/u/notes.txt"),
         ];
         Launcher::new(apps, &files)
+    }
+
+    #[test]
+    fn files_that_arrive_after_opening_join_the_results_and_keep_the_query() {
+        let apps = vec![app("slopos-files", "Files", "Browse files")];
+        let mut launcher = Launcher::new(apps, &[]);
+        assert!(
+            launcher
+                .rows
+                .iter()
+                .all(|row| row.kind() != ResultKind::File),
+            "no files before the snapshot"
+        );
+        type_text(&mut launcher, "budget");
+        assert!(launcher
+            .rows
+            .iter()
+            .all(|row| row.kind() != ResultKind::File));
+        launcher.set_files(&[PathBuf::from("/home/u/Documents/budget.ods")]);
+        assert_eq!(launcher.field.text(), "budget", "the typed query stays");
+        assert!(
+            launcher
+                .rows
+                .iter()
+                .any(|row| row.kind() == ResultKind::File),
+            "the late file is found by the query typed before it arrived"
+        );
     }
 
     #[test]

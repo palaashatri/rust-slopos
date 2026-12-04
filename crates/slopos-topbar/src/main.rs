@@ -316,6 +316,11 @@ pub struct TopBar {
     clock: String,
     date: String,
     launcher: Option<launcher::Launcher>,
+    /// The home-folder snapshot being collected for the open launcher, with
+    /// the opening it belongs to. The walk can stall on a network mount, so it
+    /// never runs on the bar's event thread.
+    launcher_files: Option<(u64, Receiver<Vec<std::path::PathBuf>>)>,
+    launcher_opening: u64,
     icons: IconLookup,
     icon_cache: HashMap<String, Option<Image>>,
     dialog: Option<(Dialog, Pending)>,
@@ -376,6 +381,8 @@ impl TopBar {
             clock,
             date,
             launcher: None,
+            launcher_files: None,
+            launcher_opening: 0,
             icons: IconLookup::from_environment(),
             icon_cache: HashMap::new(),
             dialog: None,
@@ -1271,10 +1278,27 @@ impl TopBar {
         self.close_menu(control);
         let mut apps = slopos_core::desktop_entry::scan_desktop_apps();
         apps.retain(|app| !app.argv.is_empty());
-        let files = std::env::var_os("HOME")
-            .map(|home| launcher::scan_home(std::path::Path::new(&home)))
-            .unwrap_or_default();
-        self.launcher = Some(launcher::Launcher::new(apps, &files));
+        // Open at once with applications, panels and actions; files join when
+        // the worker has walked the home folder.
+        self.launcher = Some(launcher::Launcher::new(apps, &[]));
+        self.launcher_opening += 1;
+        self.launcher_files = None;
+        if let Some(home) = std::env::var_os("HOME") {
+            let (tx, rx) = mpsc::channel();
+            let slot = self.slot.clone();
+            let spawned = std::thread::Builder::new()
+                .name("launcher-files".into())
+                .spawn(move || {
+                    let files = launcher::scan_home(std::path::Path::new(&home));
+                    // A closed launcher dropped the receiver: nothing to wake.
+                    if tx.send(files).is_ok() {
+                        wake(&slot);
+                    }
+                });
+            if spawned.is_ok() {
+                self.launcher_files = Some((self.launcher_opening, rx));
+            }
+        }
         control.open_popup(
             POPUP_LAUNCHER,
             Rect {
@@ -1288,6 +1312,7 @@ impl TopBar {
     }
 
     fn close_launcher(&mut self, control: &mut Control) {
+        self.launcher_files = None;
         if self.launcher.take().is_some() {
             control.close_popup(POPUP_LAUNCHER);
         }
@@ -1312,6 +1337,18 @@ impl TopBar {
 
     fn receive(&mut self, control: &mut Control) -> bool {
         let mut changed = false;
+        if let Some((opening, files)) = &self.launcher_files {
+            if let Ok(files) = files.try_recv() {
+                // Only the opening that asked for it may take the snapshot.
+                if *opening == self.launcher_opening {
+                    if let Some(launcher) = &mut self.launcher {
+                        launcher.set_files(&files);
+                        changed = true;
+                    }
+                }
+                self.launcher_files = None;
+            }
+        }
         if let Some(updates) = &self.window_updates {
             let latest: Vec<Option<Active>> = updates.try_iter().collect();
             if let Some(active) = latest.into_iter().last() {
