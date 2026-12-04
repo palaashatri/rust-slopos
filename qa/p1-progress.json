@@ -1,6 +1,40 @@
 {
   "schema_version": 1,
   "tasks": {
+    "APP-06": {
+      "base_sha": "b434f9442b6094a68db77a7ffc66c6eec52c2e81",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/app06-unit.log",
+            "command": "cargo test -p slopos-disks -p slopos-fonts -p slopos-help -p slopos-system-information -p slopos-archive-utility --locked",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "c60935ff92251e44b4dca011ea6cad46a4a71bb6195555d9cd471b225de18c88"
+          },
+          {
+            "artifact": ".work/p1/evidence/app06-runtime.log",
+            "command": "scripts/qa/app-runtime.sh (x5 apps at SLOPOS_SCALE 1 and 2 on Xvfb+Openbox)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "19a86f786300b913ccaf7db00255b536730562ef776d528714f6878d026c3ada"
+          },
+          {
+            "artifact": ".work/p1/evidence/app06-visual.png",
+            "command": "montage of the five apps at 1x (top) and 2x (bottom)",
+            "kind": "visual",
+            "resolution": "per-window captures at 1x and 2x",
+            "result": "PASS",
+            "review": "Reviewed: Disks shows 'Unavailable: UDisks2 D-Bus error' as text (no udisks in this VM); Fonts lists 228 real faces with preview; System Information shows real kernel, CPU, memory, storage and Unavailable for unrecorded revision and session; Archive Utility shows its empty state with Open. 2x scales without clipping. Known polish: Help shows raw Markdown link syntax and the Disks error text touches the panel edge.",
+            "sha256": "1d72953e2f2623a31b4e7e847d894435bf808793766ca08ba69cfd3a2ebb7700"
+          }
+        ],
+        "source_sha": "b434f9442b6094a68db77a7ffc66c6eec52c2e81"
+      },
+      "status": "VERIFIED",
+      "summary": "Unit tests, live 1x/2x runtime (50 PASS) and visual review",
+      "updated_utc": "2026-12-04T09:39:57+00:00"
+    },
     "CALC-01": {
       "base_sha": "9f4c24b944a81287af973b3bb80aa60a686729ed",
       "evidence": {
@@ -313,5 +347,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T09:07:12+00:00"
+  "updated_utc": "2026-12-04T09:39:57+00:00"
 }
