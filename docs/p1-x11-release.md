@@ -12,6 +12,15 @@ The presence of a task or screenshot does not establish P1 readiness.
 **Scope:** SLOPOS-I Linux/X11/Openbox, custom MIT first-party UI toolkit,
 practical lightweight daily-use applications and shell features.
 
+**Also in P1 (owner decision, 2026-11-28):** the IBus input method client
+(PR #53), the native Text Editor (PR #54), the screen lock (PR #55), the file
+chooser portal and Open With (PR #57) and the Screenshot app (PR #58), plus
+the former P2 register items GAP-SHELL-07, GAP-SHELL-08, GAP-APP-06,
+GAP-FILES-03, GAP-PANELS-02 and GAP-TK-03 (owner decision, 2026-11-28). They
+are gated by the tasks IBUS-01, EDITOR-01, LOCK-01, PORTAL-01, SCREENSHOT-01,
+SHELL-02, SHELL-03, APP-06, FILES-03, PANELS-02 and TK-03 in
+[qa/p1-goal.json](../qa/p1-goal.json), and P1-RELEASE depends on them.
+
 **Not in P1:** PARAMA, custom Wayland compositor, Loom, Donkey, JWhisper,
 JVosk, JForge or other independent repositories. Historic source work is
 preserved and selectively salvaged but does not become the active compositor.
@@ -81,8 +90,13 @@ DOCK-AUTOHIDE, VOLUME-MIXER, REVIEW-37 and PR37-REVIEW-THREADS.
    (`SOFTWARE-SHIPPED-CATALOGUE`, MISSING).
 4. **Installer and Secure Boot:** there is no installer and no Secure Boot
    support (`INSTALLER-SECURE-BOOT`, MISSING).
-5. **Shell surfaces:** Wi-Fi, Bluetooth, battery and clock popovers; volume
-   and brightness OSDs; a notification history.
+5. **Shell surfaces (SHELL-01):** the Wi-Fi, Bluetooth, battery and clock
+   popovers, the volume and brightness OSDs and the notification history are
+   built, with headless unit tests in `slopos-topbar` (CI is the check; see the
+   ledger). Not yet verified on a display:
+   the popovers, OSDs and bell under Xvfb or the VM, Wi-Fi and Bluetooth on real
+   hardware, the volume keys, and Dock/menu/launcher parity. The brightness
+   watch still polls every 2 s (no event source yet).
 6. **Dock:** keyboard focus; applying `--autohide` to a running Dock (the CLI
    says it takes effect at the next start); a 4-pixel strip on an odd physical
    height at scale 2 leaves the last device row uncovered (the toolkit's

@@ -19,7 +19,7 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{symlink, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use crate::ops::{self, io_error, Job, OpError, OpResult};
+use slopos_fileops::ops::{self, io_error, Job, OpError, OpResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -377,8 +377,18 @@ pub fn extract(archive: &Path, job: &Job) -> OpResult<PathBuf> {
             flate2::read::MultiGzDecoder::new(BufReader::new(reader)),
             &mut unpacker,
         ),
-        Format::TarZst => match ruzstd::StreamingDecoder::new(BufReader::new(reader)) {
+        Format::TarZst => match ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+            BufReader::new(reader),
+            ZSTD_MAX_WINDOW,
+        ) {
             Ok(decoder) => unpack_tar(decoder, &mut unpacker),
+            Err(ruzstd::decoding::errors::FrameDecoderError::WindowSizeTooBig {
+                requested,
+                ..
+            }) => Err(OpError::ResourceLimit(
+                archive.to_owned(),
+                format!("the zstd window is {requested} bytes; the limit is {ZSTD_MAX_WINDOW}"),
+            )),
             Err(error) => Err(OpError::NotArchive(archive.to_owned(), error.to_string())),
         },
         Format::TarXz => unpack_xz(reader, &mut unpacker),
@@ -390,6 +400,11 @@ pub fn extract(archive: &Path, job: &Job) -> OpResult<PathBuf> {
     }
     commit_extracted(&partial, &dir, stem)
 }
+
+/// Largest zstd window accepted. Above the decoder's 128 MiB default, so
+/// ordinary `--long` archives unpack, and still bounded, since the window is
+/// memory the decoder allocates from the archive's own header.
+const ZSTD_MAX_WINDOW: u64 = 256 * 1024 * 1024;
 
 /// lzma-rs decodes into a writer; a pipe turns that into the reader tar
 /// needs. Dropping the reader (on an error or cancel) stops the decoder.
@@ -619,6 +634,15 @@ fn write_tar_gz(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The policy must stay above the decoder's default, or ordinary `--long`
+    // archives would be refused.
+    const _: () = assert!(ZSTD_MAX_WINDOW > ruzstd::decoding::DEFAULT_MAX_WINDOW_SIZE);
+
+    #[test]
+    fn zstd_window_policy_is_the_documented_bound() {
+        assert_eq!(ZSTD_MAX_WINDOW, 256 * 1024 * 1024);
+    }
 
     fn tree(dir: &Path) -> Vec<String> {
         let mut out = Vec::new();

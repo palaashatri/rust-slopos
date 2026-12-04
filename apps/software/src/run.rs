@@ -3,11 +3,12 @@
 //! The child's stdout and stderr are read on two scoped threads that hand
 //! each line to the caller as it arrives, so nothing polls. [`Cancel::cancel`]
 //! kills the child; the readers then reach end of file and the run reports
-//! [`CANCELLED`] instead of an exit status.
+//! [`CANCELLED`] instead of an exit status. A child that finished on its own,
+//! or whose kill failed, reports its real exit status.
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
@@ -19,17 +20,65 @@ pub const CANCELLED: &str = "cancelled";
 #[derive(Default)]
 pub struct Cancel {
     cancelled: AtomicBool,
+    /// Set once a kill was delivered to the child.
+    killed: AtomicBool,
+    /// Set once the caller has committed to a step that must finish; cancel is
+    /// refused from then on.
+    locked: AtomicBool,
+    /// Serialises [`Cancel::cancel`] and [`Cancel::lock`], so a cancel is either
+    /// accepted before the lock (and stops the step) or refused after it.
+    gate: Mutex<()>,
+    /// How many children have been spawned under this cancel. A caller compares
+    /// it before and after a step to learn whether that step's command started.
+    spawns: AtomicU64,
     child: Mutex<Option<Child>>,
 }
+
+/// The error when a cancel arrives after [`Cancel::lock`].
+pub const LOCKED: &str = "the last step has started and cannot be stopped; setup will finish";
 
 impl Cancel {
     /// Mark the run cancelled and kill its child if it has started. A cancel
     /// that arrives before the spawn is honoured as soon as the child exists.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(child) = self.slot().as_mut() {
-            let _ = child.kill();
+    /// An error means the child could not be killed: it may still be running,
+    /// and the run reports its real outcome when it ends. After [`Cancel::lock`]
+    /// a cancel is refused with [`LOCKED`] and changes nothing.
+    pub fn cancel(&self) -> Result<(), String> {
+        let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.locked.load(Ordering::SeqCst) {
+            return Err(LOCKED.to_owned());
         }
+        self.cancelled.store(true, Ordering::SeqCst);
+        match self.slot().as_mut() {
+            Some(child) => self.kill(child),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse any further cancel: the caller is about to run a step that must
+    /// finish once it starts. Returns false, locking nothing, when a cancel was
+    /// already accepted: the step must then not start.
+    #[must_use]
+    pub fn lock(&self) -> bool {
+        let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.cancelled.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.locked.store(true, Ordering::SeqCst);
+        true
+    }
+
+    /// How many children have been spawned so far under this cancel.
+    pub fn spawn_count(&self) -> u64 {
+        self.spawns.load(Ordering::SeqCst)
+    }
+
+    fn kill(&self, child: &mut Child) -> Result<(), String> {
+        child
+            .kill()
+            .map_err(|error| format!("Could not stop the running command: {error}"))?;
+        self.killed.store(true, Ordering::SeqCst);
+        Ok(())
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -74,14 +123,20 @@ pub fn run(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
+    cancel.spawns.fetch_add(1, Ordering::SeqCst);
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     {
         // Register the child under the lock and check the flag there, so a
-        // cancel that raced the spawn still kills it.
+        // cancel that raced the spawn still kills it. If that kill fails the
+        // child runs to its own end, and its real status is returned below.
         let mut slot = cancel.slot();
         if cancel.is_cancelled() {
-            let _ = child.kill();
+            // A failed stop is reported at once on the output stream. The run
+            // keeps draining and waits for the child's real exit status.
+            if let Err(error) = cancel.kill(&mut child) {
+                on_line(Stream::Err, &error);
+            }
         }
         *slot = Some(child);
     }
@@ -109,7 +164,10 @@ pub fn run(
     let status = child
         .wait()
         .map_err(|error| format!("{program}: {error}"))?;
-    if cancel.is_cancelled() {
+    // Only a child that our kill ended is reported as cancelled. One that
+    // finished on its own keeps its real status, even when a cancel came too
+    // late to stop it.
+    if cancel.killed.load(Ordering::SeqCst) && status.code().is_none() {
         return Err(CANCELLED.into());
     }
     Ok(status)
@@ -192,7 +250,7 @@ mod tests {
         let started = Instant::now();
         let canceller = thread::spawn(move || {
             thread::sleep(Duration::from_millis(100));
-            stopper.cancel();
+            stopper.cancel().unwrap();
         });
         let result = run(&argv(&["sleep", "30"]), &[], &cancel, &mut |_, _| {});
         canceller.join().unwrap();
@@ -204,12 +262,57 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_dies_on_its_own_is_not_reported_as_cancelled() {
+        let cancel = Cancel::default();
+        let status = run(
+            &argv(&["sh", "-c", "kill -KILL $$"]),
+            &[],
+            &cancel,
+            &mut |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(status.code(), None, "it was stopped by a signal");
+        assert!(cancel.cancel().is_ok(), "an idle cancel is fine");
+    }
+
+    #[test]
     fn a_cancel_before_the_run_starts_nothing() {
         let cancel = Cancel::default();
-        cancel.cancel();
+        cancel.cancel().unwrap();
         assert_eq!(
             run(&argv(&["sleep", "30"]), &[], &cancel, &mut |_, _| {}),
             Err(CANCELLED.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_cancel_before_the_spawn_starts_no_command() {
+        let cancel = Cancel::default();
+        cancel.cancel().unwrap();
+        let before = cancel.spawn_count();
+        let result = run(&["true".to_owned()], &[], &cancel, &mut |_, _| {});
+        assert_eq!(result, Err(CANCELLED.to_owned()));
+        assert_eq!(cancel.spawn_count(), before, "no child was spawned");
+    }
+
+    #[test]
+    fn a_cancel_accepted_before_the_lock_stops_the_step_from_starting() {
+        let cancel = Cancel::default();
+        cancel.cancel().unwrap();
+        assert!(!cancel.lock(), "the lock is not taken after a cancel");
+        assert!(cancel.is_cancelled());
+    }
+
+    #[test]
+    fn a_locked_step_refuses_cancel_and_finishes() {
+        let cancel = Cancel::default();
+        assert!(cancel.lock(), "nothing was cancelled, so the lock is taken");
+        assert_eq!(cancel.cancel(), Err(LOCKED.to_owned()));
+        assert!(!cancel.is_cancelled(), "a refused cancel changes nothing");
+        let status = run(&["true".to_owned()], &[], &cancel, &mut |_, _| {});
+        assert!(
+            status.is_ok(),
+            "the locked command runs to its end: {status:?}"
         );
     }
 }

@@ -106,7 +106,22 @@ impl Image {
     /// Rasterise an SVG document into a `size × size` square, keeping its
     /// aspect ratio and centring it.
     pub fn from_svg(bytes: &[u8], size: u32) -> Result<Self, ImageError> {
+        Self::render_svg(bytes, size, usvg::Options::default())
+    }
+
+    /// Like [`Image::from_svg`], but external references are not read: an
+    /// `xlink:href` that names a file is ignored. Use this for untrusted input
+    /// such as thumbnails, where a document must not reach local files.
+    pub fn from_svg_isolated(bytes: &[u8], size: u32) -> Result<Self, ImageError> {
         let mut options = usvg::Options::default();
+        options.image_href_resolver.resolve_string = Box::new(|_, _| None);
+        // Embedded data URLs are refused too: a small document could carry a
+        // compressed SVG whose inflation the thumbnail budget does not bound.
+        options.image_href_resolver.resolve_data = Box::new(|_, _, _| None);
+        Self::render_svg(bytes, size, options)
+    }
+
+    fn render_svg(bytes: &[u8], size: u32, mut options: usvg::Options) -> Result<Self, ImageError> {
         // Text in icons (some draw letters) needs fonts; load them only then.
         if bytes.windows(5).any(|window| window == b"<text") {
             options.fontdb = system_fonts();

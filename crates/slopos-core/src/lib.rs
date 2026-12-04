@@ -1,8 +1,10 @@
 pub mod capability;
 pub mod desktop_entry;
+pub mod dock_prefs;
 pub mod error;
 pub mod identity;
 pub mod ipc;
+pub mod launcher_search;
 pub mod mime;
 pub mod process;
 pub mod software_config;

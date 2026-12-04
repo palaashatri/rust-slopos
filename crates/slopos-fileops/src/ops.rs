@@ -49,11 +49,17 @@ pub enum OpError {
     TooBig(PathBuf, String),
     #[error("“{}” is not an archive Files can open: {1}", .0.display())]
     NotArchive(PathBuf, String),
+    /// A conflict arose after some entries of a batch were committed. `.1` names
+    /// the sources already done, so the retry covers only the rest.
+    #[error("“{}” already exists", .0.display())]
+    ExistsAfter(PathBuf, Vec<PathBuf>),
+    #[error("“{}” needs more memory than Files allows: {1}", .0.display())]
+    ResourceLimit(PathBuf, String),
 }
 
 pub type OpResult<T> = Result<T, OpError>;
 
-pub(crate) fn io_error(path: &Path) -> impl FnOnce(io::Error) -> OpError + '_ {
+pub fn io_error(path: &Path) -> impl FnOnce(io::Error) -> OpError + '_ {
     move |source| OpError::Io {
         path: path.to_path_buf(),
         source,
@@ -92,7 +98,7 @@ impl Job {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    pub(crate) fn check(&self) -> OpResult<()> {
+    pub fn check(&self) -> OpResult<()> {
         if self.is_cancelled() {
             Err(OpError::Cancelled)
         } else {
@@ -107,11 +113,11 @@ impl Job {
             .then(|| (self.done_bytes.load(Ordering::Relaxed) as f64 / total as f64).min(1.0))
     }
 
-    pub(crate) fn set_total(&self, bytes: u64) {
+    pub fn set_total(&self, bytes: u64) {
         self.total_bytes.store(bytes, Ordering::Relaxed);
     }
 
-    pub(crate) fn add_done(&self, bytes: u64) {
+    pub fn add_done(&self, bytes: u64) {
         self.done_bytes.fetch_add(bytes, Ordering::Relaxed);
         let Some(notify) = self.notify.get() else {
             return;
@@ -236,7 +242,7 @@ pub fn new_folder(dir: &Path) -> OpResult<PathBuf> {
     Err(OpError::Exists(dir.join("untitled folder")))
 }
 
-pub(crate) fn partial_path(dir: &Path, name: &str) -> PathBuf {
+pub fn partial_path(dir: &Path, name: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     dir.join(format!(".slopos-partial-{}-{n}-{name}", std::process::id()))
@@ -358,7 +364,7 @@ fn refuse_into_itself(source: &Path, dest_dir: &Path) -> OpResult<()> {
 }
 
 /// Move the committed `partial` to `target`, replacing it if asked.
-pub(crate) fn commit(partial: &Path, target: &Path, replace: bool) -> OpResult<()> {
+pub fn commit(partial: &Path, target: &Path, replace: bool) -> OpResult<()> {
     if !replace {
         return match rename_no_replace(partial, target) {
             Ok(()) => Ok(()),
@@ -392,6 +398,42 @@ pub(crate) fn commit(partial: &Path, target: &Path, replace: bool) -> OpResult<(
     Ok(())
 }
 
+/// With [`Conflict::Ask`], refuse before anything is committed if any target
+/// already exists, so the UI can ask and then retry the whole batch. A
+/// conflict that appears only during the commit is still reported as it
+/// arises; that race is not covered here.
+fn preflight_conflicts(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    conflict: Conflict,
+    skip_same_folder_moves: bool,
+) -> OpResult<()> {
+    if conflict != Conflict::Ask {
+        return Ok(());
+    }
+    for source in sources {
+        if skip_same_folder_moves && source.parent() == Some(dest_dir) {
+            continue;
+        }
+        let Some(name) = source.file_name() else {
+            continue;
+        };
+        let target = dest_dir.join(name);
+        if target != *source && fs::symlink_metadata(&target).is_ok() {
+            return Err(OpError::Exists(target));
+        }
+    }
+    Ok(())
+}
+
+/// A conflict in the middle of a batch: report the sources committed so far.
+fn exists_after(error: OpError, done: &[PathBuf]) -> OpError {
+    match error {
+        OpError::Exists(target) if !done.is_empty() => OpError::ExistsAfter(target, done.to_vec()),
+        other => other,
+    }
+}
+
 /// Copy `sources` into `dest_dir`. Returns the paths created.
 pub fn copy_into(
     sources: &[PathBuf],
@@ -405,9 +447,13 @@ pub fn copy_into(
         total += tree_size(source, job)?;
     }
     job.total_bytes.store(total, Ordering::Relaxed);
+    preflight_conflicts(sources, dest_dir, conflict, false)?;
     let mut created = Vec::new();
+    let mut done: Vec<PathBuf> = Vec::new();
     for source in sources {
-        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)? else {
+        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)
+            .map_err(|error| exists_after(error, &done))?
+        else {
             continue;
         };
         let name = target
@@ -419,8 +465,9 @@ pub fn copy_into(
             let _ = delete_permanently(&partial);
             return Err(error);
         }
-        commit(&partial, &target, replace)?;
+        commit(&partial, &target, replace).map_err(|error| exists_after(error, &done))?;
         created.push(target);
+        done.push(source.clone());
     }
     Ok(created)
 }
@@ -433,15 +480,32 @@ pub fn move_into(
     conflict: Conflict,
     job: &Job,
 ) -> OpResult<Vec<PathBuf>> {
+    move_into_reporting(sources, dest_dir, conflict, job, &mut Vec::new())
+}
+
+/// [`move_into`] that also records in `done` each source that was moved, as the
+/// move goes, so a caller can tell which sources are finished even when a later
+/// one fails. A source another process re-created afterwards is still listed.
+pub fn move_into_reporting(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    conflict: Conflict,
+    job: &Job,
+    done: &mut Vec<PathBuf>,
+) -> OpResult<Vec<PathBuf>> {
+    preflight_conflicts(sources, dest_dir, conflict, true)?;
     let mut moved = Vec::new();
     for source in sources {
-        job.check()?;
-        refuse_into_itself(source, dest_dir)?;
+        job.check().map_err(|error| exists_after(error, done))?;
+        refuse_into_itself(source, dest_dir).map_err(|error| exists_after(error, done))?;
         if source.parent() == Some(dest_dir) {
             moved.push(source.clone());
+            done.push(source.clone());
             continue;
         }
-        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)? else {
+        let Some((target, replace)) = resolve_target(source, dest_dir, conflict)
+            .map_err(|error| exists_after(error, done))?
+        else {
             continue;
         };
         let same_device = match (fs::symlink_metadata(source), fs::metadata(dest_dir)) {
@@ -453,11 +517,12 @@ pub fn move_into(
             match rename_no_replace(source, &target) {
                 Ok(()) => {
                     moved.push(target);
+                    done.push(source.clone());
                     continue;
                 }
                 Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {}
                 Err(error) if error.raw_os_error() == Some(libc::EEXIST) => {
-                    return Err(OpError::Exists(target))
+                    return Err(exists_after(OpError::Exists(target), done))
                 }
                 Err(error) => return Err(io_error(source)(error)),
             }
@@ -472,9 +537,10 @@ pub fn move_into(
             let _ = delete_permanently(&partial);
             return Err(error);
         }
-        commit(&partial, &target, replace)?;
+        commit(&partial, &target, replace).map_err(|error| exists_after(error, done))?;
         delete_permanently(source)?;
         moved.push(target);
+        done.push(source.clone());
     }
     Ok(moved)
 }
@@ -565,6 +631,65 @@ mod tests {
         assert_eq!(job.fraction(), Some(1.0));
         // No partial leftovers.
         assert_eq!(names(dst.path()), ["tree"]);
+    }
+
+    #[test]
+    fn a_conflict_after_a_commit_carries_the_committed_sources() {
+        // Before anything is committed a conflict is a plain Exists; once a
+        // source has been committed it carries that source, so the retry skips it.
+        let target = PathBuf::from("/dst/b.txt");
+        let done = [PathBuf::from("/src/a.txt")];
+        assert!(matches!(
+            exists_after(OpError::Exists(target.clone()), &[]),
+            OpError::Exists(_)
+        ));
+        match exists_after(OpError::Exists(target.clone()), &done) {
+            OpError::ExistsAfter(path, committed) => {
+                assert_eq!(path, target);
+                assert_eq!(committed, done.to_vec());
+            }
+            other => panic!("expected ExistsAfter, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_skipped_item_is_not_reported_as_moved() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"a").unwrap();
+        fs::write(src.path().join("b.txt"), b"b").unwrap();
+        fs::write(dst.path().join("b.txt"), b"existing").unwrap();
+        let sources = [src.path().join("a.txt"), src.path().join("b.txt")];
+        let job = Job::default();
+        let moved = move_into(&sources, dst.path(), Conflict::Skip, &job).unwrap();
+        assert_eq!(moved, vec![dst.path().join("a.txt")], "only a.txt moved");
+        assert!(
+            src.path().join("b.txt").exists(),
+            "the skipped item stays where it was"
+        );
+    }
+
+    #[test]
+    fn ask_refuses_a_batch_before_any_entry_is_committed() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"a").unwrap();
+        fs::write(src.path().join("b.txt"), b"b").unwrap();
+        fs::write(dst.path().join("b.txt"), b"existing").unwrap();
+        let sources = [src.path().join("a.txt"), src.path().join("b.txt")];
+        let job = Job::default();
+        let copied = copy_into(&sources, dst.path(), Conflict::Ask, &job);
+        assert!(matches!(copied, Err(OpError::Exists(ref p)) if p == &dst.path().join("b.txt")));
+        assert!(
+            !dst.path().join("a.txt").exists(),
+            "nothing was copied before the ask"
+        );
+        let moved = move_into(&sources, dst.path(), Conflict::Ask, &job);
+        assert!(matches!(moved, Err(OpError::Exists(_))));
+        assert!(
+            src.path().join("a.txt").exists(),
+            "nothing was moved before the ask"
+        );
     }
 
     #[test]
@@ -712,5 +837,29 @@ mod tests {
             move_into(std::slice::from_ref(&tree), dst.path(), Conflict::Ask, &job).unwrap();
         assert_eq!(fs::read(moved[0].join("x")).unwrap(), b"x");
         assert!(!tree.exists());
+    }
+
+    #[test]
+    fn a_move_reports_the_sources_it_finished_even_when_a_later_one_fails() {
+        let src = dir();
+        let dst = dir();
+        let a = src.path().join("a");
+        let b = src.path().join("b");
+        fs::write(&a, b"A").unwrap();
+        fs::write(&b, b"B").unwrap();
+        fs::write(dst.path().join("b"), b"existing").unwrap();
+        let mut done = Vec::new();
+        // Skip leaves b alone; only a is moved and reported.
+        let moved = move_into_reporting(
+            &[a.clone(), b.clone()],
+            dst.path(),
+            Conflict::Skip,
+            &Job::default(),
+            &mut done,
+        )
+        .unwrap();
+        assert_eq!(moved, [dst.path().join("a")]);
+        assert_eq!(done, [a]);
+        assert!(b.exists(), "the skipped source stays");
     }
 }

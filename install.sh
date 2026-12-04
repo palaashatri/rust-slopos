@@ -104,7 +104,7 @@ if [[ $NO_BUILD -eq 0 ]]; then
   cargo build --release --workspace --locked
 fi
 
-BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-lock slopos-portal slopos-file-chooser slopos-screenshot)
+BINARIES=(slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-screenshot slopos-lock slopos-portal slopos-file-chooser slopos-system-information slopos-archive-utility slopos-fonts slopos-disks slopos-help)
 for name in "${BINARIES[@]}"; do
   src="$CARGO_TARGET_DIR/release/$name"
   if [[ ! -x "$src" ]]; then
@@ -135,7 +135,7 @@ install -Dm644 "$service_tmp" "$PREFIX/share/dbus-1/services/org.freedesktop.imp
 rm -f "$service_tmp"
 # xdg-desktop-portal loads .portal descriptors from its data directory (usually /usr/share), not from PREFIX.
 install -Dm644 packaging/slopos.portal "/usr/share/xdg-desktop-portal/portals/slopos.portal"
-for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-screenshot slopos-text-editor; do
+for entry in slopos-browser slopos-calculator slopos-image-viewer slopos-files slopos-media slopos-control-panels slopos-software slopos-system-monitor slopos-volume-mixer slopos-text-editor slopos-screenshot slopos-system-information slopos-archive-utility slopos-fonts slopos-disks slopos-help; do
   install -Dm644 "packaging/$entry.desktop" "$PREFIX/share/applications/$entry.desktop"
 done
 
@@ -254,10 +254,15 @@ Binaries:
   $PREFIX/bin/slopos-control-panels
   $PREFIX/bin/slopos-software
   $PREFIX/bin/slopos-system-monitor
+  $PREFIX/bin/slopos-system-information
+  $PREFIX/bin/slopos-archive-utility
+  $PREFIX/bin/slopos-fonts
+  $PREFIX/bin/slopos-disks
+  $PREFIX/bin/slopos-help
   $PREFIX/bin/slopos-volume-mixer
   $PREFIX/bin/slopos-text-editor
-  $PREFIX/bin/slopos-lock
   $PREFIX/bin/slopos-screenshot
+  $PREFIX/bin/slopos-lock
   $PREFIX/bin/start-slopos-i
   $SYSCONFDIR/pam.d/slopos-lock
   $PREFIX/bin/slopos-appearance

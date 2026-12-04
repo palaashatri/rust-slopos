@@ -209,6 +209,15 @@ impl Button {
 
 /// Alternating-pixel outline, the Classic way of showing keyboard focus.
 pub fn paint_focus_ring(surface: &RasterSurface, ring: Rect) -> Result<(), RenderError> {
+    paint_focus_ring_in(surface, ring, Color::BLACK)
+}
+
+/// The same outline in `color`, for a theme's `focus` role.
+pub fn paint_focus_ring_in(
+    surface: &RasterSurface,
+    ring: Rect,
+    color: Color,
+) -> Result<(), RenderError> {
     let dot = |x: i32, y: i32| {
         surface.fill_rect(
             Rect {
@@ -217,7 +226,7 @@ pub fn paint_focus_ring(surface: &RasterSurface, ring: Rect) -> Result<(), Rende
                 width: 1,
                 height: 1,
             },
-            Color::BLACK,
+            color,
         )
     };
     let right = ring.x + ring.width as i32 - 1;

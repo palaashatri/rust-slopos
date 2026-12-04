@@ -143,29 +143,12 @@ impl TextField {
     /// Replace the whole text (not undoable); the caret moves to the end.
     /// Any composition in progress is dropped.
     pub fn set_text(&mut self, text: &str) {
-        self.wipe_history();
         self.preedit = None;
+        self.wipe_history();
         self.text = sanitize(text, self.max_chars);
         self.caret = self.text.len();
         self.anchor = None;
         self.scroll = 0.0;
-    }
-
-    /// Empty the field and overwrite the old text and undo copies in memory
-    /// before they are dropped. Use it for secrets once they are checked.
-    pub fn clear(&mut self) {
-        self.wipe_history();
-        self.text.zeroize();
-        self.caret = 0;
-        self.anchor = None;
-        self.scroll = 0.0;
-    }
-
-    fn wipe_history(&mut self) {
-        for (text, _) in &mut self.undo {
-            text.zeroize();
-        }
-        self.undo.clear();
     }
 
     /// The composition in progress and the byte offset of the insertion point
@@ -228,6 +211,23 @@ impl TextField {
             };
         }
         self.insert(text)
+    }
+
+    /// Empty the field and overwrite the old text and undo copies in memory
+    /// before they are dropped. Use it for secrets once they are checked.
+    pub fn clear(&mut self) {
+        self.wipe_history();
+        self.text.zeroize();
+        self.caret = 0;
+        self.anchor = None;
+        self.scroll = 0.0;
+    }
+
+    fn wipe_history(&mut self) {
+        for (text, _) in &mut self.undo {
+            text.zeroize();
+        }
+        self.undo.clear();
     }
 
     pub fn caret(&self) -> usize {

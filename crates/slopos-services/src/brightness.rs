@@ -280,6 +280,9 @@ fn watch_changes(
         }
     };
     let mut previous: Option<Vec<BrightnessDevice>> = None;
+    // One failure is reported once: a bad reading wakes the watch several times
+    // (a write truncates and then fills the file), and each wake would repeat it.
+    let mut failing = false;
     loop {
         // Watch first, then read: a change made while reading wakes the next wait.
         add_watches(&inotify, &client.root);
@@ -287,12 +290,15 @@ fn watch_changes(
         let send = match &result {
             Ok(snapshot) if previous.as_ref() != Some(&snapshot.devices) => {
                 previous = Some(snapshot.devices.clone());
+                failing = false;
                 true
             }
             Ok(_) => false,
             Err(_) => {
                 previous = None;
-                true
+                let first_failure = !failing;
+                failing = true;
+                first_failure
             }
         };
         if send && sender.blocking_send(result).is_err() {
@@ -805,11 +811,19 @@ mod tests {
         fs::create_dir(&device).unwrap();
         fs::write(device.join("brightness"), "40\n").unwrap();
         fs::write(device.join("max_brightness"), "80\n").unwrap();
-        let changed = tokio::time::timeout(Duration::from_secs(3), events.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        // The two files are written one after the other, so a read between them sees
+        // a half-written device and reports it as an error. Wait for the complete one.
+        let changed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.next().await {
+                    Some(Ok(snapshot)) if !snapshot.devices.is_empty() => break snapshot,
+                    Some(_) => continue,
+                    None => panic!("watch stream ended before the device appeared"),
+                }
+            }
+        })
+        .await
+        .expect("the complete device was reported");
         assert_eq!(changed.devices[0].name, "panel0");
         events.close().await;
     }

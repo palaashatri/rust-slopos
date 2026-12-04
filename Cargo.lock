@@ -637,6 +637,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1375,8 +1384,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2521,6 +2532,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.1",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3352,7 +3375,16 @@ version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fad02996bfc73da3e301efe90b1837be9ed8f4a462b6ed410aa35d00381de89f"
 dependencies = [
- "twox-hash",
+ "twox-hash 1.6.3",
+]
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash 2.1.5",
 ]
 
 [[package]]
@@ -3596,6 +3628,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slopos-archive-utility"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "flate2",
+ "lzma-rs",
+ "ruzstd 0.7.3",
+ "slopos-ui",
+ "tar",
+ "tempfile",
+ "zip 2.6.1",
+]
+
+[[package]]
 name = "slopos-calculator"
 version = "0.1.0"
 dependencies = [
@@ -3654,9 +3700,21 @@ dependencies = [
  "libc",
  "log",
  "slopos-core",
+ "slopos-fileops",
  "slopos-ui",
  "tempfile",
  "x11rb",
+]
+
+[[package]]
+name = "slopos-disks"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "slopos-core",
+ "slopos-services",
+ "slopos-ui",
+ "zbus 4.4.0",
 ]
 
 [[package]]
@@ -3672,6 +3730,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "slopos-fileops"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "slopos-ui",
+ "tempfile",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "slopos-files"
 version = "0.1.0"
 dependencies = [
@@ -3681,13 +3749,32 @@ dependencies = [
  "libc",
  "log",
  "lzma-rs",
- "ruzstd",
+ "ruzstd 0.9.1",
  "slopos-core",
+ "slopos-fileops",
  "slopos-ui",
  "tar",
  "tempfile",
  "thiserror 1.0.69",
- "zip",
+ "zip 9.9.0",
+]
+
+[[package]]
+name = "slopos-fonts"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "slopos-core",
+ "slopos-ui",
+ "tempfile",
+]
+
+[[package]]
+name = "slopos-help"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "slopos-ui",
 ]
 
 [[package]]
@@ -3868,6 +3955,15 @@ dependencies = [
  "slopos-ui",
  "tempfile",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "slopos-system-information"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "libc",
+ "slopos-ui",
 ]
 
 [[package]]
@@ -4556,6 +4652,18 @@ dependencies = [
  "cfg-if",
  "static_assertions",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
 
 [[package]]
 name = "typenum"
@@ -5320,7 +5428,7 @@ dependencies = [
  "futures-sink",
  "futures-util",
  "hex",
- "nix",
+ "nix 0.29.0",
  "ordered-stream",
  "rand",
  "serde",
@@ -5518,6 +5626,20 @@ name = "zeroize"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zerotrie"
@@ -5564,6 +5686,26 @@ dependencies = [
  "flate2",
  "indexmap",
  "memchr",
+ "zopfli",
+]
+
+[[package]]
+name = "zip"
+version = "9.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.3",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix 0.32.0",
+ "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
  "zopfli",
 ]
 

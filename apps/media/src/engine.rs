@@ -164,7 +164,18 @@ pub struct Player {
     playbin: gst::Element,
     events: Receiver<PlayerEvent>,
     frame: Arc<Mutex<Option<Frame>>>,
+    audio: Arc<Mutex<Audio>>,
     bus_thread: Option<thread::JoinHandle<()>>,
+}
+
+/// The volume and mute the user chose. GStreamer can drop a property set
+/// before the audio output exists, so the bus thread re-applies these once
+/// the pipeline is prerolled, and the player reports these rather than a
+/// reading that may not have caught up yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Audio {
+    volume: f64,
+    muted: bool,
 }
 
 impl Player {
@@ -206,9 +217,16 @@ impl Player {
             .bus()
             .ok_or_else(|| EngineError::Pipeline("no bus".into()))?;
         let thread_playbin = playbin.downgrade();
+        let audio = Arc::new(Mutex::new(Audio {
+            volume: 1.0,
+            muted: false,
+        }));
+        let thread_audio = audio.clone();
         let bus_thread = thread::Builder::new()
             .name("media-bus".into())
-            .spawn(move || Self::watch_bus(bus, thread_playbin, sender, subtitles, wake))
+            .spawn(move || {
+                Self::watch_bus(bus, thread_playbin, sender, subtitles, wake, thread_audio)
+            })
             .map_err(|error| EngineError::Pipeline(error.to_string()))?;
 
         playbin
@@ -218,8 +236,17 @@ impl Player {
             playbin,
             events,
             frame,
+            audio,
             bus_thread: Some(bus_thread),
         })
+    }
+
+    /// Write the user's stored volume and mute to `pipeline`, holding the lock so a
+    /// later change cannot be overwritten by this older copy.
+    fn replay_audio(pipeline: &gst::Element, audio: &Mutex<Audio>) {
+        let chosen = audio.lock().unwrap();
+        pipeline.set_property("volume", chosen.volume);
+        pipeline.set_property("mute", chosen.muted);
     }
 
     fn audio_output_available() -> bool {
@@ -356,6 +383,7 @@ impl Player {
         sender: Sender<PlayerEvent>,
         subtitles: Option<PathBuf>,
         wake: Arc<dyn Fn() + Send + Sync>,
+        audio: Arc<Mutex<Audio>>,
     ) {
         let mut opened = false;
         for message in bus.iter_timed(gst::ClockTime::NONE) {
@@ -419,6 +447,9 @@ impl Player {
                         if !opened && change.current() >= gst::State::Paused {
                             opened = true;
                             if let Some(pipeline) = playbin.upgrade() {
+                                // Re-apply the user's audio choices now that the
+                                // output exists; see `Audio`.
+                                Self::replay_audio(&pipeline, &audio);
                                 events.push(PlayerEvent::Opened(Self::info(
                                     &pipeline,
                                     subtitles.clone(),
@@ -474,18 +505,22 @@ impl Player {
         }
         // Embedded text streams are selectable by index; a sidecar file is
         // loaded by playbin itself and is offered as one entry.
-        let subtitle_tracks = if texts > 0 {
-            (0..texts)
+        // A sidecar is named after its file whatever tag playbin gives its stream,
+        // which varies with the GStreamer build. Embedded tracks keep their labels.
+        let sidecar_label = subtitles.as_ref().map(|path| {
+            path.file_name()
+                .map_or_else(|| "Subtitles".into(), |name| name.to_string_lossy().into())
+        });
+        // Known limit: playbin drops a sidecar that fails to load and exposes no
+        // reliable signal for it (`current-suburi` is empty here even when it loaded,
+        // on GStreamer 1.24), so a file with one embedded stream and a broken sidecar
+        // is labelled with the sidecar's name.
+        let subtitle_tracks = match (sidecar_label, texts) {
+            (Some(label), 0 | 1) => vec![label],
+            (_, 0) => Vec::new(),
+            _ => (0..texts)
                 .map(|index| text_track_label(playbin, index))
-                .collect()
-        } else {
-            subtitles
-                .iter()
-                .map(|path| {
-                    path.file_name()
-                        .map_or_else(|| "Subtitles".into(), |name| name.to_string_lossy().into())
-                })
-                .collect()
+                .collect(),
         };
         MediaInfo {
             duration,
@@ -554,20 +589,27 @@ impl Player {
         } else {
             volume.clamp(0.0, 1.0)
         };
+        // Written under the lock, so a bus-thread re-apply cannot land an older value after this one.
+        let mut audio = self.audio.lock().unwrap();
+        audio.volume = volume;
         self.playbin.set_property("volume", volume);
     }
 
+    /// The chosen volume, 0.0–1.0.
     #[cfg(test)]
     pub fn volume(&self) -> f64 {
-        self.playbin.property("volume")
+        self.audio.lock().unwrap().volume
     }
 
     pub fn set_muted(&self, muted: bool) {
+        let mut audio = self.audio.lock().unwrap();
+        audio.muted = muted;
         self.playbin.set_property("mute", muted);
     }
 
+    /// Whether the output is muted by the user's choice.
     pub fn muted(&self) -> bool {
-        self.playbin.property("mute")
+        self.audio.lock().unwrap().muted
     }
 
     /// Show subtitle `track` (an index into [`MediaInfo::subtitle_tracks`])
@@ -778,6 +820,30 @@ pub(crate) mod tests {
         }
     }
 
+    /// Seek to 0 s repeatedly and take frames at 0 s until one satisfies `want`.
+    /// Fails after five seconds, so a stale frame is skipped and a real
+    /// disagreement is reported.
+    fn frame_matching(player: &Player, want: impl Fn(&Frame) -> bool) -> Frame {
+        let start = Instant::now();
+        loop {
+            while player.take_frame().is_some() {}
+            player.seek(Duration::ZERO).unwrap();
+            let round = Instant::now();
+            while round.elapsed() < Duration::from_millis(700) {
+                if let Some(frame) = player.take_frame() {
+                    if frame.position <= Duration::from_millis(40) && want(&frame) {
+                        return frame;
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "no frame at 0 s showed the expected subtitle state"
+            );
+        }
+    }
+
     #[test]
     fn opens_plays_seeks_and_ends() {
         if !backend_or_not_run("opens_plays_seeks_and_ends") {
@@ -878,15 +944,34 @@ pub(crate) mod tests {
         assert!(text.contains("gstreamer1.0-libav"), "{text}");
     }
 
-    fn next_frame(player: &Player, timeout: Duration) -> Frame {
-        let start = Instant::now();
-        loop {
-            if let Some(frame) = player.take_frame() {
-                return frame;
-            }
-            assert!(start.elapsed() < timeout, "no frame within {timeout:?}");
-            thread::sleep(Duration::from_millis(10));
+    #[test]
+    fn replaying_the_stored_audio_choice_writes_it_to_the_pipeline() {
+        if !backend_or_not_run("replaying_the_stored_audio_choice_writes_it_to_the_pipeline") {
+            return;
         }
+        let dir = tempfile::tempdir().unwrap();
+        let clip = video(dir.path());
+        let player = Player::open(&clip, no_wake()).unwrap();
+        wait_for(&player, Duration::from_secs(10), |e| {
+            matches!(e, PlayerEvent::Opened(_))
+        });
+        // Make the stored choice and the pipeline disagree, without going through
+        // set_volume or set_muted (which write to both).
+        {
+            let mut audio = player.audio.lock().unwrap();
+            audio.volume = 0.3;
+            audio.muted = true;
+        }
+        player.playbin.set_property("volume", 0.9f64);
+        player.playbin.set_property("mute", false);
+        assert!((player.playbin.property::<f64>("volume") - 0.9).abs() < 1e-3);
+        assert!(!player.playbin.property::<bool>("mute"));
+        // The replay alone brings the pipeline to the stored choice.
+        Player::replay_audio(&player.playbin, &player.audio);
+        let volume: f64 = player.playbin.property("volume");
+        let muted: bool = player.playbin.property("mute");
+        assert!((volume - 0.3).abs() < 1e-3, "pipeline volume is {volume}");
+        assert!(muted, "the pipeline is muted");
     }
 
     #[test]
@@ -909,19 +994,25 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(info.subtitle_tracks, vec!["Subtitle (1)".to_string()]);
         assert_eq!(info.subtitles, None);
-        // Subtitles on (track 1) and off must decode differently at 0 s,
-        // where the embedded cue is shown. The pattern is black so that the
-        // only pixels that change are the subtitle's.
+        // Subtitles on (track 1) and off must decode differently at 0 s, where
+        // the embedded cue is shown. The pattern is black so that the only pixels
+        // that change are the subtitle's. A frame decoded before a change may still
+        // be in flight when the next seek is made, so no single frame is trusted:
+        // each state is polled for until a frame at 0 s shows it, and a stale frame
+        // only delays that.
         player.set_subtitle_track(Some(0));
         assert_eq!(player.current_text(), 0);
         assert!(player.subtitles_flag());
-        let shown = next_frame(&player, Duration::from_secs(5));
+        while player.take_frame().is_some() {}
+        player.seek(Duration::ZERO).unwrap();
+        let shown = frame_at(&player, Duration::ZERO, Duration::from_secs(5));
         player.set_subtitle_track(None);
         assert!(!player.subtitles_flag());
-        player.seek(Duration::ZERO).unwrap();
-        let hidden = next_frame(&player, Duration::from_secs(5));
+        let hidden = frame_matching(&player, |f| f.rgba != shown.rgba);
         assert_eq!(shown.rgba.len(), hidden.rgba.len());
-        assert_ne!(shown.rgba, hidden.rgba, "the subtitle changed no pixels");
+        player.set_subtitle_track(Some(0));
+        let again = frame_matching(&player, |f| f.rgba == shown.rgba);
+        assert_eq!(again.rgba, shown.rgba);
         // An index past the last stream is ignored instead of selecting junk.
         player.set_subtitle_track(Some(7));
         assert_eq!(player.current_text(), 0);

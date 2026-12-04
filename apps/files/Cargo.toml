@@ -7,6 +7,7 @@ description = "SLOPOS Files: native file manager on the SLOPOS UI toolkit"
 
 [dependencies]
 slopos-ui = { path = "../../crates/slopos-ui" }
+slopos-fileops = { path = "../../crates/slopos-fileops" }
 slopos-core = { path = "../../crates/slopos-core" }
 accesskit = { workspace = true }
 env_logger = { workspace = true }
@@ -16,9 +17,9 @@ thiserror = { workspace = true }
 # Archives (Compress / Extract Here), pure Rust: MIT or MIT/Apache-2.0.
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 lzma-rs = "0.3"
-ruzstd = "0.7"
+ruzstd = "0.9"
 
 [dev-dependencies]
 tempfile = { workspace = true }
