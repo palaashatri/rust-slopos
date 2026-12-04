@@ -1648,7 +1648,9 @@ impl TopBar {
             }
             Target::Panel { argument } => {
                 let flag = format!("--{argument}");
-                launch(CONTROL_PANELS, &[flag.as_str()]);
+                if let Err(error) = process::launch(CONTROL_PANELS, &[flag.as_str()]) {
+                    self.message("Could not open Control Panels", &error, control);
+                }
             }
             Target::Action(action) => self.run(command_for_action(action), control),
             Target::File { path } => {

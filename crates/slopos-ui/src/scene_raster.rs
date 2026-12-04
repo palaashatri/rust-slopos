@@ -91,14 +91,21 @@ impl Renderer for FractionalRasterRenderer<'_> {
                         height: u32::try_from(height).ok()?,
                     })
                 };
-                let inner = (h - 2 * t).max(0);
+                // The four edges cover disjoint pixels, so a translucent
+                // outline composites once everywhere, even on tiny rects.
+                let bottom = (h - t).clamp(0, t);
+                let right = (w - t).clamp(0, t);
+                let inner = (h - t - bottom).max(0);
                 for edge in [
                     edge(x, y, w, t),
-                    edge(x, y + h - t, w, t),
+                    edge(x, y + h - bottom, w, bottom),
                     edge(x, y + t, t, inner),
-                    edge(x + w - t, y + t, t, inner),
+                    edge(x + w - right, y + t, right, inner),
                 ] {
                     let edge = edge.ok_or(RenderError::GeometryOverflow)?;
+                    if edge.width == 0 || edge.height == 0 {
+                        continue;
+                    }
                     self.surface.fill_rect(edge, color)?;
                 }
                 Ok(())
@@ -317,6 +324,46 @@ mod tests {
         assert_eq!(surface.pixel(2, 2), Some(0xff000000));
         assert_eq!(surface.pixel(1, 1), Some(0xffffffff));
         assert_eq!(surface.pixel(3, 3), Some(0xffffffff));
+    }
+
+    #[test]
+    fn a_translucent_outline_covers_each_pixel_once_even_on_tiny_rects() {
+        let scale = frac(1, 1);
+        let half = Color {
+            red: 0,
+            green: 0,
+            blue: 0,
+            alpha: 128,
+        };
+        for (width, height) in [(1u32, 1u32), (2, 3), (3, 2), (1, 4), (5, 1)] {
+            let surface = device_surface(scale, 8, 8);
+            let mut scene = Scene::new(2);
+            scene.push(Command::Clear(Color::WHITE)).unwrap();
+            scene
+                .push(Command::StrokeRect {
+                    rect: Rect {
+                        x: 1,
+                        y: 1,
+                        width,
+                        height,
+                    },
+                    color: half,
+                })
+                .unwrap();
+            replay_to_raster_fractional(&scene, &surface, scale).unwrap();
+            // One composite of 50% black over white, never a second.
+            let once = surface.pixel(1, 1).unwrap();
+            for y in 1..1 + height as i32 {
+                for x in 1..1 + width as i32 {
+                    assert_eq!(
+                        surface.pixel(x as u32, y as u32),
+                        Some(once),
+                        "{width}x{height} at {x},{y}"
+                    );
+                }
+            }
+            assert_ne!(once, 0xff000000, "{width}x{height} drawn twice");
+        }
     }
 
     #[test]

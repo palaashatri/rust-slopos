@@ -186,6 +186,7 @@ impl App for DataViews {
                 self.status = format!("Header {column}");
                 control.request_redraw();
             }
+            TableOutcome::FocusRequested => self.focus_on(TABLE, control),
             _ => control.request_redraw(),
         }
     }

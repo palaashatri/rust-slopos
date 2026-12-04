@@ -162,7 +162,7 @@ impl SearchProvider for AppProvider<'_> {
             out.push(Candidate {
                 title: app.name.clone(),
                 subtitle: app.comment.clone(),
-                keywords: format!("{} {program}", app.comment),
+                keywords: format!("{} {program} {}", app.comment, app.id),
                 target: Target::App { id: app.id.clone() },
             });
         }
@@ -597,6 +597,16 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn an_application_is_found_by_its_desktop_entry_id() {
+        let apps = vec![app("org.example.Zephyr", "Weather", "Forecasts")];
+        let mut candidates = Vec::new();
+        AppProvider { apps: &apps }.candidates(&mut candidates);
+        let mut launcher = Launcher::new(candidates);
+        launcher.set_query("zephyr");
+        assert_eq!(titles(&launcher), vec!["Weather".to_string()]);
     }
 
     #[test]

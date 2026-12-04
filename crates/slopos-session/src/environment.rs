@@ -416,12 +416,17 @@ fn parse_ui_scale(text: &str) -> Option<u32> {
 /// renders at it. A scale already in the environment (the person started the
 /// session with one) is left alone. Nothing kept is not an error.
 pub fn apply_ui_scale() {
-    if env::var_os("SLOPOS_SCALE").is_some() {
-        return;
+    if env::var_os("SLOPOS_SCALE").is_none() {
+        match saved_ui_scale() {
+            Some(factor) => set("SLOPOS_SCALE", factor.to_string()),
+            None => return,
+        }
     }
-    if let Some(factor) = saved_ui_scale() {
-        set("SLOPOS_SCALE", factor.to_string());
-    }
+    // D-Bus activated programs (the portal's file chooser) start from the
+    // activation environment, which `configure` filled before this ran.
+    let _ = Command::new("dbus-update-activation-environment")
+        .args(["--systemd", "SLOPOS_SCALE"])
+        .status();
 }
 
 fn set(name: &str, value: impl AsRef<std::ffi::OsStr>) {
