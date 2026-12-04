@@ -175,6 +175,7 @@ pub struct ScreenshotApp {
     /// listed this app's windows yet, so an empty hidden list is looked at
     /// again before the grab.
     startup_take: bool,
+    startup_retries: u32,
     focused: Option<usize>,
     font: Font,
     /// Counts countdowns started, so each one has its own timer id.
@@ -277,6 +278,7 @@ impl ScreenshotApp {
             opener: Box::new(open_with_program),
             pending_take: false,
             startup_take: false,
+            startup_retries: 0,
             focused: None,
             font: Font::system(13.0),
             countdown_generation: 0,
@@ -527,14 +529,26 @@ impl ScreenshotApp {
         };
         // The window manager may not have unmapped our windows yet. Look
         // again shortly, so the picture never contains this app.
-        if self.startup_take && self.hidden.is_empty() && self.settle_retries < SETTLE_RETRIES {
+        if self.startup_take && self.hidden.is_empty() {
             // The first event runs before the window manager lists our window.
-            self.hidden = self.backend.hide_own_windows();
-            self.settle_retries += 1;
-            control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
+            // Look again a bounded number of times; a capture that cannot
+            // confirm the app is hidden would contain the app, so it stops.
+            if self.startup_retries < SETTLE_RETRIES {
+                self.startup_retries += 1;
+                self.hidden = self.backend.hide_own_windows();
+                control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
+                return;
+            }
+            self.startup_take = false;
+            self.startup_retries = 0;
+            self.phase = Phase::Idle;
+            self.status = "Could not hide this window, so nothing was captured.".into();
+            self.sync();
+            control.request_redraw();
             return;
         }
         self.startup_take = false;
+        self.startup_retries = 0;
         if self.settle_retries < SETTLE_RETRIES && self.backend.any_visible(&self.hidden) {
             self.settle_retries += 1;
             control.start_timer(SETTLE_RETRY, SETTLE_TIMER);
@@ -1369,6 +1383,48 @@ mod tests {
         assert!(saved_files(&dir).is_empty(), "no window listed yet");
         timer(&mut app, SETTLE_TIMER);
         assert!(saved_files(&dir).is_empty(), "still not listed");
+        timer(&mut app, SETTLE_TIMER);
+        assert_eq!(saved_files(&dir).len(), 1);
+    }
+
+    #[test]
+    fn a_startup_take_that_never_finds_its_window_captures_nothing() {
+        let mut backend = FakeBackend::new(200, 100);
+        backend.unlisted_calls = u32::MAX;
+        let (app, dir) = app_with(backend);
+        let mut app = app.with_start(StartOptions {
+            mode: Some(Mode::Screen),
+            take: true,
+        });
+        let mut control = Control::default();
+        app.event(&Event::Wake, &mut control);
+        for _ in 0..=SETTLE_RETRIES {
+            timer(&mut app, SETTLE_TIMER);
+        }
+        assert_eq!(app.phase, Phase::Idle);
+        assert!(saved_files(&dir).is_empty());
+        assert!(app.status.contains("nothing was captured"));
+    }
+
+    #[test]
+    fn a_startup_take_that_finds_its_window_on_the_last_look_still_checks_it_is_hidden() {
+        let mut backend = FakeBackend::new(200, 100);
+        backend.unlisted_calls = SETTLE_RETRIES;
+        backend.visible_checks = 1;
+        let (app, dir) = app_with(backend);
+        let mut app = app.with_start(StartOptions {
+            mode: Some(Mode::Screen),
+            take: true,
+        });
+        let mut control = Control::default();
+        app.event(&Event::Wake, &mut control);
+        for _ in 0..SETTLE_RETRIES {
+            timer(&mut app, SETTLE_TIMER);
+            assert!(saved_files(&dir).is_empty());
+        }
+        // Listed now, but still on screen once: one more look, then the grab.
+        timer(&mut app, SETTLE_TIMER);
+        assert!(saved_files(&dir).is_empty(), "visibility was checked");
         timer(&mut app, SETTLE_TIMER);
         assert_eq!(saved_files(&dir).len(), 1);
     }
