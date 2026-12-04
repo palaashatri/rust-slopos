@@ -230,35 +230,67 @@ pub fn trash(path: &Path) -> OpResult<TrashItem> {
     Err(OpError::Exists(path))
 }
 
-/// The mount points in `/proc/self/mountinfo` text (field 5, with the
-/// kernel's octal escapes decoded).
-fn parse_mount_points(text: &str) -> Vec<PathBuf> {
-    text.lines()
-        .filter_map(|line| line.split(' ').nth(4))
-        .map(|raw| {
-            let bytes = raw.as_bytes();
-            let mut out = Vec::with_capacity(bytes.len());
-            let mut i = 0;
-            while i < bytes.len() {
-                let octal = (bytes[i] == b'\\')
-                    .then(|| bytes.get(i + 1..i + 4))
-                    .flatten()
-                    .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)))
-                    .map(|d| d.iter().fold(0u32, |n, c| n * 8 + u32::from(c - b'0')));
-                match octal {
-                    Some(value) if value <= 0xff => {
-                        out.push(value as u8);
-                        i += 4;
-                    }
-                    _ => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
-                }
+/// Filesystems whose metadata calls can block for a long time when the
+/// server is gone. Their trash is not probed: the desktop asks on its event
+/// thread, and a hard-mounted share must not freeze it.
+const NETWORK_FILESYSTEMS: &[&[u8]] = &[
+    b"nfs",
+    b"nfs4",
+    b"cifs",
+    b"smb3",
+    b"smbfs",
+    b"afs",
+    b"ceph",
+    b"glusterfs",
+    b"9p",
+    b"ncpfs",
+    b"davfs",
+];
+
+fn is_network_filesystem(kind: &[u8]) -> bool {
+    kind.starts_with(b"fuse.") && !kind.starts_with(b"fuse.fuseblk")
+        || NETWORK_FILESYSTEMS.contains(&kind)
+}
+
+/// The local mount points in `/proc/self/mountinfo` content (field 5, with
+/// the kernel's octal escapes decoded). Read as bytes: a mount point need
+/// not be UTF-8, and one odd name must not hide every other volume.
+fn parse_mount_points(text: &[u8]) -> Vec<PathBuf> {
+    text.split(|&b| b == b'\n')
+        .filter_map(|line| {
+            let fields: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+            let raw = *fields.get(4)?;
+            // After the optional fields a lone "-" comes, then the type.
+            let dash = fields.iter().position(|f| *f == b"-")?;
+            if is_network_filesystem(fields.get(dash + 1)?) {
+                return None;
             }
-            PathBuf::from(std::ffi::OsString::from_vec(out))
+            Some(decode_mount_point(raw))
         })
         .collect()
+}
+
+fn decode_mount_point(bytes: &[u8]) -> PathBuf {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let octal = (bytes[i] == b'\\')
+            .then(|| bytes.get(i + 1..i + 4))
+            .flatten()
+            .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)))
+            .map(|d| d.iter().fold(0u32, |n, c| n * 8 + u32::from(c - b'0')));
+        match octal {
+            Some(value) if value <= 0xff => {
+                out.push(value as u8);
+                i += 4;
+            }
+            _ => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
 /// The per-volume trash directories (`$topdir/.Trash-$uid`) that exist under
@@ -270,7 +302,14 @@ fn volume_trashes(mounts: &[PathBuf], uid: u32) -> Vec<PathBuf> {
         let trash = mount.join(format!(".Trash-{uid}"));
         let safe = fs::symlink_metadata(&trash)
             .map(|meta| meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == uid)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            // `files` and `info` on a removable volume could be links into
+            // the home directory; listing or emptying must never follow them.
+            && ["files", "info", "expunged"].iter().all(|sub| {
+                fs::symlink_metadata(trash.join(sub))
+                    .map(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+                    .unwrap_or(true)
+            });
         if safe && !found.contains(&trash) {
             found.push(trash);
         }
@@ -281,7 +320,7 @@ fn volume_trashes(mounts: &[PathBuf], uid: u32) -> Vec<PathBuf> {
 /// Every trash directory this user has: the home trash first, then the
 /// per-volume ones on the mounted filesystems.
 pub fn trash_dirs() -> Vec<PathBuf> {
-    let mounts = fs::read_to_string("/proc/self/mountinfo")
+    let mounts = fs::read("/proc/self/mountinfo")
         .map(|text| parse_mount_points(&text))
         .unwrap_or_default();
     // SAFETY: getuid() has no preconditions.
@@ -399,6 +438,18 @@ fn empty_dirs(dirs: &[PathBuf]) -> OpResult<usize> {
     for item in &items {
         erase(item)?;
     }
+    // What the listing could not see (a payload with no info file, an info
+    // file for nothing, the `expunged` leftovers) is trash too.
+    for dir in dirs {
+        for sub in ["files", "info", "expunged"] {
+            let Ok(entries) = fs::read_dir(dir.join(sub)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                delete_permanently(&entry.path())?;
+            }
+        }
+    }
     Ok(items.len())
 }
 
@@ -426,7 +477,8 @@ mod tests {
         fs::write(&file, b"r2").unwrap();
         let second = trash(&file).unwrap();
         assert_eq!(second.id, "report 100%.txt.2");
-        let listed = list();
+        let home_only = [home_trash()];
+        let listed = list_dirs(&home_only);
         assert_eq!(listed.len(), 2);
         assert!(listed.iter().all(|i| i.original == file));
         // Restore refuses to overwrite, then succeeds once the name is free.
@@ -436,8 +488,8 @@ mod tests {
         fs::remove_file(&file).unwrap();
         assert_eq!(restore(&item).unwrap(), file);
         assert_eq!(fs::read(&file).unwrap(), b"r");
-        assert_eq!(empty().unwrap(), 1);
-        assert!(list().is_empty());
+        assert_eq!(empty_dirs(&home_only).unwrap(), 1);
+        assert!(list_dirs(&home_only).is_empty());
         assert!(fs::read_dir(home_trash().join("files"))
             .unwrap()
             .next()
@@ -483,7 +535,7 @@ mod tests {
             "[Trash Info]\nPath=/x\n",
         )
         .unwrap();
-        assert!(list().is_empty());
+        assert!(list_dirs(&[home_trash()]).is_empty());
         std::env::remove_var("XDG_DATA_HOME");
     }
 
@@ -510,13 +562,79 @@ mod tests {
 
     #[test]
     fn mount_points_are_read_and_their_escapes_decoded() {
-        let text = "36 35 98:0 / /mnt/usb\\040stick rw - vfat /dev/sdb1 rw\n\
-                    37 35 98:1 / /data rw - ext4 /dev/sdc1 rw\n";
+        let text = b"36 35 98:0 / /mnt/usb\\040stick rw - vfat /dev/sdb1 rw\n\
+                     37 35 98:1 / /data rw shared:1 - ext4 /dev/sdc1 rw\n";
         assert_eq!(
             parse_mount_points(text),
             vec![PathBuf::from("/mnt/usb stick"), PathBuf::from("/data")]
         );
-        assert!(parse_mount_points("garbage\n\n").is_empty());
+        assert!(parse_mount_points(b"garbage\n\n").is_empty());
+    }
+
+    #[test]
+    fn a_non_utf8_mount_point_does_not_hide_the_other_volumes() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut text = b"40 35 8:1 / /mnt/\xff\xfe rw - ext4 /dev/sdd1 rw\n".to_vec();
+        text.extend_from_slice(b"41 35 8:2 / /data rw - ext4 /dev/sde1 rw\n");
+        let mounts = parse_mount_points(&text);
+        assert_eq!(mounts.len(), 2);
+        assert_eq!(mounts[0].as_os_str().as_bytes(), b"/mnt/\xff\xfe");
+        assert_eq!(mounts[1], PathBuf::from("/data"));
+    }
+
+    #[test]
+    fn network_mounts_are_not_probed_for_a_trash() {
+        let text = b"50 35 0:40 / /mnt/nas rw - nfs4 server:/x rw\n\
+                     51 35 0:41 / /mnt/win rw - cifs //s/x rw\n\
+                     52 35 0:42 / /mnt/ssh rw - fuse.sshfs u@h:/ rw\n\
+                     53 35 8:3 / /mnt/usb rw - vfat /dev/sdb1 rw\n\
+                     54 35 8:4 / /mnt/ntfs rw - fuseblk /dev/sdb2 rw\n";
+        assert_eq!(
+            parse_mount_points(text),
+            vec![PathBuf::from("/mnt/usb"), PathBuf::from("/mnt/ntfs")]
+        );
+    }
+
+    #[test]
+    fn a_volume_trash_whose_subdirectory_is_a_link_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let uid = unsafe { libc::getuid() };
+        let usb = dir.path().join("usb");
+        let home_like = dir.path().join("home-files");
+        fs::create_dir_all(&usb).unwrap();
+        fs::create_dir(&home_like).unwrap();
+        fs::write(home_like.join("precious"), b"keep").unwrap();
+        let trash = usb.join(format!(".Trash-{uid}"));
+        fs::create_dir(&trash).unwrap();
+        std::os::unix::fs::symlink(&home_like, trash.join("files")).unwrap();
+        fs::create_dir(trash.join("info")).unwrap();
+        assert!(volume_trashes(std::slice::from_ref(&usb), uid).is_empty());
+        assert_eq!(empty_dirs(&volume_trashes(&[usb], uid)).unwrap(), 0);
+        assert!(home_like.join("precious").exists());
+    }
+
+    #[test]
+    fn emptying_also_clears_entries_the_listing_cannot_see() {
+        let dir = tempfile::tempdir().unwrap();
+        let trash_dir = dir.path().join("Trash");
+        ensure_trash(&trash_dir).unwrap();
+        fs::write(trash_dir.join("files/orphan.txt"), b"x").unwrap();
+        fs::create_dir(trash_dir.join("files/orphan-dir")).unwrap();
+        fs::write(
+            trash_dir.join("info/stale.trashinfo"),
+            "[Trash Info]\nPath=/x\n",
+        )
+        .unwrap();
+        fs::create_dir(trash_dir.join("expunged")).unwrap();
+        fs::write(trash_dir.join("expunged/old"), b"x").unwrap();
+        let dirs = [trash_dir.clone()];
+        assert_eq!(empty_dirs(&dirs).unwrap(), 0, "nothing was listed");
+        for sub in ["files", "info", "expunged"] {
+            assert!(
+                fs::read_dir(trash_dir.join(sub)).unwrap().next().is_none(),
+                "{sub} is empty"
+            );
+        }
     }
 
     #[test]
