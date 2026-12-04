@@ -327,7 +327,17 @@ mod tests {
     fn a_locker_that_signals_ready_counts_as_locked() {
         let dir = tempfile::tempdir().unwrap();
         let ready = script(dir.path(), "eval \"echo ok >&$2\"\nsleep 1");
-        assert!(start_own_locker(&ready));
+        // Executing a file another test thread's fork may still hold open for
+        // writing fails with ETXTBSY; that is the test's race, not the
+        // locker's, so give it a few tries.
+        let started = (0..20).any(|_| {
+            let up = start_own_locker(&ready);
+            if !up {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            up
+        });
+        assert!(started, "the locker never reported ready");
     }
 
     use super::*;
