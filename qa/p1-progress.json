@@ -147,6 +147,31 @@
       "summary": "committed at 38d96c3; single-agent verification",
       "updated_utc": "2026-10-30T06:21:37+00:00"
     },
+    "IBUS-01": {
+      "base_sha": "8d6f4de6c3b2d7c87b2dd33b0600f338608328c4",
+      "evidence": {
+        "checks": [
+          {
+            "artifact": ".work/p1/evidence/ibus01-unit.log",
+            "command": "cargo test -p slopos-ui --locked --features ibus",
+            "kind": "unit",
+            "result": "PASS",
+            "sha256": "0ca66af04de07fb4d5adf309a0c1fa82477df0dae032aacc5f965df4bd6d5771"
+          },
+          {
+            "artifact": ".work/p1/evidence/ibus01-runtime.log",
+            "command": "dbus-run-session cargo test -p slopos-ui --features ibus --test ibus_fake_daemon (fake IBus daemon over a private session bus; live ibus-daemon NOT_RUN)",
+            "kind": "runtime",
+            "result": "PASS",
+            "sha256": "81b51c6b7cdebc2f364e839486c78dc95d6ddd0cc8666a14e75a7b3e5a3905f4"
+          }
+        ],
+        "source_sha": "8d6f4de6c3b2d7c87b2dd33b0600f338608328c4"
+      },
+      "status": "VERIFIED",
+      "summary": "395 toolkit unit tests and 11 fake-daemon D-Bus tests; live ibus-daemon NOT_RUN",
+      "updated_utc": "2026-12-04T10:06:32+00:00"
+    },
     "IMAGE-01": {
       "base_sha": "67278b821c885688398b6b8a483778cf8a1d1605",
       "evidence": {
@@ -209,9 +234,9 @@
         ],
         "source_sha": "121dec24e76065256e86beb4f5275cf94417a4c7"
       },
-      "status": "VERIFIED",
-      "summary": "Unit, live Xvfb journey (9 PASS), visual review, package payload. Pan by drag and association via real xdg-open NOT_RUN",
-      "updated_utc": "2026-12-04T10:06:22+00:00"
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:06:23+00:00"
     },
     "MEDIA-01": {
       "base_sha": "d04b72e6da2f7bf2e34b3d6a4b60fd6fdfabba59",
@@ -275,9 +300,9 @@
         ],
         "source_sha": "121dec24e76065256e86beb4f5275cf94417a4c7"
       },
-      "status": "VERIFIED",
-      "summary": "Unit, live playback (7 PASS), visual review, package payload. Audio output and A/V sync with a sound device NOT_RUN",
-      "updated_utc": "2026-12-04T10:06:22+00:00"
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T10:06:23+00:00"
     },
     "P1-00": {
       "base_sha": "85035ffb2c957e200d19c9b6c874270779aaa2c8",
@@ -522,5 +547,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T10:06:22+00:00"
+  "updated_utc": "2026-12-04T10:06:32+00:00"
 }
