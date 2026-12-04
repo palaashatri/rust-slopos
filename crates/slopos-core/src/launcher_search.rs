@@ -507,6 +507,12 @@ impl Launcher {
             position + 1,
             self.hits.len()
         );
+        // Two files can share a name; the folder tells them apart.
+        if let Target::File { path } = &candidate.target {
+            if let Some(folder) = path.parent() {
+                label.push_str(&format!(", in {}", folder.display()));
+            }
+        }
         if let Target::Action(action) = &candidate.target {
             if action.requires_confirmation() {
                 label.push_str(", asks for confirmation");
@@ -781,6 +787,29 @@ mod tests {
             Some("Shut Down, Action, 2 of 2, asks for confirmation")
         );
         assert_eq!(launcher.accessible_label(2), None);
+        // Same file name in two folders: the labels differ by folder.
+        let files = Launcher::new(vec![
+            candidate(
+                "report.txt",
+                Target::File {
+                    path: "/home/u/Documents/report.txt".into(),
+                },
+            ),
+            candidate(
+                "report.txt",
+                Target::File {
+                    path: "/home/u/Downloads/report.txt".into(),
+                },
+            ),
+        ]);
+        assert_eq!(
+            files.accessible_label(0).as_deref(),
+            Some("report.txt, File, 1 of 2, in /home/u/Documents")
+        );
+        assert_eq!(
+            files.accessible_label(1).as_deref(),
+            Some("report.txt, File, 2 of 2, in /home/u/Downloads")
+        );
         launcher.set_query("zzz");
         assert_eq!(launcher.accessible_label(0), None);
     }

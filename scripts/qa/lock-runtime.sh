@@ -32,7 +32,6 @@ QA_USER=slopos-qa-lock
 GOOD='correct horse 9' BAD='wrong battery 7'
 WORK="$(mktemp -d)"
 chmod 755 "$WORK"
-export DISPLAY="${SLOPOS_LOCK_RUNTIME_DISPLAY:-:99}"
 FAILED=0
 XVFB= OPENBOX= LOCK= CREATED=
 cleanup() {
@@ -58,9 +57,8 @@ RUN="$WORK/run"; mkdir -p "$RUN"; chown "$QA_USER" "$RUN"; chmod 700 "$RUN"
 as_user() { setpriv --reuid="$UID_QA" --regid="$(id -g "$QA_USER")" --init-groups env \
   HOME="/home/$QA_USER" XDG_RUNTIME_DIR="$RUN" LC_ALL=C.UTF-8 DISPLAY="$DISPLAY" "$@"; }
 
-Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset -ac >"$WORK/xvfb.log" 2>&1 &
-XVFB=$!
-sleep 1
+. "$(dirname "$0")/xvfb-lib.sh"
+start_xvfb "$WORK/xvfb.log" -ac || exit 2
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1

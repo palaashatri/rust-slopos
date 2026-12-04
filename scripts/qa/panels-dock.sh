@@ -19,7 +19,6 @@ for tool in Xvfb openbox xdotool import; do
   command -v "$tool" >/dev/null || { echo "panels-dock: $tool is required" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
-export DISPLAY="${SLOPOS_PANELS_DOCK_DISPLAY:-:88}"
 export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" XDG_DATA_HOME="$WORK/home/.local/share"
 export XDG_RUNTIME_DIR="$WORK/run" LC_ALL=C.UTF-8
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
@@ -37,9 +36,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
-Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset >"$WORK/xvfb.log" 2>&1 &
-XVFB=$!
-sleep 1
+. "$(dirname "$0")/xvfb-lib.sh"
+start_xvfb "$WORK/xvfb.log" || exit 2
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1

@@ -82,10 +82,14 @@ kill -0 "$APP" 2>/dev/null
 check "the app is running with 9000 entries listed" $?
 # Move through the list: the window must repaint (it is not stuck).
 xdotool mousemove --window "$win" 400 300 click 1
+sleep 1
+# The baseline is taken after the click has settled, so a row-selection
+# repaint cannot stand in for the scroll.
+shot big-clicked
 xdotool key End
 sleep 1.5
 shot big-end
-differs "$WORK/big-top.png" "$WORK/big-end.png"
+differs "$WORK/big-clicked.png" "$WORK/big-end.png"
 check "End scrolls the 9000-row list (the window repaints)" $?
 
 # Network address: Ctrl+L focuses the location bar.

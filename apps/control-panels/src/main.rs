@@ -1367,11 +1367,19 @@ impl ControlPanels {
         };
         match display::save_scales(&path, &scales) {
             Ok(()) => {
+                // Apps follow one factor, that of the main display.
+                let session = scales.session.unwrap_or(applies);
                 self.scales = scales;
                 self.sync_displays();
-                self.notice(format!(
-                    "{name}: UI scale {applies}×, kept. Apps started after the next login use it."
-                ));
+                self.notice(if applies == session {
+                    format!(
+                        "{name}: UI scale {applies}×, kept. Apps started after the next login use it."
+                    )
+                } else {
+                    format!(
+                        "{name}: UI scale {applies}× kept. Apps follow the main display's {session}×."
+                    )
+                });
             }
             Err(error) => self.fail(format!("Couldn't keep the UI scale: {error}")),
         }
@@ -3192,7 +3200,10 @@ fn apply_saved_scale() -> Result<(), String> {
     let client = display::DisplayClient::connect().map_err(|e| e.to_string())?;
     let snapshot = client.snapshot().map_err(|e| e.to_string())?;
     let factor = display::session_scale(&snapshot, &scales);
-    if scales.session == Some(factor) || (scales.outputs.is_empty() && scales.session.is_none()) {
+    // Even with nothing chosen: the panel shows Automatic as a factor, so
+    // apps must start at it. A scale set in the environment still wins, in
+    // the session that exports this.
+    if scales.session == Some(factor) {
         return Ok(());
     }
     scales.session = Some(factor);

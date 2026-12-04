@@ -23,7 +23,6 @@ for tool in Xvfb openbox xdotool import compare; do
   command -v "$tool" >/dev/null || { echo "files-signin: $tool is required" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
-export DISPLAY="${SLOPOS_SIGNIN_RUNTIME_DISPLAY:-:98}"
 export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" XDG_DATA_HOME="$WORK/home/.local/share"
 export XDG_RUNTIME_DIR="$WORK/run" XDG_CACHE_HOME="$WORK/home/.cache" LC_ALL=C.UTF-8
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$WORK/bin"
@@ -39,12 +38,12 @@ case "$1" in
     if [ "$u:$p" = "alice:s3cret" ]; then : >"$FAKE_MOUNTED"; exit 0; fi
     echo "Failed to mount: Logon failure: bad password" >&2; exit 2 ;;
   list)
-    if [ -e "$FAKE_MOUNTED" ]; then echo Holiday.jpg; echo Notes.txt; echo Budget.ods; exit 0; fi
+    if [ -e "$FAKE_MOUNTED" ]; then : >"$FAKE_LISTED"; echo Holiday.jpg; echo Notes.txt; echo Budget.ods; exit 0; fi
     echo "Failed to list: Permission denied" >&2; exit 1 ;;
 esac
 FAKE
 chmod +x "$WORK/bin/gio"
-export FAKE_ARGS="$WORK/args" FAKE_MOUNTED="$WORK/mounted"
+export FAKE_ARGS="$WORK/args" FAKE_MOUNTED="$WORK/mounted" FAKE_LISTED="$WORK/listed"
 export PATH="$WORK/bin:$PATH"
 FAILED=0
 XVFB= OPENBOX= APP=
@@ -60,9 +59,8 @@ trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
 differs() { local px; px=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*'); [ "${px:-0}" -gt 200 ]; }
 
-Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset >"$WORK/xvfb.log" 2>&1 &
-XVFB=$!
-sleep 1
+. "$(dirname "$0")/xvfb-lib.sh"
+start_xvfb "$WORK/xvfb.log" || exit 2
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
@@ -107,6 +105,8 @@ differs "$WORK/rejected.png" "$WORK/listed.png"
 check "the right password lists the share" $?
 [ -e "$FAKE_MOUNTED" ]
 check "the provider was signed in (mount accepted alice/s3cret)" $?
+[ -e "$FAKE_LISTED" ]
+check "Files asked the provider to list the share after signing in" $?
 grep -q "s3cret\|wrong" "$FAKE_ARGS"
 [ $? -ne 0 ]
 check "no password was passed on a command line" $?

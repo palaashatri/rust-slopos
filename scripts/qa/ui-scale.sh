@@ -20,7 +20,6 @@ for tool in Xvfb openbox xdotool import; do
   command -v "$tool" >/dev/null || { echo "ui-scale: $tool is required" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
-export DISPLAY="${SLOPOS_SCALE_RUNTIME_DISPLAY:-:96}"
 export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" XDG_DATA_HOME="$WORK/home/.local/share"
 export XDG_RUNTIME_DIR="$WORK/run" LC_ALL=C.UTF-8
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
@@ -39,9 +38,8 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
 
-Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset >"$WORK/xvfb.log" 2>&1 &
-XVFB=$!
-sleep 1
+. "$(dirname "$0")/xvfb-lib.sh"
+start_xvfb "$WORK/xvfb.log" || exit 2
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
@@ -83,6 +81,7 @@ check "--apply-scale (the login step) succeeds" $?
 grep -q "^session=2" "$CONF" 2>/dev/null
 check "--apply-scale keeps session=2 for the same monitor" $?
 start_panel
+check "Control Panels opens again after the scale was kept" "$([ -n "$win" ]; echo $?)"
 shot display-restarted
 grep -q panicked "$WORK/app.log"
 [ $? -ne 0 ]
