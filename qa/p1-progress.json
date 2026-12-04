@@ -367,9 +367,9 @@
         ],
         "source_sha": "603ae6e5db6185ed2accd3028655c977ddea7af8"
       },
-      "status": "VERIFIED",
-      "summary": "Unit tests incl. fractional scale; data-views fixture visual references",
-      "updated_utc": "2026-12-04T09:47:19+00:00"
+      "status": "INTEGRATED",
+      "summary": "Evidence commit is an ancestor of the integration branch",
+      "updated_utc": "2026-12-04T09:47:20+00:00"
     },
     "UI-01": {
       "base_sha": "e548e82565aefb2827d9212bb154a533925647ea",
@@ -440,5 +440,5 @@
       "updated_utc": "2026-10-30T06:02:48+00:00"
     }
   },
-  "updated_utc": "2026-12-04T09:47:19+00:00"
+  "updated_utc": "2026-12-04T09:47:20+00:00"
 }
