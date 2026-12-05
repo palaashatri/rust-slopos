@@ -164,7 +164,7 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
     // even where inotify is unavailable.
     let probe = spawn_trash_probe(sender.clone(), wake.clone());
     if let Some(probe) = &probe {
-        let _ = probe.send(());
+        let _ = probe.try_send(());
     }
     let _ = thread::Builder::new()
         .name("desktop-items".into())
@@ -238,7 +238,8 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
                 }
                 wake();
                 if let Some(probe) = &probe {
-                    let _ = probe.send(());
+                    // A full channel means a probe is already pending.
+                    let _ = probe.try_send(());
                 }
             }
         });
@@ -248,8 +249,12 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
 /// anything. Each request on the returned channel triggers one probe; requests
 /// that arrive meanwhile are folded into the next. The answer is reported
 /// only when it changes.
-fn spawn_trash_probe(sender: Sender<Change>, wake: Wake) -> Option<Sender<()>> {
-    let (requests, requested) = std::sync::mpsc::channel::<()>();
+fn spawn_trash_probe(
+    sender: Sender<Change>,
+    wake: Wake,
+) -> Option<std::sync::mpsc::SyncSender<()>> {
+    // Capacity one: while a probe runs, at most one follow-up is kept.
+    let (requests, requested) = std::sync::mpsc::sync_channel::<()>(1);
     thread::Builder::new()
         .name("desktop-trash".into())
         .spawn(move || {
