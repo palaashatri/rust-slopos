@@ -61,7 +61,13 @@ donors may serve users until equivalent native replacements are proven,
 but P1 release requires replacing the first-party GTK UI in the chosen
 core app/shell surfaces.
 
-## Status on PR #37 (2026-11-07)
+## Status on PR #37 (2026-11-07) — historical snapshot
+
+> Dated snapshot, kept for the record. Several items below have since been
+> built (Files drag and drop, icon view, thumbnails, properties and volumes;
+> Image Viewer formats beyond PNG/SVG; Dock keyboard; inotify brightness;
+> a Calamares installer config). Read [architecture.md](architecture.md) and
+> the ledger for the current state.
 
 Evidence for each item is in [the ledger](contract/ledger.md): rows
 DOCK-AUTOHIDE, VOLUME-MIXER, REVIEW-37 and PR37-REVIEW-THREADS.
@@ -130,12 +136,12 @@ Only each dependent native widget/screen waits for its shared control.
 | Application | Current status at this planning revision | First shippable gate |
 |---|---|---|
 | Calculator | Existing functional Rust toolkit app | Regression smoke and packaging |
-| Image Viewer | PNG/SVG proof app plus desktop/package entries added to integration PR; end-to-end QA pending | JPEG and typical formats, limits, open/navigation, packaged binary |
+| Image Viewer | Native app: PNG, SVG, JPEG, GIF, BMP, WebP and TIFF; no ICC colour handling; end-to-end installed QA pending | JPEG and typical formats, limits, open/navigation, packaged binary |
 | Files | Read-only, toolkit-native Files bootstrap proposed in PR #35; PCManFM remains donor | Complete safe copy/move/rename/Trash, dialogs, massive dirs, real installed QA |
-| Media | Planned | Real playback/decode, subtitle/timing, errors and platform codec licensing |
-| Control Panels | Legacy GTK settings | Real native panels for core providers |
-| Software | Legacy GTK catalogue | Native UI and trusted install lifecycle |
-| Shell widgets | Legacy GTK pieces and some Rust Dock | Shared UI, provider-backed status, OSD and native overlay interactions |
+| Media | Native app with playback, seek, volume and subtitles; A/V sync and the media-backend gate are not evidenced | Real playback/decode, subtitle/timing, errors and platform codec licensing |
+| Control Panels | Native panels (11); network-secret and BlueZ pairing agents not running; hardware NOT_RUN | Real native panels for core providers |
+| Software | Native app; no production catalogue or publisher key; live install NOT_RUN | Native UI and trusted install lifecycle |
+| Shell widgets | Native top bar, popovers, OSDs and Dock; headless-tested, hardware NOT_RUN | Shared UI, provider-backed status, OSD and native overlay interactions |
 
 ### Testing matrix
 
