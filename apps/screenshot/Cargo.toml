@@ -10,6 +10,7 @@ slopos-core = { path = "../../crates/slopos-core" }
 slopos-ui = { path = "../../crates/slopos-ui" }
 accesskit = { workspace = true }
 env_logger = { workspace = true }
+libc = { workspace = true }
 thiserror = { workspace = true }
 x11rb = { workspace = true }
 # PNG encoding only; the same decoder set and lockfile entry as the Image Viewer.

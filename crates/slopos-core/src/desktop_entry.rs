@@ -2,7 +2,7 @@
 //! shell-free `Exec` tokenizer.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,11 +28,13 @@ impl DesktopApp {
     /// The command line that opens `files` with this application, following
     /// the `Exec` field codes: `%f`/`%u` take the first file, `%F`/`%U` all of
     /// them. Without a file field code the files are appended. No shell is
-    /// involved, so names with spaces or quotes stay single arguments.
-    pub fn command_for(&self, files: &[&Path]) -> Option<Vec<String>> {
-        let names: Vec<String> = files
+    /// involved, so names with spaces or quotes stay single arguments. File
+    /// names are passed as the bytes they have on disk, so a name that is not
+    /// valid UTF-8 reaches the program unchanged.
+    pub fn command_for(&self, files: &[&Path]) -> Option<Vec<OsString>> {
+        let names: Vec<OsString> = files
             .iter()
-            .map(|path| path.to_string_lossy().into_owned())
+            .map(|path| path.as_os_str().to_owned())
             .collect();
         let mut used = false;
         let mut argv = Vec::new();
@@ -49,7 +51,7 @@ impl DesktopApp {
                 _ => {
                     let expanded = expand_field_codes(&token)?;
                     if !expanded.is_empty() {
-                        argv.push(expanded);
+                        argv.push(OsString::from(expanded));
                     }
                 }
             }
