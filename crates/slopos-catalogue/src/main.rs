@@ -271,10 +271,11 @@ fn render_apps(
     list.show_all();
 }
 
-fn spawn_app(id: &str) -> std::io::Result<std::process::Child> {
+fn spawn_app(id: &str) -> Result<u32, String> {
     let appimage_path = get_appimage_path(id);
     if appimage_path.is_file() {
-        return std::process::Command::new(appimage_path).spawn();
+        let path = appimage_path.to_str().ok_or("AppImage path is not UTF-8")?;
+        return slopos_core::process::launch(path, &[]);
     }
     let launch_cmd = match id {
         "firefox" | "firefox-esr" => "start-slopos-browser",
@@ -295,7 +296,7 @@ fn spawn_app(id: &str) -> std::io::Result<std::process::Child> {
         }
         other => other,
     };
-    std::process::Command::new(launch_cmd).spawn()
+    slopos_core::process::launch(launch_cmd, &[])
 }
 
 fn load_catalogue_icon(icon_name: &str) -> Image {

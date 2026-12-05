@@ -257,6 +257,40 @@ pub const TERMINALS: &[(&str, &[&str])] = &[
     ("xterm", &[]),
 ];
 
+/// The arguments that make terminal emulator `terminal` run `argv` instead of
+/// a shell, or `None` when it cannot: `slopos-terminal` takes no command, and
+/// an unknown emulator's flag is not guessed.
+pub fn terminal_run_args(terminal: &str, argv: &[String]) -> Option<Vec<String>> {
+    let flag = match terminal {
+        "xfce4-terminal" => "-x",
+        "gnome-terminal" => "--",
+        "x-terminal-emulator" | "xterm" | "konsole" | "lxterminal" | "alacritty" => "-e",
+        "kitty" => return Some(argv.to_vec()),
+        _ => return None,
+    };
+    let mut args = vec![flag.to_string()];
+    args.extend(argv.iter().cloned());
+    Some(args)
+}
+
+/// Start `argv` inside the first installed terminal emulator that can run a
+/// command. Returns an error naming the problem when there is none.
+pub fn launch_in_terminal(argv: &[String]) -> Result<u32, String> {
+    if argv.is_empty() {
+        return Err("application has no executable".into());
+    }
+    for (terminal, _) in TERMINALS {
+        let Some(args) = terminal_run_args(terminal, argv) else {
+            continue;
+        };
+        if let Some(path) = resolve_program(terminal) {
+            return spawn_detached(&path, &args)
+                .map_err(|error| format!("could not start {terminal}: {error}"));
+        }
+    }
+    Err("no installed terminal emulator can run a command".into())
+}
+
 /// Plain-text editors in preference order.
 pub const TEXT_EDITORS: &[(&str, &[&str])] = &[
     ("mousepad", &[]),
@@ -271,6 +305,32 @@ pub const TEXT_EDITORS: &[(&str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn terminal_run_args_use_each_emulators_own_command_flag() {
+        let argv = vec!["htop".to_string(), "-d".to_string()];
+        assert_eq!(
+            super::terminal_run_args("xfce4-terminal", &argv).unwrap(),
+            ["-x", "htop", "-d"]
+        );
+        assert_eq!(
+            super::terminal_run_args("gnome-terminal", &argv).unwrap(),
+            ["--", "htop", "-d"]
+        );
+        assert_eq!(
+            super::terminal_run_args("xterm", &argv).unwrap(),
+            ["-e", "htop", "-d"]
+        );
+        assert_eq!(super::terminal_run_args("kitty", &argv).unwrap(), argv);
+        // slopos-terminal takes no command, and an unknown one is not guessed.
+        assert!(super::terminal_run_args("slopos-terminal", &argv).is_none());
+        assert!(super::terminal_run_args("mystery-term", &argv).is_none());
+    }
+
+    #[test]
+    fn launching_in_a_terminal_needs_a_command() {
+        assert!(super::launch_in_terminal(&[]).is_err());
+    }
+
     #[test]
     fn a_path_that_is_not_utf8_reaches_the_program_unchanged() {
         use std::os::unix::ffi::OsStrExt;
