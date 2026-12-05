@@ -160,6 +160,7 @@ squashfs_keeps_boot() {
 polkit_rule_scoped() {
   [[ -f "$RULE" ]] &&
     grep -qF 'action.lookup("program") == "/usr/bin/calamares"' "$RULE" &&
+    grep -qF 'action.id == "com.github.calamares.calamares.pkexec.run"' "$RULE" &&
     grep -qF 'subject.user == "slopos"' "$RULE" &&
     grep -qF 'subject.local && subject.active' "$RULE" &&
     grep -qF 'polkit.Result.YES' "$RULE" &&

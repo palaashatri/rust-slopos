@@ -4,8 +4,13 @@
 // "Install SLOPOS-I" launcher (pkexec /usr/bin/calamares) start. The installed
 // system must not keep it: strip-live-system.sh removes this file.
 polkit.addRule(function (action, subject) {
-    if (action.id == "org.freedesktop.policykit.exec" &&
-        action.lookup("program") == "/usr/bin/calamares" &&
+    // Calamares ships its own polkit action for pkexec, so that is the id
+    // pkexec asks about; the generic exec action is kept for a build that
+    // does not install that policy file.
+    var calamares = action.id == "com.github.calamares.calamares.pkexec.run" ||
+        (action.id == "org.freedesktop.policykit.exec" &&
+         action.lookup("program") == "/usr/bin/calamares");
+    if (calamares &&
         subject.user == "slopos" &&
         subject.local && subject.active) {
         return polkit.Result.YES;
