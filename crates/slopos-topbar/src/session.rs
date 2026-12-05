@@ -139,43 +139,53 @@ fn start_locker(
     monitor.is_ok()
 }
 
-/// Lock the session using freedesktop/GNOME screensaver D-Bus APIs or verified system lockers.
+/// Lock the session using SLOPOS's own locker, then the freedesktop/GNOME
+/// screensaver D-Bus APIs, then verified system lockers.
 /// Returns true if an active locking mechanism was successfully invoked.
 pub fn lock_screen() -> bool {
-    // 0. SLOPOS's own locker (PAM, X grabs, logind Unlock).
-    if let Some(path) = own_locker_available() {
-        if start_own_locker(&path) {
-            return true;
-        }
+    lock_in_order(
+        || own_locker_available().is_some_and(|path| start_own_locker(&path)),
+        |name, path, interface| lock_via_dbus(name, path, interface, "Lock"),
+        || try_commands(CONCRETE_LOCKER_COMMANDS),
+    )
+}
+
+/// The order of the locking steps, with each step a parameter so that a test
+/// can record which ran: the own locker first, an accepted start stops there,
+/// then the D-Bus screensavers, then the standalone programs.
+fn lock_in_order(
+    own: impl FnOnce() -> bool,
+    mut dbus: impl FnMut(&str, &str, &str) -> bool,
+    concrete: impl FnOnce() -> bool,
+) -> bool {
+    if own() {
+        return true;
     }
-    lock_fallbacks()
+    if dbus(
+        "org.freedesktop.ScreenSaver",
+        "/org/freedesktop/ScreenSaver",
+        "org.freedesktop.ScreenSaver",
+    ) {
+        return true;
+    }
+    if dbus(
+        "org.gnome.ScreenSaver",
+        "/org/gnome/ScreenSaver",
+        "org.gnome.ScreenSaver",
+    ) {
+        return true;
+    }
+    concrete()
 }
 
 /// The lockers other than SLOPOS's own: the D-Bus screensaver interfaces, then
 /// verified standalone programs.
 fn lock_fallbacks() -> bool {
-    // 1. Try freedesktop screensaver D-Bus interface
-    if lock_via_dbus(
-        "org.freedesktop.ScreenSaver",
-        "/org/freedesktop/ScreenSaver",
-        "org.freedesktop.ScreenSaver",
-        "Lock",
-    ) {
-        return true;
-    }
-
-    // 2. Try GNOME screensaver D-Bus interface
-    if lock_via_dbus(
-        "org.gnome.ScreenSaver",
-        "/org/gnome/ScreenSaver",
-        "org.gnome.ScreenSaver",
-        "Lock",
-    ) {
-        return true;
-    }
-
-    // 3. Try verified standalone locker binaries
-    try_commands(CONCRETE_LOCKER_COMMANDS)
+    lock_in_order(
+        || false,
+        |name, path, interface| lock_via_dbus(name, path, interface, "Lock"),
+        || try_commands(CONCRETE_LOCKER_COMMANDS),
+    )
 }
 
 /// Determine whether a functional screen locker is actually present and callable.
@@ -437,6 +447,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_locking_steps_run_in_order_and_stop_at_the_first_that_works() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let run = |own: bool, bus: &[&str], concrete: bool| {
+            calls.borrow_mut().clear();
+            let result = lock_in_order(
+                || {
+                    calls.borrow_mut().push("own".to_string());
+                    own
+                },
+                |name, _, _| {
+                    calls.borrow_mut().push(name.to_string());
+                    bus.contains(&name)
+                },
+                || {
+                    calls.borrow_mut().push("concrete".to_string());
+                    concrete
+                },
+            );
+            (result, calls.borrow().clone())
+        };
+        assert_eq!(run(true, &[], false), (true, vec!["own".into()]));
+        assert_eq!(
+            run(false, &["org.freedesktop.ScreenSaver"], false),
+            (
+                true,
+                vec!["own".into(), "org.freedesktop.ScreenSaver".into()]
+            )
+        );
+        assert_eq!(
+            run(false, &[], true),
+            (
+                true,
+                vec![
+                    "own".into(),
+                    "org.freedesktop.ScreenSaver".into(),
+                    "org.gnome.ScreenSaver".into(),
+                    "concrete".into()
+                ]
+            )
+        );
+        assert!(!run(false, &[], false).0);
+    }
 
     #[test]
     fn the_own_locker_counts_only_with_its_pam_file() {

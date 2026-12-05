@@ -326,6 +326,18 @@ pub fn run<A: App>(
     if options.kind == WindowKind::Lock {
         // Requests are handled in order, so the grabs see the mapped window.
         grab_for_lock(&conn, window)?;
+        // A compositor makes the server report a covered window as unobscured,
+        // so visibility alone is not enough. Any other window that appears or
+        // is restacked at the root is also a reason to come back on top.
+        conn.change_window_attributes(
+            screen.root,
+            &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(
+                conn.get_window_attributes(screen.root)?
+                    .reply()?
+                    .your_event_mask
+                    | EventMask::SUBSTRUCTURE_NOTIFY,
+            ),
+        )?;
     }
     conn.flush()?;
 
@@ -725,6 +737,28 @@ pub fn run<A: App>(
                     )?;
                     conn.flush()?;
                 }
+                XEvent::MapNotify(map)
+                    if map.window != window && lock_must_rise_for_sibling(options.kind, true) =>
+                {
+                    conn.configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    )?;
+                    conn.flush()?;
+                }
+                XEvent::ConfigureNotify(configure)
+                    if configure.window != window
+                        && configure.event == screen.root
+                        && lock_must_rise_for_sibling(options.kind, true) =>
+                {
+                    conn.configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    )?;
+                    conn.flush()?;
+                }
                 XEvent::Expose(expose) if expose.count == 0 && expose.window == window => {
                     // The server may have dropped the window's pixels: resend all of them.
                     presenter.invalidate();
@@ -1023,6 +1057,13 @@ struct Popup {
 /// make a notification or popup mapped after it impossible.
 fn lock_must_rise(kind: WindowKind, obscured: bool) -> bool {
     kind == WindowKind::Lock && obscured
+}
+
+/// Another window mapped or restacked at the root: a lock window rises above
+/// it, which keeps it on top where a compositor hides obscuration from the
+/// visibility event.
+fn lock_must_rise_for_sibling(kind: WindowKind, other_window: bool) -> bool {
+    kind == WindowKind::Lock && other_window
 }
 
 /// The window an input or expose event is addressed to.
@@ -2048,6 +2089,8 @@ mod tests {
         assert!(!lock_must_rise(WindowKind::Lock, false));
         assert!(!lock_must_rise(WindowKind::Normal, true));
         assert!(!lock_must_rise(WindowKind::Desktop, true));
+        assert!(lock_must_rise_for_sibling(WindowKind::Lock, true));
+        assert!(!lock_must_rise_for_sibling(WindowKind::Normal, true));
     }
 
     fn modifier_mapping(keycodes: &[u8]) -> GetModifierMappingReply {
