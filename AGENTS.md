@@ -164,8 +164,8 @@ custom compositor, or unapproved GPU backend work may displace these.
 
 The existing SLOPOS Design Bible lives at
 [docs/contract/02-design.md](docs/contract/02-design.md) §5.2. Do not
-create an inconsistent duplicate. The integrated image viewer is an
-initial **PNG/SVG proof app**, not a complete photo browser or package-ready
+create an inconsistent duplicate. The integrated image viewer decodes PNG, SVG, JPEG, GIF, BMP, WebP and TIFF but is
+not a complete photo browser (no ICC colour handling) or package-ready
 production release. App workers must extend verified functionality, not
 promote proof UI to done status. The current compiler/test gates remain
 mandatory and run in the designated VM or CI.
@@ -183,8 +183,7 @@ revive the historical compositor during P1.
 `apps/files` (PR #35's model plus the FILES-02 operations, Trash and
 menus on the shared `slopos-ui::controls::list::ListView`) is the Files
 baseline. **Do not start Files from scratch.** Remaining work extends it:
-pagination over 8192 rows, drag and drop, icon view, thumbnails,
-properties and removable volumes. Follow
+removable-volume mount and eject, and installed-package VM acceptance. Follow
 [docs/p1-files-live-qa.md](docs/p1-files-live-qa.md) for required VM
 interaction and screenshot evidence; do not call Files shipped until those
 and the full P1 file operations pass. Preserve the PCManFM donor until
