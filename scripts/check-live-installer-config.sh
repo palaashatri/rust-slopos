@@ -174,10 +174,11 @@ live_image_has_dictionary() {
 }
 
 partition_layout_has_root() {
-  local f="$INSTALLER/modules/partition.conf"
-  [[ -f "$f" ]] &&
-    grep -qE '^partitionLayout:' "$f" &&
-    grep -qF 'mountPoint: "/"' "$f"
+  local f="$INSTALLER/modules/partition.conf" code
+  [[ -f "$f" ]] || return 1
+  code="$(grep -vE '^[[:space:]]*#' "$f")"  # comments never count
+  grep -qxE 'partitionLayout:[[:space:]]*' <<<"$code" &&   # not "[]" or inline
+    grep -qE '^[[:space:]]+mountPoint:[[:space:]]*"/"[[:space:]]*$' <<<"$code"
 }
 
 polkit_user_matches_live_user() {  # the rule's subject.user is the casper live user
