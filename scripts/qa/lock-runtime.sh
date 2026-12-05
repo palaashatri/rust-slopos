@@ -106,6 +106,13 @@ printf '%s\n' "$children" | grep -q ' 300x120+200+200'
 check "the covering window is mapped (${cover_win:-none})" $?
 [ -n "$lock_win" ] && [ "$((top))" -eq "$((lock_win))" ]
 check "a window mapped after the lock does not stay above it (top ${top:-none}, lock ${lock_win:-none})" $?
+# The same fact as pixels: the covering window is solid red, so the screen
+# where it sits must not be red while the lock is up.
+import -window root "$WORK/covered.png"
+cover_pixel=$(convert "$WORK/covered.png" -format '%[hex:u.p{350,260}]' info: 2>/dev/null)
+[ -n "$cover_pixel" ] && [ "$cover_pixel" != "FF0000" ]
+check "the screen where the covering window sits is not its colour (${cover_pixel:-unread})" $?
+[ -n "$OUT" ] && cp "$WORK/covered.png" "$OUT/lock-covered.png"
 kill "$COVER" 2>/dev/null
 sleep 0.5
 xdotool type --delay 40 "$BAD"
