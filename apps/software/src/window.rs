@@ -1092,16 +1092,20 @@ impl SoftwareApp {
             return true;
         }
         let label = self.active_label();
+        let caveat = format_for(self.active, &self.environment.machine)
+            .and_then(Format::caveat)
+            .map(|text| format!(" {text}"))
+            .unwrap_or_default();
         match result {
             Ok((packages, total)) => {
                 self.backend_rows = packages.iter().map(package_row).collect();
                 let shown = self.backend_rows.len();
                 self.notice(if total == 0 {
-                    format!("No packages match {} in {label}.", job.query)
+                    format!("No packages match {} in {label}.{caveat}", job.query)
                 } else if total > shown {
-                    format!("{total} matches in {label}; showing the first {shown}.")
+                    format!("{total} matches in {label}; showing the first {shown}.{caveat}")
                 } else {
-                    format!("{total} matches in {label}.")
+                    format!("{total} matches in {label}.{caveat}")
                 });
                 self.listing = Listing::Found {
                     query: job.query,
@@ -2817,6 +2821,11 @@ mod tests {
         assert_eq!(app.rows.len(), 2);
         assert_eq!(app.selected().unwrap().name, "zstd");
         assert!(!app.primary.enabled, "no install without pkexec");
+        assert!(
+            app.status.contains("2 matches") && !app.status.contains("not been checked"),
+            "apt's layout is verified, so its results carry no caveat: {}",
+            app.status
+        );
 
         // Enter names the missing tool instead of installing.
         app.event(&key_event(Key::Enter), &mut control);
@@ -3869,6 +3878,28 @@ mod tests {
             app.status
         );
         assert!(!app.config.flatpak);
+    }
+
+    #[test]
+    fn results_from_a_source_whose_layout_is_unverified_say_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(
+            dir.path(),
+            &["apt-cache", "pkexec", "snap"],
+            zstd_commands(unused_install()),
+        );
+        app.set_option(Source::Snap, true);
+        app.select_tab(Source::Snap);
+        assert_eq!(app.active, Source::Snap, "{}", app.status);
+        // The fake runner answers with apt-style lines, which the Snap parser
+        // does not list; the line still carries the caveat.
+        search_for(&mut app, "zstd");
+        wait_for_work(&mut app);
+        assert!(
+            app.status.contains("not been checked on a live system"),
+            "{}",
+            app.status
+        );
     }
 
     #[test]

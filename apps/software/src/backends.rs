@@ -43,6 +43,40 @@ pub enum Format {
     Snap,
 }
 
+/// How far a parser's input layout has been checked against the real tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verification {
+    /// The layout is pinned by output captured from the tool (see the
+    /// fixture named in the tests), run on the date and version given.
+    Captured(&'static str),
+    /// The layout is written from the tool's documentation or from memory and
+    /// has not been compared with a live install. The Software window says so.
+    Unverified,
+}
+
+impl Format {
+    /// What is known about this parser's input. Update this only together
+    /// with a captured fixture and its test.
+    pub fn verification(self) -> Verification {
+        match self {
+            Format::Apt => Verification::Captured("apt 2.8.3, Ubuntu 24.04"),
+            Format::Dnf | Format::Pacman | Format::Flatpak | Format::Snap => {
+                Verification::Unverified
+            }
+        }
+    }
+
+    /// A short note for the results line when the layout is not verified.
+    pub fn caveat(self) -> Option<&'static str> {
+        match self.verification() {
+            Verification::Captured(_) => None,
+            Verification::Unverified => Some(
+                "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.",
+            ),
+        }
+    }
+}
+
 /// A search ready to run: the program name (looked up on `PATH`) and its
 /// arguments. The query is one argument, never passed through a shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,8 +203,9 @@ pub fn parse_apt(text: &str) -> Vec<Package> {
 }
 
 /// `name.arch : summary` under optional `===` headings (`dnf search`).
-/// This format is written from the tool's documented output, not captured
-/// from a Fedora system; the parser skips any line it does not recognise.
+/// Not verified: written from the tool's documented output, not captured from
+/// a Fedora system (see [`Format::verification`]); the parser skips any line
+/// it does not recognise.
 pub fn parse_dnf(text: &str) -> Vec<Package> {
     const ARCHES: [&str; 6] = [".x86_64", ".aarch64", ".noarch", ".i686", ".i386", ".src"];
     text.lines()
@@ -221,8 +256,8 @@ pub fn parse_pacman(text: &str) -> Vec<Package> {
 
 /// Tab-separated `application`, `name`, `description`, `version` columns, as
 /// requested by `--columns`. An `Application ID` heading line is skipped.
-/// This layout is a guess at what `flatpak search --columns` prints; it has
-/// not been checked against a live Flatpak install.
+/// Not verified: no Flatpak was available to capture `flatpak search --columns`
+/// output (see [`Format::verification`]); the window labels these results.
 pub fn parse_flatpak(text: &str) -> Vec<Package> {
     text.lines()
         .filter_map(|line| {
@@ -309,17 +344,11 @@ fn package(name: &str, version: &str, summary: &str, origin: &str) -> Package {
 mod tests {
     use super::*;
 
-    /// Captured from `LC_ALL=C apt-cache search zstd` on Ubuntu 24.04 (first lines).
-    const APT: &str = "\
-libzstd-dev - fast lossless compression algorithm -- development files
-libzstd1 - fast lossless compression algorithm
-zstd - fast lossless compression algorithm -- CLI tool
-librust-async-compression-dev - Adaptor between compression crates and Rust's async types - Rust source code
-just a line with no separator
- - no name
-";
+    /// Captured with `LC_ALL=C apt-cache search --names-only` on Ubuntu 24.04
+    /// (apt 2.8.3), sorted; see `tests/fixtures/apt-cache-search-zstd.txt`.
+    const APT: &str = include_str!("../tests/fixtures/apt-cache-search-zstd.txt");
 
-    /// Representative `pacman -Ss` output (repo/name version, indented summary).
+    /// Unverified: written to match `pacman -Ss`'s documented layout, not captured (repo/name version, indented summary).
     const PACMAN: &str = "\
 core/firefox 131.0-1 [installed]
     Standalone web browser from mozilla.org
@@ -330,7 +359,7 @@ extra/firefox-i18n-de 131.0-1
     German language pack for Firefox
 ";
 
-    /// Representative AUR helper output: same layout, `aur/` repository.
+    /// Unverified: AUR helper output as documented: same layout, `aur/` repository.
     const AUR: &str = "\
 aur/zen-browser-bin 1.0.1b-1 (+12 0.84)
     Experience calm and beauty while browsing the web
@@ -338,7 +367,7 @@ aur/librewolf-bin 130.0.1-1 (+40 1.20) [installed]
     Community-maintained fork of Firefox
 ";
 
-    /// Representative `dnf search` output, with headings and a wrapped header line.
+    /// Unverified: `dnf search` output as documented, with headings and a wrapped header line.
     const DNF: &str = "\
 Last metadata expiration check: 0:12:33 ago on Mon 02 Nov 2026 10:00:00 AM UTC.
 === Name Exactly Matched: firefox ===
@@ -348,7 +377,7 @@ gnome-web.x86_64 : Web browser for GNOME : a second colon
 python3.12.noarch : Interpreter with a dot in the name
 ";
 
-    /// Representative `flatpak search --columns` output (tab-separated).
+    /// Unverified: `flatpak search --columns` output as understood from its manual (tab-separated).
     const FLATPAK: &str = "\
 Application ID\tName\tDescription\tVersion
 org.mozilla.firefox\tFirefox\tWeb browser by Mozilla\t131.0
@@ -356,7 +385,7 @@ org.gnome.Calculator\tCalculator\tPerform arithmetic\t
 \tNo name\tdropped because the id is empty\t
 ";
 
-    /// Representative `snap find` output: aligned columns with a check mark.
+    /// Unverified: `snap find` output as understood from its manual: aligned columns with a check mark.
     const SNAP: &str = "\
 Name       Version     Publisher      Notes  Summary
 firefox    131.0-1     mozilla✓       -      Mozilla's Firefox web browser
@@ -367,21 +396,71 @@ vlc        3.0.21      videolan✓      -      Media player
     #[test]
     fn apt_parser_reads_name_and_summary() {
         let packages = parse_apt(APT);
-        assert_eq!(packages.len(), 4);
-        assert_eq!(packages[0].name, "libzstd-dev");
+        assert_eq!(packages.len(), 5);
+        assert_eq!(packages[0].name, "guile-zstd");
+        assert_eq!(packages[2].name, "libzstd-dev");
         assert_eq!(
-            packages[0].summary,
+            packages[2].summary,
             "fast lossless compression algorithm -- development files"
         );
-        assert_eq!(packages[2].id, "zstd");
+        assert_eq!(packages[4].id, "zstd");
         // Only the first " - " separates name from summary.
         assert_eq!(
-            packages[3].summary,
+            packages[1].summary,
             "Adaptor between compression crates and Rust's async types - Rust source code"
         );
         assert!(packages
             .iter()
             .all(|p| p.version.is_empty() && p.origin == "apt"));
+    }
+
+    #[test]
+    fn apt_parser_skips_lines_that_are_not_packages() {
+        let packages = parse_apt("just a line with no separator\n - no name\nzstd - tool\n");
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].name, "zstd");
+    }
+
+    /// Runs the real `apt-cache` when it is installed, so the parser is
+    /// checked against the live tool as well as the captured fixture. With no
+    /// apt-cache the test says NOT_RUN and returns.
+    #[test]
+    fn apt_parser_reads_the_live_tools_output_when_it_is_installed() {
+        let output = std::process::Command::new("apt-cache")
+            .args(["search", "--names-only", "^zstd$"])
+            .env("LC_ALL", "C")
+            .output();
+        let Some(output) = output.ok().filter(|o| o.status.success()) else {
+            eprintln!("NOT_RUN: apt-cache is not installed or its cache is unavailable");
+            return;
+        };
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if text.trim().is_empty() {
+            eprintln!("NOT_RUN: apt-cache found no package index");
+            return;
+        }
+        let packages = parse_apt(&text);
+        assert_eq!(
+            packages.len(),
+            text.lines().filter(|l| !l.trim().is_empty()).count(),
+            "every line the live tool printed is a package: {text:?}"
+        );
+        assert!(packages.iter().any(|p| p.name == "zstd"));
+    }
+
+    #[test]
+    fn only_apt_is_verified_and_the_rest_carry_a_caveat() {
+        assert!(matches!(
+            Format::Apt.verification(),
+            Verification::Captured(_)
+        ));
+        assert_eq!(Format::Apt.caveat(), None);
+        for format in [Format::Dnf, Format::Pacman, Format::Flatpak, Format::Snap] {
+            assert_eq!(format.verification(), Verification::Unverified);
+            assert!(format
+                .caveat()
+                .is_some_and(|c| c.contains("not been checked")));
+        }
     }
 
     #[test]
