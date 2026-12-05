@@ -49,6 +49,9 @@ pub enum Verification {
     /// The layout is pinned by output captured from the tool (see the
     /// fixture named in the tests), run on the date and version given.
     Captured(&'static str),
+    /// One layout is captured (named here) but the tool also prints another
+    /// that is not, and the output does not say which this was.
+    Partly(&'static str),
     /// The layout is written from the tool's documentation or from memory and
     /// has not been compared with a live install. The Software window says so.
     Unverified,
@@ -60,22 +63,27 @@ impl Format {
     pub fn verification(self) -> Verification {
         match self {
             Format::Apt => Verification::Captured("apt 2.8.3, Ubuntu 24.04"),
-            Format::Dnf => Verification::Captured("dnf5 5.4.6, Fedora container image"),
+            Format::Dnf => Verification::Partly("dnf5 5.4.6, Fedora container image"),
             Format::Pacman => Verification::Captured("pacman 7.1.0, Arch Linux container image"),
             Format::Flatpak | Format::Snap => Verification::Unverified,
         }
     }
 
-    /// A short note for the results line when the layout is not verified.
+    /// A short note for the results line when the layout is not fully verified.
     pub fn caveat(self) -> Option<&'static str> {
         match self.verification() {
             Verification::Captured(_) => None,
-            Verification::Unverified => Some(
-                "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.",
+            Verification::Partly(_) => Some(
+                "Only the dnf5 layout has been checked against the real tool; the older dnf4 layout is read from documentation, so entries may be missing or wrong on dnf4.",
             ),
+            Verification::Unverified => Some(UNVERIFIED_CAVEAT),
         }
     }
 }
+
+/// The results-line note for output whose layout has not been checked on a
+/// live system. AUR helpers use it too: only `pacman -Ss` was captured.
+pub const UNVERIFIED_CAVEAT: &str = "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.";
 
 /// A search ready to run: the program name (looked up on `PATH`) and its
 /// arguments. The query is one argument, never passed through a shell.
@@ -213,6 +221,7 @@ pub fn parse_apt(text: &str) -> Vec<Package> {
 pub fn parse_dnf(text: &str) -> Vec<Package> {
     const ARCHES: [&str; 6] = [".x86_64", ".aarch64", ".noarch", ".i686", ".i386", ".src"];
     let mut packages: Vec<Package> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for line in text.lines() {
         if line.starts_with("===")
             || line.starts_with("Last metadata")
@@ -228,10 +237,7 @@ pub fn parse_dnf(text: &str) -> Vec<Package> {
             .iter()
             .find_map(|arch| left.strip_suffix(arch))
             .unwrap_or(left);
-        if name.is_empty()
-            || name.contains(char::is_whitespace)
-            || packages.iter().any(|p| p.name == name)
-        {
+        if name.is_empty() || name.contains(char::is_whitespace) || !seen.insert(name.to_owned()) {
             continue;
         }
         packages.push(package(name, "", summary.trim(), "dnf"));
@@ -462,11 +468,16 @@ vlc        3.0.21      videolan✓      -      Media player
     }
 
     #[test]
-    fn only_flatpak_and_snap_carry_a_caveat() {
-        for format in [Format::Apt, Format::Dnf, Format::Pacman] {
+    fn caveats_follow_what_was_captured() {
+        for format in [Format::Apt, Format::Pacman] {
             assert!(matches!(format.verification(), Verification::Captured(_)));
             assert_eq!(format.caveat(), None);
         }
+        assert!(matches!(
+            Format::Dnf.verification(),
+            Verification::Partly(_)
+        ));
+        assert!(Format::Dnf.caveat().is_some_and(|c| c.contains("dnf4")));
         for format in [Format::Flatpak, Format::Snap] {
             assert_eq!(format.verification(), Verification::Unverified);
             assert!(format
