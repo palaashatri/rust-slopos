@@ -332,6 +332,12 @@ check "the cleanup script removes the launchers and the polkit rule from the ins
 check "shellprocess runs the cleanup script" \
   grep -qF '/usr/libexec/slopos-install/strip-live-system.sh' "$INSTALLER/modules/shellprocess.conf"
 check "finding 3: the cleanup runs before the initramfs job" exec_runs_before shellprocess initramfs
+shellprocess_timeout_ok() {  # the default is 30 s, too short for the initramfs rebuild
+  local t
+  t="$(sed -nE 's/^timeout:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$INSTALLER/modules/shellprocess.conf" | head -1)"
+  [[ -n "$t" && "$t" -ge 300 ]]
+}
+check "shellprocess allows at least 300 s per command (casper purge rebuilds the initramfs)" shellprocess_timeout_ok
 check "finding 4: displaymanager runs after users" exec_runs_after displaymanager users
 check "finding 4: displaymanager.conf sets up lightdm and leaves autologin to the users page" displaymanager_config_ok
 check "finding 4: automatic login is offered on the users page and is off by default" users_autologin_off_by_default
