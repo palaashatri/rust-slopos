@@ -1185,15 +1185,10 @@ impl TopBar {
                     self.message("Could not create a folder", &error, control);
                 }
             }
-            Command::Lock => {
-                if !session::lock_screen() {
-                    self.message(
-                        "Could not lock the screen",
-                        "The screen locker did not start.",
-                        control,
-                    );
-                }
-            }
+            // Off the UI thread: the menu or launcher that chose this still
+            // holds its pointer and keyboard grab until this handler returns,
+            // and the locker needs those grabs to cover the screen.
+            Command::Lock => self.lock_off_thread(session::lock_screen),
             Command::SwitchUser => {
                 session::switch_user();
             }
@@ -1259,6 +1254,18 @@ impl TopBar {
                     wake(&slot);
                 }
             });
+    }
+
+    /// Start the screen lock without blocking the event handler: see
+    /// `Command::Lock`. A locker that does not start comes back as a message.
+    fn lock_off_thread(&self, lock: impl FnOnce() -> bool + Send + 'static) {
+        self.off_thread("Could not lock the screen", move || {
+            if lock() {
+                Ok(())
+            } else {
+                Err("The screen locker did not start.".to_owned())
+            }
+        });
     }
 
     fn message(&mut self, title: &str, message: &str, control: &mut Control) {
@@ -2763,6 +2770,33 @@ mod tests {
             .popover
             .as_ref()
             .is_some_and(|lines| lines.contains(&popovers::Line::Info("Charge 41%".into()))));
+    }
+
+    #[test]
+    fn locking_the_screen_does_not_block_the_handler_that_holds_the_menu_grab() {
+        let bar = bar();
+        let (release, gate) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel::<()>();
+        // The locker stays "starting" until released, as a slow machine does.
+        bar.lock_off_thread(move || {
+            let _ = started.send(());
+            let _ = gate.recv();
+            false
+        });
+        // This returns while the locker is still starting: the caller's popup
+        // can close and release its grab, which the locker is waiting for.
+        running
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the lock work started");
+        assert!(bar.background.1.try_recv().is_err(), "no result yet");
+        release.send(()).unwrap();
+        let Background::Failed(what, error) = bar
+            .background
+            .1
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a locker that did not start is reported");
+        assert_eq!(what, "Could not lock the screen");
+        assert_eq!(error, "The screen locker did not start.");
     }
 
     #[test]
