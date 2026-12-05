@@ -169,8 +169,19 @@ pub fn decode_bytes(data: &[u8]) -> Result<Decoded, DecodeError> {
 /// `cancelled` reports true. It is asked before reading, before rasterising or
 /// decoding, and after the header is read. The pixel decode itself is one call
 /// in the `image` crate and cannot be interrupted part way through.
+#[cfg(test)]
 pub fn decode_bytes_checked(
     data: &[u8],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Decoded, DecodeError> {
+    decode_cow(std::borrow::Cow::Borrowed(data), cancelled)
+}
+
+/// The decode itself. An owned buffer is released as soon as the decoder has
+/// consumed it, before the pixels are reoriented and widened to RGBA, so the
+/// encoded file and the full-size pixel buffers are never all held at once.
+fn decode_cow(
+    data: std::borrow::Cow<'_, [u8]>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Decoded, DecodeError> {
     if data.len() as u64 > MAX_ENCODED_BYTES {
@@ -182,10 +193,10 @@ pub fn decode_bytes_checked(
     if cancelled() {
         return Err(DecodeError::Cancelled);
     }
-    if looks_like_svg(data) {
+    if looks_like_svg(&data) {
         // A file the user opens may come from anywhere: it must not read local
         // files or inflate embedded data through its references.
-        let image = Image::from_svg_isolated(data, SVG_RASTER_SIZE)
+        let image = Image::from_svg_isolated(&data, SVG_RASTER_SIZE)
             .map_err(|error| DecodeError::Damaged(error.to_string()))?;
         let (width, height) = (image.width(), image.height());
         return Ok(Decoded {
@@ -198,7 +209,7 @@ pub fn decode_bytes_checked(
         });
     }
     let reader = || {
-        let mut reader = ImageReader::new(Cursor::new(data))
+        let mut reader = ImageReader::new(Cursor::new(&*data))
             .with_guessed_format()
             .map_err(|error| DecodeError::Damaged(error.to_string()))?;
         reader.limits(limits());
@@ -206,7 +217,7 @@ pub fn decode_bytes_checked(
     };
     let guessed = reader()?.format().ok_or(DecodeError::Unsupported)?;
     let format = format_name(guessed).ok_or(DecodeError::Unsupported)?;
-    if guessed == ImageFormat::Jpeg && !jpeg_is_complete(data) {
+    if guessed == ImageFormat::Jpeg && !jpeg_is_complete(&data) {
         return Err(DecodeError::Truncated);
     }
     let (width, height) = reader()?
@@ -232,11 +243,12 @@ pub fn decode_bytes_checked(
     }
     let mut image =
         DynamicImage::from_decoder(decoder).map_err(|error| classify(error, width, height))?;
+    // The decoder is gone; an owned copy of the file is no longer needed.
+    drop(data);
     let reoriented = orientation != image::metadata::Orientation::NoTransforms;
     image.apply_orientation(orientation);
-    let rgba = image.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    let image = Image::from_rgba(width, height, rgba.into_raw())
+    let (width, height) = (image.width(), image.height());
+    let image = Image::from_rgba(width, height, into_rgba_bytes(image))
         .map_err(|error| DecodeError::Damaged(error.to_string()))?;
     Ok(Decoded {
         image,
@@ -246,6 +258,29 @@ pub fn decode_bytes_checked(
         reoriented,
         bytes: width as usize * height as usize * 4,
     })
+}
+
+/// The pixels of `image` as RGBA bytes. A 24-bit image, the common case for
+/// JPEG, is widened in place: the buffer grows to its final size and the pixels
+/// move to their new offsets from the end, so the RGB and RGBA copies never
+/// exist side by side (for 40 megapixels that is 120 MB less at the peak).
+fn into_rgba_bytes(image: DynamicImage) -> Vec<u8> {
+    match image {
+        DynamicImage::ImageRgb8(rgb) => {
+            let pixels = rgb.width() as usize * rgb.height() as usize;
+            let mut bytes = rgb.into_raw();
+            bytes.reserve_exact(pixels);
+            bytes.resize(pixels * 4, 255);
+            // Backwards, so a pixel is read before anything overwrites it:
+            // writes at 4i.. never reach the unread bytes below 3i.
+            for i in (0..pixels).rev() {
+                let (r, g, b) = (bytes[3 * i], bytes[3 * i + 1], bytes[3 * i + 2]);
+                bytes[4 * i..4 * i + 4].copy_from_slice(&[r, g, b, 255]);
+            }
+            bytes
+        }
+        other => other.into_rgba8().into_raw(),
+    }
 }
 
 /// Read and decode `path` with every limit applied. The app uses
@@ -263,7 +298,7 @@ pub fn decode_path_checked(
     if cancelled() {
         return Err(DecodeError::Cancelled);
     }
-    decode_bytes_checked(&read_bounded(path)?, cancelled)
+    decode_cow(std::borrow::Cow::Owned(read_bounded(path)?), cancelled)
 }
 
 /// Whether `path` has an image extension the viewer browses.
@@ -776,5 +811,62 @@ pub(crate) mod tests {
         let whole = list_bounded(dir.path(), 100, 100);
         assert_eq!(whole.images.len(), 3);
         assert!(!whole.truncated);
+    }
+
+    #[test]
+    fn widening_a_24_bit_image_in_place_matches_the_ordinary_conversion() {
+        let width = 7;
+        let height = 5;
+        let raw: Vec<u8> = (0..width * height * 3)
+            .map(|i| (i * 37 % 251) as u8)
+            .collect();
+        let rgb = image::RgbImage::from_raw(width, height, raw).unwrap();
+        let expected = DynamicImage::ImageRgb8(rgb.clone()).into_rgba8().into_raw();
+        let widened = into_rgba_bytes(DynamicImage::ImageRgb8(rgb));
+        assert_eq!(widened, expected);
+        assert_eq!(widened.len(), (width * height * 4) as usize);
+        // Other layouts take the ordinary route and agree with it.
+        let grey = image::GrayImage::from_raw(2, 2, vec![0, 64, 128, 255]).unwrap();
+        assert_eq!(
+            into_rgba_bytes(DynamicImage::ImageLuma8(grey.clone())),
+            DynamicImage::ImageLuma8(grey).into_rgba8().into_raw()
+        );
+    }
+
+    /// Peak resident memory of decoding a 36-megapixel JPEG, read from the
+    /// kernel's high-water mark. Run on its own:
+    /// `cargo test -p slopos-image-viewer --release peak_memory -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures the whole process; run by itself"]
+    fn peak_memory_of_a_36_megapixel_jpeg() {
+        let (w, h) = (6000u32, 6000u32);
+        let path = std::env::temp_dir().join(format!("slopos-peak-{}.jpg", std::process::id()));
+        {
+            let mut img = image::RgbImage::new(w, h);
+            for (x, y, px) in img.enumerate_pixels_mut() {
+                *px = image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x ^ y) % 239) as u8]);
+            }
+            img.save(&path).unwrap();
+        }
+        let hwm = |key: &str| -> u64 {
+            std::fs::read_to_string("/proc/self/status")
+                .unwrap()
+                .lines()
+                .find_map(|l| l.strip_prefix(key))
+                .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+                .unwrap()
+        };
+        let before = hwm("VmRSS:");
+        let decoded = decode_path(&path).unwrap();
+        let peak = hwm("VmHWM:");
+        std::fs::remove_file(&path).ok();
+        println!(
+            "decoded {}x{}; RSS before {} MB, peak {} MB (image alone {} MB)",
+            decoded.width,
+            decoded.height,
+            before / 1024,
+            peak / 1024,
+            decoded.bytes / 1_048_576
+        );
     }
 }
