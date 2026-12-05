@@ -18,7 +18,7 @@ may be described as PASS unless actually executed/inspected.
   do not duplicate it inside Files or other apps.
 - `packaging/slopos-files.desktop`, Debian/Arch packaging and
   `install.sh`: installed entry points.
-- `apps/files/src/ops.rs`, `trash.rs`, `worker.rs` (FILES-01/02): transactional
+- `crates/slopos-fileops/src/ops.rs` and `trash.rs`, `apps/files/src/worker.rs` (FILES-01/02): transactional
   copy/move/rename/new folder, Trash with restore, confirmed permanent
   delete, operation worker with Cancel, inotify refresh.
 
