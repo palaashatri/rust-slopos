@@ -49,6 +49,9 @@ pub enum Verification {
     /// The layout is pinned by output captured from the tool (see the
     /// fixture named in the tests), run on the date and version given.
     Captured(&'static str),
+    /// One layout is captured (named here) but the tool also prints another
+    /// that is not, and the output does not say which this was.
+    Partly(&'static str),
     /// The layout is written from the tool's documentation or from memory and
     /// has not been compared with a live install. The Software window says so.
     Unverified,
@@ -60,22 +63,27 @@ impl Format {
     pub fn verification(self) -> Verification {
         match self {
             Format::Apt => Verification::Captured("apt 2.8.3, Ubuntu 24.04"),
-            Format::Dnf | Format::Pacman | Format::Flatpak | Format::Snap => {
-                Verification::Unverified
-            }
+            Format::Dnf => Verification::Partly("dnf5 5.4.6, Fedora container image"),
+            Format::Pacman => Verification::Captured("pacman 7.1.0, Arch Linux container image"),
+            Format::Flatpak | Format::Snap => Verification::Unverified,
         }
     }
 
-    /// A short note for the results line when the layout is not verified.
+    /// A short note for the results line when the layout is not fully verified.
     pub fn caveat(self) -> Option<&'static str> {
         match self.verification() {
             Verification::Captured(_) => None,
-            Verification::Unverified => Some(
-                "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.",
+            Verification::Partly(_) => Some(
+                "Only the dnf5 layout has been checked against the real tool; the older dnf4 layout is read from documentation, so entries may be missing or wrong on dnf4.",
             ),
+            Verification::Unverified => Some(UNVERIFIED_CAVEAT),
         }
     }
 }
+
+/// The results-line note for output whose layout has not been checked on a
+/// live system. AUR helpers use it too: only `pacman -Ss` was captured.
+pub const UNVERIFIED_CAVEAT: &str = "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.";
 
 /// A search ready to run: the program name (looked up on `PATH`) and its
 /// arguments. The query is one argument, never passed through a shell.
@@ -202,34 +210,45 @@ pub fn parse_apt(text: &str) -> Vec<Package> {
         .collect()
 }
 
-/// `name.arch : summary` under optional `===` headings (`dnf search`).
-/// Not verified: written from the tool's documented output, not captured from
-/// a Fedora system (see [`Format::verification`]); the parser skips any line
-/// it does not recognise.
+/// `dnf search` output in both layouts. dnf5 (Fedora 41 and later) prints
+/// ` name.arch<TAB>summary` lines under `Matched fields:` headings, once per
+/// architecture; this layout was captured from dnf5 5.4.6 (see
+/// `tests/fixtures/dnf5-search-zstd.txt`). The older dnf4 layout,
+/// `name.arch : summary` under `===` headings, is still read but was written
+/// from documentation and has not been captured. A name that appears for
+/// several architectures is listed once; lines that are not recognised are
+/// skipped.
 pub fn parse_dnf(text: &str) -> Vec<Package> {
     const ARCHES: [&str; 6] = [".x86_64", ".aarch64", ".noarch", ".i686", ".i386", ".src"];
-    text.lines()
-        .filter_map(|line| {
-            if line.starts_with("===") || line.starts_with("Last metadata") {
-                return None;
-            }
-            let (left, summary) = line.split_once(" : ")?;
-            let left = left.trim();
-            let name = ARCHES
-                .iter()
-                .find_map(|arch| left.strip_suffix(arch))
-                .unwrap_or(left);
-            if name.is_empty() || name.contains(char::is_whitespace) {
-                return None;
-            }
-            Some(package(name, "", summary.trim(), "dnf"))
-        })
-        .collect()
+    let mut packages: Vec<Package> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in text.lines() {
+        if line.starts_with("===")
+            || line.starts_with("Last metadata")
+            || line.starts_with("Matched fields:")
+        {
+            continue;
+        }
+        let Some((left, summary)) = line.split_once('\t').or_else(|| line.split_once(" : ")) else {
+            continue;
+        };
+        let left = left.trim();
+        let name = ARCHES
+            .iter()
+            .find_map(|arch| left.strip_suffix(arch))
+            .unwrap_or(left);
+        if name.is_empty() || name.contains(char::is_whitespace) || !seen.insert(name.to_owned()) {
+            continue;
+        }
+        packages.push(package(name, "", summary.trim(), "dnf"));
+    }
+    packages
 }
 
 /// `repo/name version [installed]` with the description on the next,
-/// indented line (`pacman -Ss`). AUR helpers print the same layout with
-/// `aur/` as the repository.
+/// indented line (`pacman -Ss`), captured from pacman 7.1.0 (see
+/// `tests/fixtures/pacman-ss-zstd.txt`). AUR helpers print the same layout
+/// with `aur/` as the repository; that part is from documentation.
 pub fn parse_pacman(text: &str) -> Vec<Package> {
     let mut packages: Vec<Package> = Vec::new();
     for line in text.lines() {
@@ -449,13 +468,17 @@ vlc        3.0.21      videolan✓      -      Media player
     }
 
     #[test]
-    fn only_apt_is_verified_and_the_rest_carry_a_caveat() {
+    fn caveats_follow_what_was_captured() {
+        for format in [Format::Apt, Format::Pacman] {
+            assert!(matches!(format.verification(), Verification::Captured(_)));
+            assert_eq!(format.caveat(), None);
+        }
         assert!(matches!(
-            Format::Apt.verification(),
-            Verification::Captured(_)
+            Format::Dnf.verification(),
+            Verification::Partly(_)
         ));
-        assert_eq!(Format::Apt.caveat(), None);
-        for format in [Format::Dnf, Format::Pacman, Format::Flatpak, Format::Snap] {
+        assert!(Format::Dnf.caveat().is_some_and(|c| c.contains("dnf4")));
+        for format in [Format::Flatpak, Format::Snap] {
             assert_eq!(format.verification(), Verification::Unverified);
             assert!(format
                 .caveat()
@@ -478,6 +501,48 @@ vlc        3.0.21      videolan✓      -      Media player
         assert_eq!(packages[2].name, "firefox-esr");
         assert!(packages[2].summary.is_empty());
         assert_eq!(packages[3].summary, "German language pack for Firefox");
+    }
+
+    /// Captured with `pacman -Ss zstd` (pacman 7.1.0, Arch Linux image, after
+    /// `pacman -Sy`), tool noise before the first result removed.
+    const PACMAN_REAL: &str = include_str!("../tests/fixtures/pacman-ss-zstd.txt");
+
+    /// Captured with `dnf -q search zstd` (dnf5 5.4.6, Fedora image), the
+    /// version line removed.
+    const DNF5_REAL: &str = include_str!("../tests/fixtures/dnf5-search-zstd.txt");
+
+    #[test]
+    fn pacman_parser_reads_real_pacman_output() {
+        let packages = parse_pacman(PACMAN_REAL);
+        assert_eq!(packages.len(), 6);
+        assert_eq!(packages[0].origin, "core");
+        assert_eq!(packages[0].name, "zstd");
+        assert_eq!(packages[0].version, "1.6.0-1");
+        assert_eq!(
+            packages[0].summary,
+            "Zstandard - Fast real-time compression algorithm"
+        );
+        // A repository that is not core, a group suffix after the version.
+        assert_eq!(packages[1].name, "gambas3-gb-compress");
+        assert_eq!(packages[1].version, "3.22.2-3");
+        assert_eq!(packages[1].summary, "Compression support component");
+        assert!(packages.iter().all(|p| !p.summary.is_empty()));
+    }
+
+    #[test]
+    fn dnf_parser_reads_real_dnf5_output() {
+        let packages = parse_dnf(DNF5_REAL);
+        assert_eq!(packages[0].name, "zstd");
+        assert_eq!(packages[0].summary, "Zstd compression library");
+        assert_eq!(packages[0].origin, "dnf");
+        // The heading lines are not packages, and a name listed for two
+        // architectures (libzstd.i686 and libzstd.x86_64) appears once.
+        assert!(packages.iter().all(|p| !p.name.contains("Matched")));
+        assert_eq!(packages.iter().filter(|p| p.name == "libzstd").count(), 1);
+        assert!(packages
+            .iter()
+            .any(|p| p.name == "python3-httpx2+zstd" && p.summary.contains("zstd extras")));
+        assert!(packages.len() > 10);
     }
 
     #[test]

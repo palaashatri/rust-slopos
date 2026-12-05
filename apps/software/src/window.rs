@@ -320,6 +320,15 @@ fn format_for(source: Source, machine: &sources::Machine) -> Option<Format> {
     }
 }
 
+/// The note under a source's results. AUR helpers share pacman's parser, but
+/// only `pacman -Ss` output was captured, so AUR keeps the unverified note.
+fn results_caveat(source: Source, machine: &sources::Machine) -> Option<&'static str> {
+    if source == Source::Aur {
+        return Some(backends::UNVERIFIED_CAVEAT);
+    }
+    format_for(source, machine).and_then(Format::caveat)
+}
+
 /// The label of a source's switch: what pressing it does.
 fn switch_label(source: Source, on: bool) -> String {
     let name = match source {
@@ -1092,8 +1101,7 @@ impl SoftwareApp {
             return true;
         }
         let label = self.active_label();
-        let caveat = format_for(self.active, &self.environment.machine)
-            .and_then(Format::caveat)
+        let caveat = results_caveat(self.active, &self.environment.machine)
             .map(|text| format!(" {text}"))
             .unwrap_or_default();
         match result {
@@ -4013,6 +4021,24 @@ mod tests {
         assert_eq!(app.panel_scroll, 0);
         app.event(&Event::Scroll { dx: 0, dy: 2 }, &mut control);
         assert!(app.panel_scroll > 0, "a wheel step moves the panel");
+    }
+
+    #[test]
+    fn aur_results_keep_the_unverified_note_but_pacman_results_do_not() {
+        let arch = sources::Machine {
+            family: Some(sources::Family::Pacman),
+            arch_linux: true,
+        };
+        assert_eq!(results_caveat(Source::Native, &arch), None);
+        assert_eq!(
+            results_caveat(Source::Aur, &arch),
+            Some(backends::UNVERIFIED_CAVEAT)
+        );
+        let fedora = sources::Machine {
+            family: Some(sources::Family::Dnf),
+            arch_linux: false,
+        };
+        assert!(results_caveat(Source::Native, &fedora).is_some_and(|c| c.contains("dnf4")));
     }
 
     #[test]

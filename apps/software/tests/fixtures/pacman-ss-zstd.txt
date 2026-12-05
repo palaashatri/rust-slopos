@@ -1,0 +1,12 @@
+core/zstd 1.6.0-1 [installed]
+    Zstandard - Fast real-time compression algorithm
+extra/gambas3-gb-compress 3.22.2-3 (gambas3)
+    Compression support component
+extra/python-indexed-zstd 1.7.2-1
+    Fast random access to zstd-compressed files
+extra/python-pyzstd 0.20.1-1
+    Python bindings to Zstandard (zstd) compression library
+extra/python-zstandard 0.25.0-3
+    Python bindings to the Zstandard (zstd) compression library
+extra/zarchive 0.1.2-7
+    Library for creating and reading zstd-compressed file archives (.zar)
