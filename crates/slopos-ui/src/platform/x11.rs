@@ -314,6 +314,21 @@ pub fn run<A: App>(
         &options.global_keys,
     )?;
 
+    if options.kind == WindowKind::Lock {
+        // A compositor makes the server report a covered window as unobscured,
+        // so visibility alone is not enough. Any other window that appears or
+        // is restacked at the root is also a reason to come back on top.
+        conn.change_window_attributes(
+            screen.root,
+            &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(
+                conn.get_window_attributes(screen.root)?
+                    .reply()?
+                    .your_event_mask
+                    | EventMask::SUBSTRUCTURE_NOTIFY,
+            ),
+        )?;
+    }
+
     conn.map_window(window)?;
     if let Some((x, y)) = options.position {
         conn.configure_window(
@@ -326,17 +341,10 @@ pub fn run<A: App>(
     if options.kind == WindowKind::Lock {
         // Requests are handled in order, so the grabs see the mapped window.
         grab_for_lock(&conn, window)?;
-        // A compositor makes the server report a covered window as unobscured,
-        // so visibility alone is not enough. Any other window that appears or
-        // is restacked at the root is also a reason to come back on top.
-        conn.change_window_attributes(
-            screen.root,
-            &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(
-                conn.get_window_attributes(screen.root)?
-                    .reply()?
-                    .your_event_mask
-                    | EventMask::SUBSTRUCTURE_NOTIFY,
-            ),
+        // Anything mapped before the root events were selected is below now.
+        conn.configure_window(
+            window,
+            &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
         )?;
     }
     conn.flush()?;
@@ -746,6 +754,7 @@ pub fn run<A: App>(
                             .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
                     )?;
                     conn.flush()?;
+                    continue;
                 }
                 XEvent::ConfigureNotify(configure)
                     if configure.window != window
@@ -758,6 +767,8 @@ pub fn run<A: App>(
                             .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
                     )?;
                     conn.flush()?;
+                    // A sibling's restack is not this window's resize.
+                    continue;
                 }
                 XEvent::Expose(expose) if expose.count == 0 && expose.window == window => {
                     // The server may have dropped the window's pixels: resend all of them.
