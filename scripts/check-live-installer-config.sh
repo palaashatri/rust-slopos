@@ -35,8 +35,11 @@ check() {
   fi
 }
 
+skipped=0
+
 not_run() {
   printf 'NOT_RUN  %s\n' "$1"
+  skipped=$((skipped + 1))
 }
 
 # Stock Calamares 3.3 module names. Anything else in the sequence is a typo or
@@ -160,10 +163,49 @@ squashfs_keeps_boot() {
 polkit_rule_scoped() {
   [[ -f "$RULE" ]] &&
     grep -qF 'action.lookup("program") == "/usr/bin/calamares"' "$RULE" &&
+    grep -qF 'action.id == "com.github.calamares.calamares.pkexec.run"' "$RULE" &&
     grep -qF 'subject.user == "slopos"' "$RULE" &&
     grep -qF 'subject.local && subject.active' "$RULE" &&
     grep -qF 'polkit.Result.YES' "$RULE" &&
     ! grep -qE 'polkit[.]Result[.](AUTH_SELF|AUTH_ADMIN)' "$RULE"
+}
+
+# Calamares' password step needs a cracklib dictionary, and the partition step
+# needs a layout that includes a root partition.
+live_image_has_dictionary() {
+  package_listed cracklib-runtime && package_listed wamerican
+}
+
+layout_file_has_root() {  # $1: a partition.conf; needs PyYAML (the caller checks)
+  python3 -c 'import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as handle:
+    layout = (yaml.safe_load(handle) or {}).get("partitionLayout")
+ok = isinstance(layout, list) and any(
+    isinstance(e, dict) and e.get("mountPoint") == "/" for e in layout)
+sys.exit(0 if ok else 1)' "$1"
+}
+
+partition_layout_has_root() {
+  local f="$INSTALLER/modules/partition.conf"
+  [[ -f "$f" ]] && layout_file_has_root "$f"
+}
+
+# Regression: the check must reject an empty layout, a commented root entry and
+# a root mount point that sits outside partitionLayout.
+layout_check_rejects_bad_layouts() {
+  local d bad
+  d="$(mktemp -d)"
+  printf 'partitionLayout: []\n# mountPoint: "/"\n' >"$d/a"
+  printf 'partitionLayout:\nother:\n  mountPoint: "/"\n' >"$d/b"
+  printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/home"\n' >"$d/c"
+  printf 'partitionLayout:\n  mountPoint: "/"\n' >"$d/d"  # a mapping, not a list
+  printf 'partitionLayout:\n  - name: "boot"\n    mountPoint: "/boot"\n    extra:\n      mountPoint: "/"\n' >"$d/e"
+  bad=0
+  for f in a b c d e; do layout_file_has_root "$d/$f" && bad=1; done
+  printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/"\nother: 1\n' >"$d/ok"
+  layout_file_has_root "$d/ok" || bad=1
+  rm -rf "$d"
+  return "$bad"
 }
 
 polkit_user_matches_live_user() {  # the rule's subject.user is the casper live user
@@ -244,6 +286,13 @@ for pkg in calamares pkexec squashfs-tools rsync gdisk dosfstools parted efiboot
 done
 
 echo "== static: installer configuration (packaging/iso/installer) =="
+check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary
+if python3 -c 'import yaml' 2>/dev/null; then
+  check "partition.conf defines a layout with a root partition" partition_layout_has_root
+  check "the root-layout check rejects empty, commented, nested and out-of-layout entries" layout_check_rejects_bad_layouts
+else
+  not_run "partition.conf has a root partition in partitionLayout (PyYAML is not installed)"
+fi
 check "settings.conf exists" test -f "$SETTINGS"
 check "settings.conf selects the slopos branding" grep -qxF 'branding: slopos' "$SETTINGS"
 check "settings.conf uses the local module search path" grep -qxF 'modules-search: [ local ]' "$SETTINGS"
@@ -452,4 +501,8 @@ if [[ $failures -gt 0 ]]; then
   echo "live installer config: $failures check(s) FAILED"
   exit 1
 fi
-echo "live installer config: all checks passed (the disk install itself is NOT_RUN)"
+if [[ $skipped -gt 0 ]]; then
+  echo "live installer config: no check failed, but $skipped check(s) were NOT_RUN (see above); the disk install itself is NOT_RUN"
+else
+  echo "live installer config: all checks passed (the disk install itself is NOT_RUN)"
+fi
