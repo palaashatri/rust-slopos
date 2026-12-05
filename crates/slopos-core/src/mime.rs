@@ -390,7 +390,7 @@ pub fn open(path: &Path) -> Option<String> {
 pub fn launch_with(app: &DesktopApp, path: &Path) -> Option<String> {
     use crate::process::{resolve_program, spawn_detached};
     let argv = app.command_for(&[path])?;
-    let program = resolve_program(argv.first()?)?;
+    let program = resolve_program(argv.first()?.to_str()?)?;
     spawn_detached(&program, &argv[1..])
         .ok()
         .map(|_| app.name.clone())
@@ -574,5 +574,15 @@ mod tests {
         );
         viewer.exec = "bad \"quote".into();
         assert_eq!(viewer.command_for(&[a]), None);
+    }
+
+    #[test]
+    fn a_file_name_that_is_not_utf8_reaches_the_program_unchanged() {
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        let mut viewer = app("v", &[]);
+        viewer.exec = "viewer %f".into();
+        let name = std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9 \xff.png");
+        let argv = viewer.command_for(&[Path::new(name)]).unwrap();
+        assert_eq!(argv[1].clone().into_vec(), b"/tmp/caf\xe9 \xff.png");
     }
 }

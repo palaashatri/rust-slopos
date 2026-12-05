@@ -211,10 +211,28 @@ impl Session {
         if !supported_depth
             || bits_per_pixel != Some(32)
             || self.conn.setup().image_byte_order != ImageOrder::LSB_FIRST
+            || !self.visual_is_bgrx(reply.visual)
         {
             return Err(CaptureError::Format);
         }
         to_rgba(u32::from(width), u32::from(height), &reply.data)
+    }
+
+    /// Whether the visual a capture came from lays its channels out as
+    /// `0xRRGGBB` in a 32-bit cell, the layout [`to_rgba`] reads. A pixmap
+    /// reports no visual (0); its depth and cell size were checked already.
+    fn visual_is_bgrx(&self, visual: u32) -> bool {
+        if visual == 0 {
+            return true;
+        }
+        self.conn
+            .setup()
+            .roots
+            .iter()
+            .flat_map(|screen| &screen.allowed_depths)
+            .flat_map(|depth| &depth.visuals)
+            .find(|candidate| candidate.visual_id == visual)
+            .is_some_and(|found| is_bgrx_masks(found.red_mask, found.green_mask, found.blue_mask))
     }
 
     /// The client window the user has active, from `_NET_ACTIVE_WINDOW`.
@@ -298,6 +316,12 @@ impl Session {
     }
 }
 
+/// Little-endian 32-bit cells with red in bits 16-23, green in 8-15 and blue
+/// in 0-7 are stored as the bytes B, G, R, X.
+fn is_bgrx_masks(red: u32, green: u32, blue: u32) -> bool {
+    (red, green, blue) == (0x00ff_0000, 0x0000_ff00, 0x0000_00ff)
+}
+
 /// Converts X `ZPixmap` data (BGRX, 4 bytes per pixel) to RGBA.
 fn to_rgba(width: u32, height: u32, data: &[u8]) -> Result<RgbaImage, CaptureError> {
     let expected = width as usize * height as usize * 4;
@@ -317,6 +341,16 @@ fn to_rgba(width: u32, height: u32, data: &[u8]) -> Result<RgbaImage, CaptureErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_0xrrggbb_channel_masks_are_read_as_bgrx() {
+        assert!(is_bgrx_masks(0xff0000, 0x00ff00, 0x0000ff));
+        // RGB order (red in the low byte) would swap two channels.
+        assert!(!is_bgrx_masks(0x0000ff, 0x00ff00, 0xff0000));
+        // 10-bit-per-channel layouts are not 8-bit BGRX at all.
+        assert!(!is_bgrx_masks(0x3ff00000, 0x000ffc00, 0x000003ff));
+        assert!(!is_bgrx_masks(0, 0, 0));
+    }
 
     #[test]
     fn bgrx_pixels_become_opaque_rgba() {

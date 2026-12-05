@@ -22,7 +22,7 @@ pub const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
 const MAX_NAME: usize = 255;
 
 /// Accept a name a source reports: an ASCII letter or digit first, then
-/// letters, digits and `+ . _ -`. A leading dash can never reach the tool.
+/// letters, digits and `+ . _ -`, not ending in `-`. A leading dash can never reach the tool.
 pub fn validate_name(name: &str) -> Result<&str, String> {
     let first_ok = name
         .chars()
@@ -31,7 +31,9 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
     let rest_ok = name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '_' | '-'));
-    if first_ok && rest_ok && name.len() <= MAX_NAME {
+    // apt reads `name-` as "remove name" and `name+` as "install name", so a
+    // trailing dash would turn an install into a removal.
+    if first_ok && rest_ok && !name.ends_with('-') && name.len() <= MAX_NAME {
         Ok(name)
     } else {
         Err(format!(
@@ -533,6 +535,10 @@ mod tests {
             "g++-14_x.y+z",
             "the characters real package names use are allowed"
         );
+        // apt reads a trailing dash as "remove this package".
+        assert!(validate_name("zstd-").is_err());
+        assert!(install_argv(Source::Native, Some(Family::Apt), "apt-get", "zstd-").is_err());
+        assert!(validate_name("libstdc++").is_ok());
     }
 
     #[test]
