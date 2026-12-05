@@ -35,8 +35,11 @@ check() {
   fi
 }
 
+skipped=0
+
 not_run() {
   printf 'NOT_RUN  %s\n' "$1"
+  skipped=$((skipped + 1))
 }
 
 # Stock Calamares 3.3 module names. Anything else in the sequence is a typo or
@@ -498,4 +501,8 @@ if [[ $failures -gt 0 ]]; then
   echo "live installer config: $failures check(s) FAILED"
   exit 1
 fi
-echo "live installer config: all checks passed (the disk install itself is NOT_RUN)"
+if [[ $skipped -gt 0 ]]; then
+  echo "live installer config: no check failed, but $skipped check(s) were NOT_RUN (see above); the disk install itself is NOT_RUN"
+else
+  echo "live installer config: all checks passed (the disk install itself is NOT_RUN)"
+fi
