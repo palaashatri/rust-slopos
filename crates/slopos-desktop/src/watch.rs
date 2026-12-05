@@ -33,6 +33,10 @@ pub enum Change {
     },
     /// Something in ~/Desktop, the Trash or the mounts changed.
     Items,
+    /// Whether any trash directory holds an item. Found on the watcher
+    /// thread, because asking every mounted volume can block on a slow or
+    /// stalled one.
+    TrashFull(bool),
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -168,6 +172,11 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
             add_watch(fd, &trash);
             let mounts = std::fs::File::open("/proc/self/mountinfo").ok();
             let mut buffer = [0u8; 4096];
+            let mut trash_full = false;
+            // The first state, found off the event thread.
+            if probe_trash(&mut trash_full, &sender, &wake).is_none() {
+                return;
+            }
             loop {
                 let mut fds = vec![libc::pollfd {
                     fd,
@@ -219,12 +228,29 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
                         let _ = std::io::Read::read(&mut &*file, &mut buffer);
                     }
                 }
+                // The folder refreshes at once with the last known Trash
+                // state; the volume probe follows and corrects it.
                 if sender.send(Change::Items).is_err() {
                     return;
                 }
                 wake();
+                if probe_trash(&mut trash_full, &sender, &wake).is_none() {
+                    return;
+                }
             }
         });
+}
+
+/// Ask the trash directories whether they hold anything and report a change.
+/// `None` when the desktop has gone away.
+fn probe_trash(known: &mut bool, sender: &Sender<Change>, wake: &Wake) -> Option<()> {
+    let full = slopos_fileops::trash::has_items();
+    if full != *known {
+        *known = full;
+        sender.send(Change::TrashFull(full)).ok()?;
+        wake();
+    }
+    Some(())
 }
 
 #[cfg(test)]
@@ -259,9 +285,15 @@ mod tests {
         // Give the thread its watch before changing anything.
         std::thread::sleep(std::time::Duration::from_millis(100));
         std::fs::write(desktop.join("note.txt"), "x").unwrap();
-        let change = receiver
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        assert!(matches!(change, Change::Items));
+        // The first Trash state may arrive ahead of the folder change.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(left).unwrap() {
+                Change::Items => break,
+                Change::TrashFull(_) => continue,
+                Change::Background { .. } => panic!("unexpected background change"),
+            }
+        }
     }
 }

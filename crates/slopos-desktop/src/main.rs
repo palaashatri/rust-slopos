@@ -84,6 +84,9 @@ pub struct Desktop {
     home: PathBuf,
     folder: PathBuf,
     trash: PathBuf,
+    /// Whether the Trash holds anything, as last reported by the watcher
+    /// thread. Never probed on the event thread.
+    trash_full: bool,
     positions_file: Option<PathBuf>,
     items: Vec<Item>,
     cells: Vec<(u32, u32)>,
@@ -116,6 +119,7 @@ impl Desktop {
             home,
             folder,
             trash,
+            trash_full: false,
             positions_file,
             items: Vec::new(),
             cells: Vec::new(),
@@ -164,8 +168,7 @@ impl Desktop {
         let mounts = std::fs::read_to_string("/proc/self/mountinfo")
             .map(|text| model::parse_mounts(&text))
             .unwrap_or_default();
-        let trash_full = trash::has_items();
-        self.items = model::items(&self.home, &self.folder, &mounts, &entries, trash_full);
+        self.items = model::items(&self.home, &self.folder, &mounts, &entries, self.trash_full);
         self.cells = model::arrange(&self.items, &self.positions, self.grid());
         self.selected = (0..self.items.len())
             .filter(|&i| selected.contains(&self.items[i].key))
@@ -445,6 +448,10 @@ impl Desktop {
                 self.background = picture;
             }
             Change::Items => self.reload(),
+            Change::TrashFull(full) => {
+                self.trash_full = full;
+                self.reload();
+            }
         }
     }
 
@@ -1107,6 +1114,34 @@ mod tests {
             &mut control,
         );
         assert_ne!(desktop.cells[notes], before);
+    }
+
+    #[test]
+    fn the_trash_icon_follows_the_state_the_watcher_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = slopos_fileops::trash::TEST_ENV
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut desktop = desktop(dir.path());
+        let mut control = Control::default();
+        let trash_icons = |desktop: &Desktop| {
+            desktop
+                .items
+                .iter()
+                .find(|item| item.kind == Kind::Trash)
+                .unwrap()
+                .icons
+                .clone()
+        };
+        assert_eq!(trash_icons(&desktop), ["user-trash"]);
+        desktop.apply(Change::TrashFull(true), &mut control);
+        assert_eq!(trash_icons(&desktop), ["user-trash-full", "user-trash"]);
+        // An ordinary refresh keeps the reported state; it never asks the
+        // volumes itself.
+        desktop.apply(Change::Items, &mut control);
+        assert_eq!(trash_icons(&desktop), ["user-trash-full", "user-trash"]);
+        desktop.apply(Change::TrashFull(false), &mut control);
+        assert_eq!(trash_icons(&desktop), ["user-trash"]);
     }
 
     #[test]
