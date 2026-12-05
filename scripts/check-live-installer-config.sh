@@ -174,6 +174,16 @@ live_image_has_dictionary() {
 }
 
 layout_file_has_root() {  # $1: a partition.conf; needs a root entry inside partitionLayout
+  if python3 -c 'import yaml' 2>/dev/null; then  # exact: parse the YAML
+    python3 -c 'import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as handle:
+    layout = (yaml.safe_load(handle) or {}).get("partitionLayout")
+ok = isinstance(layout, list) and any(
+    isinstance(e, dict) and e.get("mountPoint") == "/" for e in layout)
+sys.exit(0 if ok else 1)' "$1"
+    return
+  fi
+  # Fallback without PyYAML: a textual approximation.
   awk '
     /^[[:space:]]*#/ { next }
     /^partitionLayout:[[:space:]]*$/ { in_layout = 1; next }
@@ -198,8 +208,10 @@ layout_check_rejects_bad_layouts() {
   printf 'partitionLayout:\nother:\n  mountPoint: "/"\n' >"$d/b"
   printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/home"\n' >"$d/c"
   printf 'partitionLayout:\n  mountPoint: "/"\n' >"$d/d"  # a mapping, not a list
+  printf 'partitionLayout:\n  - name: "boot"\n    mountPoint: "/boot"\n    extra:\n      mountPoint: "/"\n' >"$d/e"
   bad=0
-  for f in a b c d; do layout_file_has_root "$d/$f" && bad=1; done
+  python3 -c 'import yaml' 2>/dev/null || rm -f "$d/e"  # nested keys need a real parser
+  for f in a b c d e; do [[ -f "$d/$f" ]] && layout_file_has_root "$d/$f" && bad=1; done
   printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/"\nother: 1\n' >"$d/ok"
   layout_file_has_root "$d/ok" || bad=1
   rm -rf "$d"
