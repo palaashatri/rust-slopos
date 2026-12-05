@@ -55,7 +55,7 @@ REQUIRED_SEQUENCE=(welcome locale keyboard partition users displaymanager
 
 # Modules that need a file in modules/ for their options.
 CONFIGURED_MODULES=(welcome partition users displaymanager bootloader unpackfs
-  machineid fstab finished shellprocess)
+  machineid fstab finished shellprocess mount)
 
 # The package block of the live image (the apt-get install in step 2).
 apt_block() {
@@ -338,6 +338,21 @@ shellprocess_timeout_ok() {  # the default is 30 s, too short for the initramfs 
   [[ -n "$t" && "$t" -ge 300 ]]
 }
 check "shellprocess allows at least 300 s per command (casper purge rebuilds the initramfs)" shellprocess_timeout_ok
+mount_conf_mounts_pseudo_fs() {  # grub-install in the chroot needs /proc, /sys and /dev
+  local f="$INSTALLER/modules/mount.conf" m
+  [[ -f "$f" ]] || return 1
+  for m in /proc /sys /dev; do
+    grep -qE "^[[:space:]]+mountPoint:[[:space:]]*$m[[:space:]]*$" "$f" || return 1
+  done
+}
+check "mount.conf mounts /proc, /sys and /dev into the install chroot" mount_conf_mounts_pseudo_fs
+mount_conf_efivars_efi_only() {  # Calamares 3.3 ignores extraMountsEfi; the entry must carry efi: true
+  local f="$INSTALLER/modules/mount.conf"
+  ! grep -q '^extraMountsEfi' "$f" &&
+    grep -A1 -E '^[[:space:]]+mountPoint:[[:space:]]*/sys/firmware/efi/efivars[[:space:]]*$' "$f" |
+      grep -qE '^[[:space:]]+efi:[[:space:]]*true[[:space:]]*$'
+}
+check "mount.conf mounts efivarfs with efi: true (Calamares 3.3 has no extraMountsEfi)" mount_conf_efivars_efi_only
 check "finding 4: displaymanager runs after users" exec_runs_after displaymanager users
 check "finding 4: displaymanager.conf sets up lightdm and leaves autologin to the users page" displaymanager_config_ok
 check "finding 4: automatic login is offered on the users page and is off by default" users_autologin_off_by_default
