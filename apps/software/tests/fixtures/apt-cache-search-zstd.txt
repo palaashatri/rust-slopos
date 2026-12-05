@@ -1,0 +1,5 @@
+guile-zstd - zstd bindings for guile
+librust-async-compression-dev - Adaptor between compression crates and Rust's async types - Rust source code
+libzstd-dev - fast lossless compression algorithm -- development files
+libzstd1 - fast lossless compression algorithm
+zstd - fast lossless compression algorithm -- CLI tool
