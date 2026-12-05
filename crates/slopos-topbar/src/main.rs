@@ -1246,7 +1246,8 @@ impl TopBar {
     ) {
         let sender = self.background.0.clone();
         let slot = self.slot.clone();
-        let _ = std::thread::Builder::new()
+        let (failed_sender, failed_slot) = (sender.clone(), slot.clone());
+        let spawned = std::thread::Builder::new()
             .name("topbar-action".into())
             .spawn(move || {
                 if let Err(error) = work() {
@@ -1254,6 +1255,15 @@ impl TopBar {
                     wake(&slot);
                 }
             });
+        // A worker that cannot start never runs `work`; say so instead of
+        // leaving the action silently undone.
+        if let Err(error) = spawned {
+            let _ = failed_sender.send(Background::Failed(
+                what,
+                format!("Could not start a worker thread: {error}"),
+            ));
+            wake(&failed_slot);
+        }
     }
 
     /// Start the screen lock without blocking the event handler: see
