@@ -162,6 +162,31 @@ fn wake(slot: &WakeSlot) {
     }
 }
 
+/// Run `work` on a thread made by `spawn`. A failure of the work, or a
+/// worker that cannot start at all, comes back as `Background::Failed`.
+fn run_off_thread(
+    sender: &Sender<Background>,
+    slot: &WakeSlot,
+    what: &'static str,
+    work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    spawn: impl FnOnce(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) {
+    let (job_sender, job_slot) = (sender.clone(), slot.clone());
+    let job = Box::new(move || {
+        if let Err(error) = work() {
+            let _ = job_sender.send(Background::Failed(what, error));
+            wake(&job_slot);
+        }
+    });
+    if let Err(error) = spawn("topbar-action", job) {
+        let _ = sender.send(Background::Failed(
+            what,
+            format!("Could not start a worker thread: {error}"),
+        ));
+        wake(slot);
+    }
+}
+
 /// Signals write to a pipe; a thread blocked on it wakes the bar.
 fn install_signal_bridge(slot: WakeSlot) {
     let mut fds = [0; 2];
@@ -1244,26 +1269,12 @@ impl TopBar {
         what: &'static str,
         work: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) {
-        let sender = self.background.0.clone();
-        let slot = self.slot.clone();
-        let (failed_sender, failed_slot) = (sender.clone(), slot.clone());
-        let spawned = std::thread::Builder::new()
-            .name("topbar-action".into())
-            .spawn(move || {
-                if let Err(error) = work() {
-                    let _ = sender.send(Background::Failed(what, error));
-                    wake(&slot);
-                }
-            });
-        // A worker that cannot start never runs `work`; say so instead of
-        // leaving the action silently undone.
-        if let Err(error) = spawned {
-            let _ = failed_sender.send(Background::Failed(
-                what,
-                format!("Could not start a worker thread: {error}"),
-            ));
-            wake(&failed_slot);
-        }
+        run_off_thread(&self.background.0, &self.slot, what, work, |name, job| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(job)
+                .map(drop)
+        });
     }
 
     /// Start the screen lock without blocking the event handler: see
@@ -2807,6 +2818,28 @@ mod tests {
             .expect("a locker that did not start is reported");
         assert_eq!(what, "Could not lock the screen");
         assert_eq!(error, "The screen locker did not start.");
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_is_reported_and_its_work_never_runs() {
+        let (sender, receiver) = mpsc::channel();
+        let slot: WakeSlot = Arc::new(Mutex::new(None));
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ran.clone();
+        run_off_thread(
+            &sender,
+            &slot,
+            "Could not lock the screen",
+            move || {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+            |_, _| Err(std::io::Error::other("out of threads")),
+        );
+        let Background::Failed(what, error) = receiver.try_recv().expect("the failure is sent");
+        assert_eq!(what, "Could not lock the screen");
+        assert_eq!(error, "Could not start a worker thread: out of threads");
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]
