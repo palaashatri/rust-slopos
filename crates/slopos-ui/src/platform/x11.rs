@@ -346,6 +346,9 @@ pub fn run<A: App>(
             window,
             &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
         )?;
+        // A round trip: the server has handled the grabs and the raise before
+        // the caller is told the lock is up.
+        conn.sync()?;
     }
     conn.flush()?;
 
