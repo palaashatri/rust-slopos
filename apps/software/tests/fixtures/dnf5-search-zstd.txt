@@ -1,0 +1,24 @@
+Matched fields: name (exact), summary
+ zstd.x86_64	Zstd compression library
+Matched fields: name, summary
+ gambas3-gb-compress-zstd.x86_64	Gambas3 component package for compress-zstd
+ gnatcoll-zstd.i686	The GNAT Components Collection – ZSTD binding
+ gnatcoll-zstd.x86_64	The GNAT Components Collection – ZSTD binding
+ gnatcoll-zstd-devel.i686	Development files for the GNAT Components Collection – ZSTD binding
+ gnatcoll-zstd-devel.x86_64	Development files for the GNAT Components Collection – ZSTD binding
+ libknet1-compress-zstd-plugin.x86_64	Provides libknet1 zstd support
+ libzstd.i686	Zstd shared library
+ libzstd.x86_64	Zstd shared library
+ libzstd-devel.i686	Header files for Zstd library
+ libzstd-devel.x86_64	Header files for Zstd library
+ libzstd-static.i686	Static variant of the Zstd library
+ libzstd-static.x86_64	Static variant of the Zstd library
+ mingw32-zstd.noarch	MinGW Windows zstd library
+ mingw64-zstd.noarch	MinGW Windows zstd library
+ perl-Compress-Stream-Zstd.x86_64	Perl interface to the Zstd (Zstandard) (de)compressor
+ perl-Compress-Zstd-tests.noarch	Tests for perl-Compress-Zstd
+ perl-IO-Compress-Zstd.noarch	Write zstd files/buffers
+ php-zstd-devel.x86_64	php-zstd developer files (header)
+ python3-httpx2+zstd.noarch	Metapackage for python3-httpx2: zstd extras
+ python3-kafka+zstd.noarch	Metapackage for python3-kafka: zstd extras
+ python3-pymongo+zstd.x86_64	Metapackage for python3-pymongo: zstd extras
