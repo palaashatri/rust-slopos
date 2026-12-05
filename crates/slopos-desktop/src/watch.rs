@@ -33,6 +33,10 @@ pub enum Change {
     },
     /// Something in ~/Desktop, the Trash or the mounts changed.
     Items,
+    /// Whether any trash directory holds an item. Found on the watcher
+    /// thread, because asking every mounted volume can block on a slow or
+    /// stalled one.
+    TrashFull(bool),
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -154,6 +158,14 @@ fn add_watch(fd: i32, path: &Path) {
 
 /// Follow `~/Desktop`, the Trash's files and the mount table.
 pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wake: Wake) {
+    // The Trash probe has its own thread: asking a stalled volume must not
+    // keep the item watcher from draining its events. The first probe is
+    // requested before inotify is set up, so the start-up state is found
+    // even where inotify is unavailable.
+    let probe = spawn_trash_probe(sender.clone(), wake.clone());
+    if let Some(probe) = &probe {
+        let _ = probe.try_send(());
+    }
     let _ = thread::Builder::new()
         .name("desktop-items".into())
         .spawn(move || {
@@ -219,12 +231,49 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
                         let _ = std::io::Read::read(&mut &*file, &mut buffer);
                     }
                 }
+                // The folder refreshes at once with the last known Trash
+                // state; the probe thread corrects it when it has an answer.
                 if sender.send(Change::Items).is_err() {
                     return;
                 }
                 wake();
+                if let Some(probe) = &probe {
+                    // A full channel means a probe is already pending.
+                    let _ = probe.try_send(());
+                }
             }
         });
+}
+
+/// Start the thread that asks the trash directories whether they hold
+/// anything. Each request on the returned channel triggers one probe; requests
+/// that arrive meanwhile are folded into the next. The answer is reported
+/// only when it changes.
+fn spawn_trash_probe(
+    sender: Sender<Change>,
+    wake: Wake,
+) -> Option<std::sync::mpsc::SyncSender<()>> {
+    // Capacity one: while a probe runs, at most one follow-up is kept.
+    let (requests, requested) = std::sync::mpsc::sync_channel::<()>(1);
+    thread::Builder::new()
+        .name("desktop-trash".into())
+        .spawn(move || {
+            let mut known = false;
+            while requested.recv().is_ok() {
+                // One probe answers every request made while it ran.
+                while requested.try_recv().is_ok() {}
+                let full = slopos_fileops::trash::has_items();
+                if full != known {
+                    known = full;
+                    if sender.send(Change::TrashFull(full)).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+            }
+        })
+        .ok()?;
+    Some(requests)
 }
 
 #[cfg(test)]
@@ -259,9 +308,40 @@ mod tests {
         // Give the thread its watch before changing anything.
         std::thread::sleep(std::time::Duration::from_millis(100));
         std::fs::write(desktop.join("note.txt"), "x").unwrap();
+        // The first Trash state may arrive ahead of the folder change.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(left).unwrap() {
+                Change::Items => break,
+                Change::TrashFull(_) => continue,
+                Change::Background { .. } => panic!("unexpected background change"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_trash_with_items_is_reported_without_inotify_events() {
+        let _guard = slopos_fileops::trash::TEST_ENV
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("data/Trash/files")).unwrap();
+        std::fs::write(dir.path().join("data/Trash/files/old.txt"), "x").unwrap();
+        let desktop = dir.path().join("Desktop");
+        std::fs::create_dir(&desktop).unwrap();
+        std::env::set_var("XDG_DATA_HOME", dir.path().join("data"));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        watch_items(
+            desktop,
+            dir.path().join("data/Trash/files"),
+            sender,
+            Arc::new(|| {}),
+        );
+        // Nothing touches ~/Desktop, yet the start-up probe reports.
         let change = receiver
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        assert!(matches!(change, Change::Items));
+        assert!(matches!(change, Change::TrashFull(true)));
     }
 }
