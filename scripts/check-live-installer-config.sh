@@ -173,12 +173,35 @@ live_image_has_dictionary() {
   package_listed cracklib-runtime && package_listed wamerican
 }
 
+layout_file_has_root() {  # $1: a partition.conf; needs a root entry inside partitionLayout
+  awk '
+    /^[[:space:]]*#/ { next }
+    /^partitionLayout:[[:space:]]*$/ { in_layout = 1; next }
+    /^[^[:space:]]/ { in_layout = 0 }
+    in_layout && /^[[:space:]]+mountPoint:[[:space:]]*"\/"[[:space:]]*$/ { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' "$1"
+}
+
 partition_layout_has_root() {
-  local f="$INSTALLER/modules/partition.conf" code
-  [[ -f "$f" ]] || return 1
-  code="$(grep -vE '^[[:space:]]*#' "$f")"  # comments never count
-  grep -qxE 'partitionLayout:[[:space:]]*' <<<"$code" &&   # not "[]" or inline
-    grep -qE '^[[:space:]]+mountPoint:[[:space:]]*"/"[[:space:]]*$' <<<"$code"
+  local f="$INSTALLER/modules/partition.conf"
+  [[ -f "$f" ]] && layout_file_has_root "$f"
+}
+
+# Regression: the check must reject an empty layout, a commented root entry and
+# a root mount point that sits outside partitionLayout.
+layout_check_rejects_bad_layouts() {
+  local d bad
+  d="$(mktemp -d)"
+  printf 'partitionLayout: []\n# mountPoint: "/"\n' >"$d/a"
+  printf 'partitionLayout:\nother:\n  mountPoint: "/"\n' >"$d/b"
+  printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/home"\n' >"$d/c"
+  bad=0
+  for f in a b c; do layout_file_has_root "$d/$f" && bad=1; done
+  printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/"\nother: 1\n' >"$d/ok"
+  layout_file_has_root "$d/ok" || bad=1
+  rm -rf "$d"
+  return "$bad"
 }
 
 polkit_user_matches_live_user() {  # the rule's subject.user is the casper live user
@@ -261,6 +284,7 @@ done
 echo "== static: installer configuration (packaging/iso/installer) =="
 check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary
 check "partition.conf defines a layout with a root partition" partition_layout_has_root
+check "the root-layout check rejects empty, commented and out-of-layout entries" layout_check_rejects_bad_layouts
 check "settings.conf exists" test -f "$SETTINGS"
 check "settings.conf selects the slopos branding" grep -qxF 'branding: slopos' "$SETTINGS"
 check "settings.conf uses the local module search path" grep -qxF 'modules-search: [ local ]' "$SETTINGS"
