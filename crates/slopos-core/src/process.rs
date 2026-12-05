@@ -265,7 +265,7 @@ pub fn terminal_run_args(terminal: &str, argv: &[String]) -> Option<Vec<String>>
         "xfce4-terminal" => "-x",
         "gnome-terminal" => "--",
         "x-terminal-emulator" | "xterm" | "konsole" | "lxterminal" | "alacritty" => "-e",
-        "kitty" => return Some(argv.to_vec()),
+        "kitty" | "xdg-terminal-exec" => return Some(argv.to_vec()),
         _ => return None,
     };
     let mut args = vec![flag.to_string()];
@@ -321,6 +321,11 @@ mod tests {
             ["-e", "htop", "-d"]
         );
         assert_eq!(super::terminal_run_args("kitty", &argv).unwrap(), argv);
+        // xdg-terminal-exec takes the command and its arguments directly.
+        assert_eq!(
+            super::terminal_run_args("xdg-terminal-exec", &argv).unwrap(),
+            argv
+        );
         // slopos-terminal takes no command, and an unknown one is not guessed.
         assert!(super::terminal_run_args("slopos-terminal", &argv).is_none());
         assert!(super::terminal_run_args("mystery-term", &argv).is_none());
