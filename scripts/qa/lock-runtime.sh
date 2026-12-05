@@ -37,6 +37,7 @@ XVFB= OPENBOX= LOCK= CREATED=
 cleanup() {
   [ -n "$LOCK" ] && kill "$LOCK" 2>/dev/null
   [ -n "$OPENBOX" ] && kill "$OPENBOX" 2>/dev/null
+  [ -n "${COMPOSITOR:-}" ] && kill "$COMPOSITOR" 2>/dev/null
   [ -n "$XVFB" ] && kill "$XVFB" 2>/dev/null
   wait 2>/dev/null
   rm -f "$PAMFILE"
@@ -62,6 +63,16 @@ start_xvfb "$WORK/xvfb.log" -ac || exit 2
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
+# LOCK_QA_COMPOSITOR=1 runs the whole check under a compositing manager, which
+# makes the server report a covered window as unobscured.
+if [ "${LOCK_QA_COMPOSITOR:-0}" = 1 ]; then
+  command -v xcompmgr >/dev/null || { echo "LOCK_QA_COMPOSITOR needs xcompmgr" >&2; exit 2; }
+  xcompmgr >"$WORK/xcompmgr.log" 2>&1 &
+  COMPOSITOR=$!
+  sleep 1
+  kill -0 "$COMPOSITOR" 2>/dev/null
+  check "a compositing manager is running" $?
+fi
 
 # 1. No PAM service: refuse to lock rather than lock the user out.
 as_user "$BIN" >"$WORK/nopam.out" 2>&1
@@ -79,6 +90,30 @@ sleep 4
 kill -0 "$LOCK" 2>/dev/null
 check "the lock is running and covering the screen" $?
 [ -n "$OUT" ] && import -window root "$OUT/lock-locked.png"
+# Something mapped after the lock (a notification, a new window) must not end
+# up above it: the lock raises itself when it is covered.
+lock_win=$(xwininfo -root -children | grep '"Screen locked"' | grep -oE '0x[0-9a-f]+' | head -n 1)
+as_user python3 "$(dirname "$0")/x11-override-window.py" 6 >"$WORK/cover.out" 2>&1 &
+COVER=$!
+sleep 2
+cover_win=$(head -n 1 "$WORK/cover.out")
+# xwininfo lists the root's children from the top of the stack down. The
+# covering window (override-redirect, like a toast) must exist and sit below
+# the lock.
+children=$(xwininfo -root -children | grep -E '^ +0x')
+top=$(printf '%s\n' "$children" | head -n 1 | grep -oE '0x[0-9a-f]+' | head -n 1)
+printf '%s\n' "$children" | grep -q ' 300x120+200+200'
+check "the covering window is mapped (${cover_win:-none})" $?
+[ -n "$lock_win" ] && [ "$((top))" -eq "$((lock_win))" ]
+check "a window mapped after the lock does not stay above it (top ${top:-none}, lock ${lock_win:-none})" $?
+# The same fact as pixels: the covering window is solid red, so the screen
+# where it sits must not be red while the lock is up.
+import -window root "$WORK/covered.png"
+cover_pixel=$(convert "$WORK/covered.png" -format '%[hex:u.p{350,260}]' info: 2>/dev/null)
+[ -n "$cover_pixel" ] && [ "$cover_pixel" != "FF0000" ]
+check "the screen where the covering window sits is not its colour (${cover_pixel:-unread})" $?
+[ -n "$OUT" ] && cp "$WORK/covered.png" "$OUT/lock-covered.png"
+kill "$COVER" 2>/dev/null
 sleep 0.5
 xdotool type --delay 40 "$BAD"
 xdotool key Return

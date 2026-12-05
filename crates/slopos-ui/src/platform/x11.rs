@@ -201,6 +201,11 @@ pub fn run<A: App>(
         .unwrap_or((0, 0));
 
     let window = conn.generate_id()?;
+    let lock_visibility_mask = if matches!(options.kind, WindowKind::Lock) {
+        EventMask::VISIBILITY_CHANGE
+    } else {
+        EventMask::NO_EVENT
+    };
     conn.create_window(
         screen.root_depth,
         window,
@@ -218,6 +223,9 @@ pub fn run<A: App>(
             .event_mask(
                 EventMask::EXPOSURE
                     | EventMask::STRUCTURE_NOTIFY
+                    // The lock window learns when anything covers it (a toast
+                    // or popup mapped later) and raises itself again.
+                    | lock_visibility_mask
                     | EventMask::KEY_PRESS
                     | EventMask::BUTTON_PRESS
                     | EventMask::BUTTON_RELEASE
@@ -306,6 +314,21 @@ pub fn run<A: App>(
         &options.global_keys,
     )?;
 
+    if options.kind == WindowKind::Lock {
+        // A compositor makes the server report a covered window as unobscured,
+        // so visibility alone is not enough. Any other window that appears or
+        // is restacked at the root is also a reason to come back on top.
+        conn.change_window_attributes(
+            screen.root,
+            &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(
+                conn.get_window_attributes(screen.root)?
+                    .reply()?
+                    .your_event_mask
+                    | EventMask::SUBSTRUCTURE_NOTIFY,
+            ),
+        )?;
+    }
+
     conn.map_window(window)?;
     if let Some((x, y)) = options.position {
         conn.configure_window(
@@ -318,6 +341,14 @@ pub fn run<A: App>(
     if options.kind == WindowKind::Lock {
         // Requests are handled in order, so the grabs see the mapped window.
         grab_for_lock(&conn, window)?;
+        // Anything mapped before the root events were selected is below now.
+        conn.configure_window(
+            window,
+            &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+        )?;
+        // A round trip: the server has handled the grabs and the raise before
+        // the caller is told the lock is up.
+        conn.sync()?;
     }
     conn.flush()?;
 
@@ -703,6 +734,45 @@ pub fn run<A: App>(
                 continue;
             }
             match event {
+                XEvent::VisibilityNotify(visibility)
+                    if visibility.window == window
+                        && lock_must_rise(
+                            options.kind,
+                            visibility.state != x11rb::protocol::xproto::Visibility::UNOBSCURED,
+                        ) =>
+                {
+                    conn.configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    )?;
+                    conn.flush()?;
+                }
+                XEvent::MapNotify(map)
+                    if map.window != window && lock_must_rise_for_sibling(options.kind, true) =>
+                {
+                    conn.configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    )?;
+                    conn.flush()?;
+                    continue;
+                }
+                XEvent::ConfigureNotify(configure)
+                    if configure.window != window
+                        && configure.event == screen.root
+                        && lock_must_rise_for_sibling(options.kind, true) =>
+                {
+                    conn.configure_window(
+                        window,
+                        &ConfigureWindowAux::new()
+                            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+                    )?;
+                    conn.flush()?;
+                    // A sibling's restack is not this window's resize.
+                    continue;
+                }
                 XEvent::Expose(expose) if expose.count == 0 && expose.window == window => {
                     // The server may have dropped the window's pixels: resend all of them.
                     presenter.invalidate();
@@ -993,6 +1063,21 @@ struct Popup {
     surface: RasterSurface,
     presenter: Presenter,
     needs_paint: bool,
+}
+
+/// A lock window that something has covered must come back on top. This is
+/// reactive: the cover can be there until the visibility event arrives and the
+/// raise is processed, so it shortens the time the lock is hidden, it does not
+/// make a notification or popup mapped after it impossible.
+fn lock_must_rise(kind: WindowKind, obscured: bool) -> bool {
+    kind == WindowKind::Lock && obscured
+}
+
+/// Another window mapped or restacked at the root: a lock window rises above
+/// it, which keeps it on top where a compositor hides obscuration from the
+/// visibility event.
+fn lock_must_rise_for_sibling(kind: WindowKind, other_window: bool) -> bool {
+    kind == WindowKind::Lock && other_window
 }
 
 /// The window an input or expose event is addressed to.
@@ -2011,6 +2096,16 @@ pub fn screen_size() -> Result<(u32, u32), PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_covered_lock_window_raises_itself() {
+        assert!(lock_must_rise(WindowKind::Lock, true));
+        assert!(!lock_must_rise(WindowKind::Lock, false));
+        assert!(!lock_must_rise(WindowKind::Normal, true));
+        assert!(!lock_must_rise(WindowKind::Desktop, true));
+        assert!(lock_must_rise_for_sibling(WindowKind::Lock, true));
+        assert!(!lock_must_rise_for_sibling(WindowKind::Normal, true));
+    }
 
     fn modifier_mapping(keycodes: &[u8]) -> GetModifierMappingReply {
         let mut keycodes = keycodes.to_vec();

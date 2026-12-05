@@ -1,7 +1,25 @@
 //! Session power and state actions via standards-compliant APIs (D-Bus / logind) and verified command fallbacks.
 
-use std::path::PathBuf;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+/// SLOPOS's own locker. It is the first choice, and only counts when its PAM
+/// service file is installed: without that file it refuses to cover the
+/// screen (exit status 3), so offering it would be a Lock Screen that does
+/// nothing.
+const OWN_LOCKER: &str = "slopos-lock";
+const OWN_LOCKER_PAM_FILE: &str = "/etc/pam.d/slopos-lock";
+
+/// The own locker's program when it can really lock: found, and its PAM
+/// service file present.
+fn own_locker(found: Option<PathBuf>, pam_file: &Path) -> Option<PathBuf> {
+    found.filter(|_| pam_file.is_file())
+}
+
+fn own_locker_available() -> Option<PathBuf> {
+    own_locker(resolve_program(OWN_LOCKER), Path::new(OWN_LOCKER_PAM_FILE))
+}
 
 /// Verified concrete locker binaries that directly lock X11 displays.
 const CONCRETE_LOCKER_COMMANDS: &[(&str, &[&str])] = &[
@@ -31,40 +49,152 @@ const POWEROFF_COMMANDS: &[(&str, &[&str])] = &[
     ("poweroff", &[]),
 ];
 
-/// Lock the session using freedesktop/GNOME screensaver D-Bus APIs or verified system lockers.
+/// How long to wait for SLOPOS's locker to say it covers the screen.
+const LOCKER_READY_MS: libc::c_int = 2000;
+
+/// Start `slopos-lock` and report whether it is covering the screen, or still
+/// starting after `LOCKER_READY_MS`. A locker that ends first, for example
+/// because its X grab was refused, returns false so the caller falls back. One
+/// that is merely slow stays supervised: if it then ends without ever covering
+/// the screen, the other lockers are tried then (`lock_fallbacks`).
+fn start_own_locker(path: &std::path::Path) -> bool {
+    start_locker(
+        path,
+        LOCKER_READY_MS,
+        Box::new(|| {
+            lock_fallbacks();
+        }),
+    )
+}
+
+/// `start_own_locker` with the deadline and the late-failure action injected,
+/// so both can be tested.
+fn start_locker(
+    path: &std::path::Path,
+    ready_ms: libc::c_int,
+    on_late_failure: Box<dyn FnOnce() + Send>,
+) -> bool {
+    use std::io::Read;
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe2 writes two descriptors into `fds`.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return false;
+    }
+    // SAFETY: both descriptors were just created and are owned here.
+    let (read, write) = unsafe {
+        (
+            std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+        )
+    };
+    // SAFETY: clear close-on-exec on the write end so the locker inherits it.
+    if unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFD, 0) } != 0 {
+        return false;
+    }
+    // The shared launcher detaches the locker and reaps it when it ends.
+    let spawned = slopos_core::process::spawn_detached(
+        path,
+        ["--ready-fd".to_owned(), write.as_raw_fd().to_string()],
+    );
+    // Only the locker keeps the write end: EOF on the read end means it ended.
+    drop(write);
+    if spawned.is_err() {
+        return false;
+    }
+    let mut poll = libc::pollfd {
+        fd: read.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd for the duration of the call.
+    let ready = unsafe { libc::poll(&mut poll, 1, ready_ms) };
+    if ready > 0 {
+        let mut byte = [0u8; 1];
+        // SAFETY: reads at most one byte into a one-byte buffer.
+        let n = unsafe { libc::read(read.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+        return n == 1;
+    }
+    // Still starting. It is alive, so do not start a second locker beside it,
+    // but do not take its word for it either: wait (blocked, not polling) for
+    // either the readiness byte or the end of the process, and fall back if
+    // it ends without having covered the screen.
+    let monitor = std::thread::Builder::new()
+        .name("slopos-locker-ready".into())
+        .spawn(move || {
+            let mut file = std::fs::File::from(read);
+            let mut byte = [0u8; 1];
+            let ready = loop {
+                match file.read(&mut byte) {
+                    Ok(1) => break true,
+                    Ok(_) => break false,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break false,
+                }
+            };
+            if !ready {
+                log::error!("the screen locker ended before it covered the screen; trying another");
+                on_late_failure();
+            }
+        });
+    monitor.is_ok()
+}
+
+/// Lock the session using SLOPOS's own locker, then the freedesktop/GNOME
+/// screensaver D-Bus APIs, then verified system lockers.
 /// Returns true if an active locking mechanism was successfully invoked.
 pub fn lock_screen() -> bool {
-    // 1. Try freedesktop screensaver D-Bus interface
-    if lock_via_dbus(
+    lock_in_order(
+        || own_locker_available().is_some_and(|path| start_own_locker(&path)),
+        |name, path, interface| lock_via_dbus(name, path, interface, "Lock"),
+        || try_commands(CONCRETE_LOCKER_COMMANDS),
+    )
+}
+
+/// The order of the locking steps, with each step a parameter so that a test
+/// can record which ran: the own locker first, an accepted start stops there,
+/// then the D-Bus screensavers, then the standalone programs.
+fn lock_in_order(
+    own: impl FnOnce() -> bool,
+    mut dbus: impl FnMut(&str, &str, &str) -> bool,
+    concrete: impl FnOnce() -> bool,
+) -> bool {
+    if own() {
+        return true;
+    }
+    if dbus(
         "org.freedesktop.ScreenSaver",
         "/org/freedesktop/ScreenSaver",
         "org.freedesktop.ScreenSaver",
-        "Lock",
     ) {
         return true;
     }
-
-    // 2. Try GNOME screensaver D-Bus interface
-    if lock_via_dbus(
+    if dbus(
         "org.gnome.ScreenSaver",
         "/org/gnome/ScreenSaver",
         "org.gnome.ScreenSaver",
-        "Lock",
     ) {
         return true;
     }
+    concrete()
+}
 
-    // 3. Try verified standalone locker binaries
-    if try_commands(CONCRETE_LOCKER_COMMANDS) {
-        return true;
-    }
-
-    false
+/// The lockers other than SLOPOS's own: the D-Bus screensaver interfaces, then
+/// verified standalone programs.
+fn lock_fallbacks() -> bool {
+    lock_in_order(
+        || false,
+        |name, path, interface| lock_via_dbus(name, path, interface, "Lock"),
+        || try_commands(CONCRETE_LOCKER_COMMANDS),
+    )
 }
 
 /// Determine whether a functional screen locker is actually present and callable.
 /// Does not report true on generic logind presence alone if no locker daemon or binary exists.
 pub fn can_lock_screen() -> bool {
+    if own_locker_available().is_some() {
+        return true;
+    }
+
     // Check if session bus has an active ScreenSaver provider
     if has_dbus_screensaver() {
         return true;
@@ -225,7 +355,157 @@ pub fn resolve_program(program: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("locker");
+        std::fs::write(&path, format!("#!/bin/bash\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_locker_that_ends_before_it_is_ready_is_not_reported_as_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!start_own_locker(&script(dir.path(), "exit 1")));
+    }
+
+    #[test]
+    fn a_locker_that_signals_ready_counts_as_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = script(dir.path(), "eval \"echo ok >&$2\"\nsleep 1");
+        // Executing a file another test thread's fork may still hold open for
+        // writing fails with ETXTBSY; that is the test's race, not the
+        // locker's, so give it a few tries.
+        let started = (0..20).any(|_| {
+            let up = start_own_locker(&ready);
+            if !up {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            up
+        });
+        assert!(started, "the locker never reported ready");
+    }
+
+    #[test]
+    fn a_slow_locker_that_then_fails_starts_the_fallbacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = script(dir.path(), "sleep 1\nexit 1");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = (0..20).any(|_| {
+            let up = start_locker(
+                &slow,
+                100,
+                Box::new({
+                    let sender = sender.clone();
+                    move || {
+                        let _ = sender.send(());
+                    }
+                }),
+            );
+            if !up {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            up
+        });
+        assert!(started, "a locker still starting counts as locking for now");
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok(),
+            "its failure must start the fallbacks"
+        );
+    }
+
+    #[test]
+    fn a_slow_locker_that_then_signals_ready_starts_no_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = script(dir.path(), "sleep 0.5\neval \"echo ok >&$2\"\nsleep 1");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let started = (0..20).any(|_| {
+            let up = start_locker(
+                &slow,
+                100,
+                Box::new({
+                    let sender = sender.clone();
+                    move || {
+                        let _ = sender.send(());
+                    }
+                }),
+            );
+            if !up {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            up
+        });
+        assert!(started);
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_millis(2500))
+                .is_err(),
+            "a locker that did cover the screen must not be replaced"
+        );
+    }
+
     use super::*;
+
+    #[test]
+    fn the_locking_steps_run_in_order_and_stop_at_the_first_that_works() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let run = |own: bool, bus: &[&str], concrete: bool| {
+            calls.borrow_mut().clear();
+            let result = lock_in_order(
+                || {
+                    calls.borrow_mut().push("own".to_string());
+                    own
+                },
+                |name, _, _| {
+                    calls.borrow_mut().push(name.to_string());
+                    bus.contains(&name)
+                },
+                || {
+                    calls.borrow_mut().push("concrete".to_string());
+                    concrete
+                },
+            );
+            (result, calls.borrow().clone())
+        };
+        assert_eq!(run(true, &[], false), (true, vec!["own".into()]));
+        assert_eq!(
+            run(false, &["org.freedesktop.ScreenSaver"], false),
+            (
+                true,
+                vec!["own".into(), "org.freedesktop.ScreenSaver".into()]
+            )
+        );
+        assert_eq!(
+            run(false, &[], true),
+            (
+                true,
+                vec![
+                    "own".into(),
+                    "org.freedesktop.ScreenSaver".into(),
+                    "org.gnome.ScreenSaver".into(),
+                    "concrete".into()
+                ]
+            )
+        );
+        assert!(!run(false, &[], false).0);
+    }
+
+    #[test]
+    fn the_own_locker_counts_only_with_its_pam_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let pam = dir.path().join("slopos-lock");
+        let program = Some(PathBuf::from("/usr/bin/slopos-lock"));
+        assert_eq!(own_locker(program.clone(), &pam), None, "no PAM file");
+        std::fs::write(&pam, "auth required pam_deny.so\n").unwrap();
+        assert_eq!(
+            own_locker(program, &pam),
+            Some(PathBuf::from("/usr/bin/slopos-lock"))
+        );
+        assert_eq!(own_locker(None, &pam), None, "no program");
+    }
 
     #[test]
     fn a_fallback_only_counts_when_it_exits_successfully() {

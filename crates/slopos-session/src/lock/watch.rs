@@ -286,6 +286,53 @@ fn take_inhibitor(bus: &zbus::blocking::Connection) -> Option<OwnedFd> {
 /// the pipe reaching end-of-file means it is gone. Two threads report back
 /// through `sender`: one when the process ends, one when it is ready or has
 /// had [`READY_TIMEOUT`] to become ready.
+/// What to tell the user when the locker refused to start because its PAM
+/// service file is missing (exit status 3); nothing for any other status.
+fn not_configured_notice(code: Option<i32>) -> Option<&'static str> {
+    (code == Some(i32::from(super::EXIT_NOT_CONFIGURED))).then_some(
+        "The screen was not locked: /etc/pam.d/slopos-lock is missing, so no password could unlock it. Idle and sleep locking are off until it is installed.",
+    )
+}
+
+/// How long the missing-lock notice stays up, in milliseconds.
+const NOTICE_MS: i32 = 15_000;
+/// The last notice's id, so a repeat replaces it instead of piling up.
+static LAST_NOTICE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A desktop notification, best effort: the session may have no bar yet.
+fn tell_the_user(text: &str) {
+    let Ok(connection) = zbus::blocking::Connection::session() else {
+        return;
+    };
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        &connection,
+        "org.freedesktop.Notifications",
+        "/org/freedesktop/Notifications",
+        "org.freedesktop.Notifications",
+    ) else {
+        return;
+    };
+    let actions: Vec<&str> = Vec::new();
+    let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> =
+        std::collections::HashMap::new();
+    let id: zbus::Result<u32> = proxy.call(
+        "Notify",
+        &(
+            "Screen lock",
+            LAST_NOTICE.load(std::sync::atomic::Ordering::Relaxed),
+            "",
+            "Screen lock is off",
+            text,
+            actions,
+            hints,
+            NOTICE_MS,
+        ),
+    );
+    if let Ok(id) = id {
+        LAST_NOTICE.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn spawn_locker(locker: &Path, sender: Sender<Message>) -> Result<(), String> {
     let (read, write) = pipe()?;
     let started = Instant::now();
@@ -301,20 +348,31 @@ fn spawn_locker(locker: &Path, sender: Sender<Message>) -> Result<(), String> {
     thread::Builder::new()
         .name("slopos-locker-wait".into())
         .spawn(move || {
-            let clean = match child.wait() {
+            let (clean, notice) = match child.wait() {
                 Ok(status) => {
                     log::info!("screen locker ended ({status})");
                     // A refused start never covered the screen, so it is not
                     // an unlock to undo, and it must not be retried in a loop.
-                    status.success() || status.code() == Some(i32::from(super::EXIT_NOT_CONFIGURED))
+                    let clean = status.success()
+                        || status.code() == Some(i32::from(super::EXIT_NOT_CONFIGURED));
+                    (clean, not_configured_notice(status.code()))
                 }
                 Err(error) => {
                     log::error!("waiting for the screen locker failed: {error}");
-                    false
+                    (false, None)
                 }
             };
             let lived = started.elapsed();
+            // Report the exit first: the notice below talks to the session bus
+            // and can block, and the watcher must not wait for it to learn the
+            // locker is gone.
             let _ = exit_sender.send(Message::LockerExited { clean, lived });
+            if let Some(notice) = notice {
+                // Idle and suspend locks would otherwise do nothing with only
+                // a log line to say so.
+                log::error!("{notice}");
+                tell_the_user(notice);
+            }
         })
         .map_err(|error| error.to_string())?;
 
@@ -454,6 +512,17 @@ mod tests {
         drop(write);
         // A hangup (locker gone) also counts as readable.
         wait_readable(read.as_raw_fd(), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_missing_pam_service_is_reported_to_the_user() {
+        let notice = not_configured_notice(Some(i32::from(super::super::EXIT_NOT_CONFIGURED)))
+            .expect("exit status 3 is the missing PAM file");
+        assert!(notice.contains("/etc/pam.d/slopos-lock"));
+        assert!(notice.contains("Idle and sleep locking are off"));
+        assert_eq!(not_configured_notice(Some(0)), None);
+        assert_eq!(not_configured_notice(Some(1)), None);
+        assert_eq!(not_configured_notice(None), None, "killed by a signal");
     }
 
     fn watcher_with(locker: &str) -> (Watcher, mpsc::Receiver<Message>) {
