@@ -10,6 +10,7 @@ zathura-pdf-mupdf
 firefox
 supertux
 networkmanager
+wpa_supplicant
 pipewire
 pipewire-pulse
 wireplumber

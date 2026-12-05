@@ -287,6 +287,10 @@ done
 
 echo "== static: installer configuration (packaging/iso/installer) =="
 check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary
+live_image_has_wifi_supplicant() {  # NetworkManager only recommends it; the image installs with --no-install-recommends
+  grep -qx 'wpasupplicant' "$ROOT/packaging/deps/ubuntu.txt"
+}
+check "live image installs wpasupplicant (Wi-Fi devices stay 'unavailable' in NetworkManager without it)" live_image_has_wifi_supplicant
 if python3 -c 'import yaml' 2>/dev/null; then
   check "partition.conf defines a layout with a root partition" partition_layout_has_root
   check "the root-layout check rejects empty, commented, nested and out-of-layout entries" layout_check_rejects_bad_layouts
