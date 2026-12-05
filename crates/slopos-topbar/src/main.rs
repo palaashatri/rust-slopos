@@ -1686,10 +1686,10 @@ impl TopBar {
                 };
                 match app.command_for(&[]) {
                     Some(argv) => {
-                        if let Err(error) = process::launch(
-                            &argv[0],
-                            &argv[1..].iter().map(String::as_str).collect::<Vec<_>>(),
-                        ) {
+                        let program = argv[0].to_string_lossy().into_owned();
+                        let args: Vec<&std::ffi::OsStr> =
+                            argv[1..].iter().map(|arg| arg.as_os_str()).collect();
+                        if let Err(error) = process::launch_os(&program, &args) {
                             self.message("Could not open the application", &error, control);
                         }
                     }

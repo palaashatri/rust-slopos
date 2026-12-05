@@ -37,9 +37,17 @@ fn parse_user_dirs(text: &str, home: &Path) -> Option<PathBuf> {
 }
 
 /// `Screenshot-YYYY-MM-DD-HHMMSS.png` for a Unix time, in UTC.
+#[cfg(test)]
 pub fn file_name(unix_seconds: u64) -> String {
-    let days = (unix_seconds / 86_400) as i64;
-    let seconds_of_day = unix_seconds % 86_400;
+    file_name_with_offset(unix_seconds, 0)
+}
+
+/// The same name with the clock reading `utc_offset` seconds east of UTC, so
+/// the name agrees with the wall clock the user sees.
+pub fn file_name_with_offset(unix_seconds: u64, utc_offset: i64) -> String {
+    let local = (unix_seconds as i64).saturating_add(utc_offset).max(0) as u64;
+    let days = (local / 86_400) as i64;
+    let seconds_of_day = local % 86_400;
     let (year, month, day) = civil_from_days(days);
     format!(
         "Screenshot-{year:04}-{month:02}-{day:02}-{:02}{:02}{:02}.png",
@@ -47,6 +55,26 @@ pub fn file_name(unix_seconds: u64) -> String {
         (seconds_of_day % 3_600) / 60,
         seconds_of_day % 60
     )
+}
+
+/// Seconds east of UTC that the system's time zone has at `unix_seconds`
+/// (daylight saving included), or 0 when it cannot be read.
+pub fn local_utc_offset(unix_seconds: u64) -> i64 {
+    let Ok(time) = libc::time_t::try_from(unix_seconds) else {
+        return 0;
+    };
+    // SAFETY: localtime_r writes only to the `tm` it is given; a zeroed `tm`
+    // is a valid value for every field.
+    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call.
+    let result = unsafe { libc::localtime_r(&time, &mut parts) };
+    if result.is_null() {
+        0
+    } else {
+        // `tm_gmtoff` is 32 bits wide on 32-bit targets such as armv7.
+        #[allow(clippy::useless_conversion)]
+        i64::from(parts.tm_gmtoff)
+    }
 }
 
 /// Days since 1970-01-01 to (year, month, day). Howard Hinnant's algorithm.
@@ -131,7 +159,11 @@ pub fn save_png(
 ) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let bytes = encode_png(image)?;
-    create_unique_file(dir, &file_name(unix_seconds), &bytes)
+    create_unique_file(
+        dir,
+        &file_name_with_offset(unix_seconds, local_utc_offset(unix_seconds)),
+        &bytes,
+    )
 }
 
 /// Shortens `text` to `max_chars` characters, keeping both ends of a path.
@@ -255,6 +287,33 @@ mod tests {
         let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 0, 255]));
         assert!(save_png(&image, &blocker, 0).is_err());
         assert_eq!(std::fs::read(&blocker).unwrap(), b"file");
+    }
+
+    #[test]
+    fn a_name_follows_the_wall_clock_offset_across_midnight() {
+        // 2026-11-27 22:30:00 UTC.
+        let utc = 1_795_818_600;
+        assert_eq!(
+            file_name_with_offset(utc, 0),
+            "Screenshot-2026-11-27-223000.png"
+        );
+        // UTC+5:30 is already the next day.
+        assert_eq!(
+            file_name_with_offset(utc, 19_800),
+            "Screenshot-2026-11-28-040000.png"
+        );
+        // UTC-8 is still the same day.
+        assert_eq!(
+            file_name_with_offset(utc, -28_800),
+            "Screenshot-2026-11-27-143000.png"
+        );
+        // Before the epoch, in a zone west of UTC, the name does not wrap.
+        assert_eq!(
+            file_name_with_offset(0, -3_600),
+            "Screenshot-1970-01-01-000000.png"
+        );
+        let offset = local_utc_offset(utc);
+        assert!(offset.abs() <= 14 * 3_600, "{offset}");
     }
 
     #[test]

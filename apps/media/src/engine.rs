@@ -823,15 +823,33 @@ pub(crate) mod tests {
     /// Seek to 0 s repeatedly and take frames at 0 s until one satisfies `want`.
     /// Fails after five seconds, so a stale frame is skipped and a real
     /// disagreement is reported.
+    /// Whether any pixel of `frame` is not black. The test pattern is black, so
+    /// such a pixel can only come from a drawn subtitle.
+    fn has_non_black_pixels(frame: &Frame) -> bool {
+        frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[0] != 0 || pixel[1] != 0 || pixel[2] != 0)
+    }
+
     fn frame_matching(player: &Player, want: impl Fn(&Frame) -> bool) -> Frame {
+        frame_matching_at(player, Duration::ZERO, want)
+    }
+
+    /// A frame near `at` that `want` accepts. Each round drains old frames,
+    /// seeks and looks for 700 ms, so a frame decoded before the subtitle
+    /// state settled only costs another round. Gives up after 5 s.
+    fn frame_matching_at(player: &Player, at: Duration, want: impl Fn(&Frame) -> bool) -> Frame {
         let start = Instant::now();
         loop {
             while player.take_frame().is_some() {}
-            player.seek(Duration::ZERO).unwrap();
+            player.seek(at).unwrap();
             let round = Instant::now();
             while round.elapsed() < Duration::from_millis(700) {
                 if let Some(frame) = player.take_frame() {
-                    if frame.position <= Duration::from_millis(40) && want(&frame) {
+                    if frame.position.abs_diff(at) <= Duration::from_millis(40) && want(&frame) {
                         return frame;
                     }
                 }
@@ -839,7 +857,7 @@ pub(crate) mod tests {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(5),
-                "no frame at 0 s showed the expected subtitle state"
+                "no frame at {at:?} showed the expected subtitle state"
             );
         }
     }
@@ -1003,9 +1021,11 @@ pub(crate) mod tests {
         player.set_subtitle_track(Some(0));
         assert_eq!(player.current_text(), 0);
         assert!(player.subtitles_flag());
-        while player.take_frame().is_some() {}
-        player.seek(Duration::ZERO).unwrap();
-        let shown = frame_at(&player, Duration::ZERO, Duration::from_secs(5));
+        // The first frame at 0 s can be decoded before the cue is drawn onto it
+        // (the subtitle stream lags the video on a loaded machine), so a frame
+        // is only the "shown" state once it has pixels the black pattern does
+        // not: the cue's.
+        let shown = frame_matching(&player, has_non_black_pixels);
         player.set_subtitle_track(None);
         assert!(!player.subtitles_flag());
         let hidden = frame_matching(&player, |f| f.rgba != shown.rgba);
@@ -1042,7 +1062,10 @@ pub(crate) mod tests {
         let early = Duration::from_millis(500);
         let late = Duration::from_millis(2500);
         let off_early = shot(None, early);
-        let on_early = shot(Some(0), early);
+        // The cue is on screen at 0.5 s, but the first frame there can be
+        // decoded before it is drawn: wait for a frame that has it.
+        player.set_subtitle_track(Some(0));
+        let on_early = frame_matching_at(&player, early, has_non_black_pixels);
         let on_late = shot(Some(0), late);
         let off_late = shot(None, late);
         // Each frame is the one for its time, so the comparison is like for like.

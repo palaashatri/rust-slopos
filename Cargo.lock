@@ -3852,6 +3852,7 @@ dependencies = [
  "accesskit",
  "env_logger",
  "image",
+ "libc",
  "slopos-core",
  "slopos-ui",
  "tempfile",

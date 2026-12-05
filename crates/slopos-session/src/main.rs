@@ -12,7 +12,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -302,7 +302,7 @@ struct SessionLock {
 
 impl SessionLock {
     fn acquire() -> Result<Self, String> {
-        let path = session_pid_path();
+        let path = session_pid_path()?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)
                 .map_err(|error| format!("create {}: {error}", dir.display()))?;
@@ -334,13 +334,43 @@ impl Drop for SessionLock {
     }
 }
 
-fn session_pid_path() -> PathBuf {
+fn session_pid_path() -> Result<PathBuf, String> {
+    let display = env::var("DISPLAY").unwrap_or_default();
+    let name = format!("slopos-session{}.pid", display_suffix(&display));
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(env::temp_dir);
-    let display = env::var("DISPLAY").unwrap_or_default();
-    runtime.join(format!("slopos-session{}.pid", display_suffix(&display)))
+        .filter(|dir| dir.is_absolute());
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    Ok(match runtime {
+        Some(dir) => dir,
+        None => private_fallback_dir(&env::temp_dir(), uid)?,
+    }
+    .join(name))
+}
+
+/// A directory only this user can use, for when `XDG_RUNTIME_DIR` is unset. A
+/// shared `/tmp` is not enough on its own: another user could create the
+/// session's file first and stop the session from starting. The directory is
+/// `<base>/slopos-<uid>`, created with mode 0700, and refused unless it is a
+/// real directory (not a link) that this user owns and nobody else can enter.
+fn private_fallback_dir(base: &Path, uid: u32) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let dir = base.join(format!("slopos-{uid}"));
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("create {}: {error}", dir.display())),
+    }
+    let meta = fs::symlink_metadata(&dir)
+        .map_err(|error| format!("inspect {}: {error}", dir.display()))?;
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} is not a private directory owned by this user; set XDG_RUNTIME_DIR",
+            dir.display()
+        ));
+    }
+    Ok(dir)
 }
 
 fn display_suffix(display: &str) -> String {
@@ -374,7 +404,13 @@ fn session_pid(file: &File) -> Option<i32> {
 }
 
 fn logout() -> ExitCode {
-    let path = session_pid_path();
+    let path = match session_pid_path() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("slopos-session: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let Ok(file) = OpenOptions::new().read(true).open(&path) else {
         eprintln!(
             "slopos-session: no SLOPOS session is running on this display ({})",
@@ -453,6 +489,43 @@ mod tests {
         assert_eq!(display_suffix(":0"), "_0");
         assert_eq!(display_suffix("localhost:10.0"), "localhost_10_0");
         assert_eq!(display_suffix("../x"), "___x");
+    }
+
+    #[test]
+    fn the_fallback_directory_is_private_and_refuses_another_users_or_a_link() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let base = std::env::temp_dir().join(format!("slopos-fallback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+
+        let dir = private_fallback_dir(&base, uid).unwrap();
+        assert_eq!(dir, base.join(format!("slopos-{uid}")));
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // Asking again accepts the directory it made.
+        assert_eq!(private_fallback_dir(&base, uid).unwrap(), dir);
+
+        // Someone else got there first with open permissions: refused.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_fallback_dir(&base, uid).is_err());
+        fs::remove_dir(&dir).unwrap();
+
+        // A link in its place is refused, not followed.
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(&elsewhere, &dir).unwrap();
+        assert!(private_fallback_dir(&base, uid).is_err());
+
+        // A directory for another uid is not this user's to use.
+        let other = uid.wrapping_add(1);
+        let theirs = private_fallback_dir(&base, other);
+        assert!(theirs.is_err(), "owned by this user, not uid {other}");
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
