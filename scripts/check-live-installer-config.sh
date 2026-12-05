@@ -178,8 +178,9 @@ layout_file_has_root() {  # $1: a partition.conf; needs a root entry inside part
     /^[[:space:]]*#/ { next }
     /^partitionLayout:[[:space:]]*$/ { in_layout = 1; next }
     /^[^[:space:]]/ { in_layout = 0 }
-    in_layout && /^[[:space:]]+mountPoint:[[:space:]]*"\/"[[:space:]]*$/ { found = 1 }
-    END { exit found ? 0 : 1 }
+    in_layout && /^[[:space:]]*-[[:space:]]/ { item = 1 }  # a list entry opens each partition
+    in_layout && /^[[:space:]]+(-[[:space:]]+)?mountPoint:[[:space:]]*"\/"[[:space:]]*$/ { found = 1 }
+    END { exit (found && item) ? 0 : 1 }
   ' "$1"
 }
 
@@ -196,8 +197,9 @@ layout_check_rejects_bad_layouts() {
   printf 'partitionLayout: []\n# mountPoint: "/"\n' >"$d/a"
   printf 'partitionLayout:\nother:\n  mountPoint: "/"\n' >"$d/b"
   printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/home"\n' >"$d/c"
+  printf 'partitionLayout:\n  mountPoint: "/"\n' >"$d/d"  # a mapping, not a list
   bad=0
-  for f in a b c; do layout_file_has_root "$d/$f" && bad=1; done
+  for f in a b c d; do layout_file_has_root "$d/$f" && bad=1; done
   printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/"\nother: 1\n' >"$d/ok"
   layout_file_has_root "$d/ok" || bad=1
   rm -rf "$d"
