@@ -37,6 +37,7 @@ XVFB= OPENBOX= LOCK= CREATED=
 cleanup() {
   [ -n "$LOCK" ] && kill "$LOCK" 2>/dev/null
   [ -n "$OPENBOX" ] && kill "$OPENBOX" 2>/dev/null
+  [ -n "${COMPOSITOR:-}" ] && kill "$COMPOSITOR" 2>/dev/null
   [ -n "$XVFB" ] && kill "$XVFB" 2>/dev/null
   wait 2>/dev/null
   rm -f "$PAMFILE"
@@ -62,6 +63,16 @@ start_xvfb "$WORK/xvfb.log" -ac || exit 2
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
+# LOCK_QA_COMPOSITOR=1 runs the whole check under a compositing manager, which
+# makes the server report a covered window as unobscured.
+if [ "${LOCK_QA_COMPOSITOR:-0}" = 1 ]; then
+  command -v xcompmgr >/dev/null || { echo "LOCK_QA_COMPOSITOR needs xcompmgr" >&2; exit 2; }
+  xcompmgr >"$WORK/xcompmgr.log" 2>&1 &
+  COMPOSITOR=$!
+  sleep 1
+  kill -0 "$COMPOSITOR" 2>/dev/null
+  check "a compositing manager is running" $?
+fi
 
 # 1. No PAM service: refuse to lock rather than lock the user out.
 as_user "$BIN" >"$WORK/nopam.out" 2>&1
