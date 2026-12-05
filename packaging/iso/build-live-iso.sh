@@ -144,6 +144,7 @@ chroot "$CHROOT" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
     gstreamer1.0-plugins-good gstreamer1.0-tools shared-mime-info \
     desktop-file-utils xdg-utils gtk2-engines-pixbuf \
     calamares pkexec squashfs-tools rsync gdisk dosfstools parted efibootmgr grub2-common \
+    cracklib-runtime wamerican \
     $GRUB_PACKAGES ${RUNTIME[*]} firefox
   apt-get clean
 "

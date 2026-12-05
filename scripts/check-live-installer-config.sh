@@ -167,6 +167,19 @@ polkit_rule_scoped() {
     ! grep -qE 'polkit[.]Result[.](AUTH_SELF|AUTH_ADMIN)' "$RULE"
 }
 
+# Calamares' password step needs a cracklib dictionary, and the partition step
+# needs a layout that includes a root partition.
+live_image_has_dictionary() {
+  package_listed cracklib-runtime && package_listed wamerican
+}
+
+partition_layout_has_root() {
+  local f="$INSTALLER/modules/partition.conf"
+  [[ -f "$f" ]] &&
+    grep -qE '^partitionLayout:' "$f" &&
+    grep -qF 'mountPoint: "/"' "$f"
+}
+
 polkit_user_matches_live_user() {  # the rule's subject.user is the casper live user
   grep -qF 'export USERNAME="slopos"' "$BUILDER" &&
     grep -qF 'subject.user == "slopos"' "$RULE"
@@ -245,6 +258,8 @@ for pkg in calamares pkexec squashfs-tools rsync gdisk dosfstools parted efiboot
 done
 
 echo "== static: installer configuration (packaging/iso/installer) =="
+check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary
+check "partition.conf defines a layout with a root partition" partition_layout_has_root
 check "settings.conf exists" test -f "$SETTINGS"
 check "settings.conf selects the slopos branding" grep -qxF 'branding: slopos' "$SETTINGS"
 check "settings.conf uses the local module search path" grep -qxF 'modules-search: [ local ]' "$SETTINGS"
