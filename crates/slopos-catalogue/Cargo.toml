@@ -10,6 +10,7 @@ name = "slopos-catalogue"
 path = "src/main.rs"
 
 [dependencies]
+slopos-core = { path = "../slopos-core" }
 gtk = { workspace = true }
 gdk = { workspace = true }
 glib = { workspace = true }

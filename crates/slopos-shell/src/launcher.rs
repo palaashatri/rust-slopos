@@ -12,7 +12,6 @@ use gtk::{
 use std::cell::RefCell;
 use std::env;
 use std::path::PathBuf;
-use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -433,34 +432,23 @@ fn spawn_app(app: &DesktopApp) -> std::io::Result<()> {
     }
 
     let program = &app.argv[0];
-    let args = &app.argv[1..];
+    let args: Vec<&str> = app.argv[1..].iter().map(String::as_str).collect();
 
     if app.terminal {
-        let terminals = ["xfce4-terminal", "xterm"];
-        for term in terminals {
-            if let Some(term_path) = which(term) {
-                let mut cmd = Command::new(term_path);
-                cmd.arg("-e");
-                cmd.arg(program);
-                for arg in args {
-                    cmd.arg(arg);
-                }
-                return cmd.spawn().map(|_| ());
-            }
-        }
+        return slopos_core::process::launch_in_terminal(&app.argv)
+            .map(|_| ())
+            .map_err(std::io::Error::other);
     }
 
-    if is_browser_command(program) {
-        if let Some(wrapper) = which("start-slopos-browser") {
-            let mut cmd = Command::new(wrapper);
-            cmd.args(args);
-            return cmd.spawn().map(|_| ());
-        }
+    if is_browser_command(program) && which("start-slopos-browser").is_some() {
+        return slopos_core::process::launch("start-slopos-browser", &args)
+            .map(|_| ())
+            .map_err(std::io::Error::other);
     }
 
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    cmd.spawn().map(|_| ())
+    slopos_core::process::launch(program, &args)
+        .map(|_| ())
+        .map_err(std::io::Error::other)
 }
 
 fn is_browser_command(program: &str) -> bool {
