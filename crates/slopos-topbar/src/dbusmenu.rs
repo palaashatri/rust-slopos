@@ -702,9 +702,17 @@ mod bus_tests {
             .expect("a match rule");
         let dbus = zbus::blocking::fdo::DBusProxy::new(&listener).expect("a bus proxy");
         dbus.add_match_rule(rule).expect("the match rule is added");
-        let listening = listener.clone();
+        // The iterator is made here, before anything is registered, and then
+        // moved to its thread: a message stream only sees what arrives after it
+        // exists, so making it inside the thread let a slow thread start miss
+        // the registrar's signal.
+        let incoming = zbus::blocking::MessageIterator::from(&listener);
         thread::spawn(move || {
-            for message in zbus::blocking::MessageIterator::from(&listening).flatten() {
+            // A listener that is slow to start must still hear everything sent
+            // after the iterator was made. Without this pause the test passes
+            // by luck when the iterator is wrongly made inside the thread.
+            thread::sleep(Duration::from_millis(500));
+            for message in incoming.flatten() {
                 if let Some(member) = message.header().member() {
                     let _ = signals.send(member.to_string());
                 }
