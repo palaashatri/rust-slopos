@@ -6,6 +6,7 @@ pub mod identity;
 pub mod ipc;
 pub mod launcher_search;
 pub mod mime;
+pub mod motion;
 pub mod process;
 pub mod software_config;
 pub mod wallpaper;
