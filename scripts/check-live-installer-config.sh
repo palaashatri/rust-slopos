@@ -221,7 +221,8 @@ strip_removes_casper() {
 }
 
 strip_removes_live_only_files() {
-  grep -qF '49-slopos-live-installer.rules' "$STRIP" &&
+  grep -qF 'purge calamares' "$STRIP" &&
+    grep -qF '49-slopos-live-installer.rules' "$STRIP" &&
     grep -qF 'slopos-install.desktop' "$STRIP" &&
     grep -qF '/etc/skel/Desktop/slopos-install.desktop' "$STRIP"
 }
