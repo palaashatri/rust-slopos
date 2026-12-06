@@ -37,6 +37,8 @@ polkit
 # Visual/runtime assets
 ttf-liberation
 ttf-dejavu
+inter-font
+ttf-jetbrains-mono
 adwaita-icon-theme
 librsvg
 
