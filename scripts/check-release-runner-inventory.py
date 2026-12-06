@@ -21,7 +21,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "clean-install",
         "scripts/run-clean-install-qa.sh",
-        "a8ae73ba4adc3e55b6eca45505fe4c2be6a90e399fc35473111eca291ccd992b",
+        "75a61972b94fcdd606b391dae3e1d7600dc00606ca68d832459a898ce0380906",
     ),
     (
         "catalogue",
@@ -36,17 +36,17 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "settings-services",
         "scripts/run-settings-service-qa.sh",
-        "788f888cd50faeb7cd4a4cb13e144fdfdb0da8b2ae6b4ce9a178b2cce5e3f2c3",
+        "3539732a6a3fe57943015af090d1d3bd4bee145d5bf3f50b232f0085f2fa488a",
     ),
     (
         "multimonitor",
         "scripts/run-multimonitor-qa.sh",
-        "9ef36f254e51d3e5d9d5524b272b71b9788129e835aea3cab0b94e3a5d475599",
+        "8d66fcf345aeae2a589d57c4132100787d52f662fb9def9d72556f56eaf4892c",
     ),
     (
         "resolution",
         "scripts/run-resolution-qa.sh",
-        "cf6bfea83b41608586b7447011f6e1004d9e9ba9e62ab995b867b6fc4f4f8ecb",
+        "f93d98c9ba539aaf10b610f63a9dd9380a804b856073e0d3b4a0496223e1f245",
     ),
     (
         "recovery",
@@ -66,7 +66,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "accessibility-tree",
         "scripts/run-atspi-qa.sh",
-        "d2fcb2c5bea48b067356cd65de23789a5b901c290dd3a231e7bc5625bba1868e",
+        "a0a5c5b256b826696f8f29638c82d7ee124123a1b81b50d50ce827a7b40bca78",
     ),
     (
         "debian-package",
@@ -81,7 +81,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "canonical-visual",
         "scripts/run-canonical-visual-qa.sh",
-        "d9059acf18dc23cffe2f97d26eef560bff77ab4b4bae9ec235c6dddac52fb0b4",
+        "d8e64ac45858899bc7935c5603d2a1c03054641275025e1068f01def85c4da24",
     ),
 )
 CORE_GATE_CALLS = (
