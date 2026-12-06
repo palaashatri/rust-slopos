@@ -19,7 +19,7 @@
   <margins><top>24</top><bottom>0</bottom><left>0</left><right>0</right></margins>
   <desktops>
     <number>4</number><firstdefault>1</firstdefault>
-    <name>Desktop 1</name><name>Desktop 2</name><name>Desktop 3</name><name>Desktop 4</name>
+    <names><name>Desktop 1</name><name>Desktop 2</name><name>Desktop 3</name><name>Desktop 4</name></names>
   </desktops>
   <keyboard>
     <keybind key="A-Tab"><action name="NextWindow"><finalactions><action name="Focus"/><action name="Raise"/><action name="Unshade"/></finalactions></action></keybind>
