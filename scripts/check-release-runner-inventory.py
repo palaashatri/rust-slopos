@@ -51,12 +51,12 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "recovery",
         "scripts/run-recovery-qa.sh",
-        "5cb25fa4f5696bc63957e80886d89338515b7a9a119d4d51c30efcfa220af81a",
+        "082bb1771de548bf25cf6b13ba8eac272567ea4edfb8fe46c5872d53ff5c1aac",
     ),
     (
         "security-failure",
         "scripts/run-security-failure-qa.sh",
-        "9ff6ee540f7f66e528e5646c7a2a20d905dc8204b04c691ec8a254a6d0399b3e",
+        "281572f07c96a31b4e3d90bae508419c7fb83c2c3b97aff75c93dd6073552e50",
     ),
     (
         "session-performance",
@@ -71,7 +71,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "debian-package",
         "scripts/run-debian-package-qa.sh",
-        "b35497652f373d4bf1493b3be5feeed450e1eda2c9da9ec6d2d19a41a2f4ab61",
+        "d7ec672e99e9d58f9a09ce31294123a6ab79ec77515ab4d8ef755fb2b929f7f2",
     ),
     (
         "package-repositories",
