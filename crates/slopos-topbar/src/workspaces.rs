@@ -202,6 +202,9 @@ fn send(kind: impl Fn(&Atoms) -> u32, window: impl Fn(Window) -> Window, data: [
         EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY,
         message,
     );
+    // A round trip: the server has handled the request before the connection
+    // closes.
+    let _ = conn.get_input_focus().map(|cookie| cookie.reply());
     let _ = conn.flush();
 }
 

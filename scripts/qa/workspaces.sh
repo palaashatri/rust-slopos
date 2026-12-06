@@ -21,7 +21,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 FAILED=0
 PIDS=""
 cleanup() {
-  for pid in $PIDS; do kill "$pid" 2>/dev/null; done
+  for pid in $PIDS $XVFB; do kill "$pid" 2>/dev/null; done
   wait 2>/dev/null
   rm -rf "$WORK"
 }
@@ -36,7 +36,7 @@ sleep 1
 (cd "$ROOT" && cargo test -p slopos-topbar --locked -- --ignored live_switch_and_move) \
   >"$WORK/test.log" 2>&1
 check "topbar reads, switches and moves through Openbox" $?
-[ $FAILED -ne 0 ] && tail -30 "$WORK/test.log"
+[ $FAILED -ne 0 ] && { grep -E "panicked|assert|left|right" "$WORK/test.log" | head; }
 
 xdotool set_desktop 0
 sleep 0.3
