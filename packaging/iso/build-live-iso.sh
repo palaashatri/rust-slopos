@@ -202,7 +202,7 @@ EOF
 # an image that only has C.UTF-8, so leave it out. Session, clock and power stay.
 cat >"$CHROOT/etc/lightdm/lightdm-gtk-greeter.conf" <<'EOF'
 [greeter]
-indicators=~host;~spacer;~session;~clock;~power
+indicators=~host;~spacer;~session;~a11y;~clock;~power
 EOF
 echo 'LANG=C.UTF-8' >"$CHROOT/etc/default/locale"
 ln -sf /usr/share/zoneinfo/Etc/UTC "$CHROOT/etc/localtime"
