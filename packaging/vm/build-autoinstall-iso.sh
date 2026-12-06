@@ -57,7 +57,7 @@ ACTUAL_COMMIT="$(git rev-parse --verify HEAD)"
 echo "[1/6] Build and test exact-head release binaries on the Arch build host"
 cargo build --release --workspace --locked
 cargo test --release --workspace --locked
-for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-catalogue slopos-settings slopos-volume-mixer; do
+for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
   test -x "$CARGO_TARGET_DIR/release/$binary" || {
     echo "ERROR: missing exact-head release binary: $binary" >&2
     exit 1
@@ -76,7 +76,7 @@ ROOTFS="$PROFILE/airootfs"
 
 PREBUILT="$ROOTFS/usr/local/lib/slopos-prebuilt"
 install -d "$PREBUILT"
-for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-catalogue slopos-settings slopos-volume-mixer; do
+for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
   install -m755 "$CARGO_TARGET_DIR/release/$binary" "$PREBUILT/$binary"
 done
 printf '%s\n' "$REPO_COMMIT" > "$PREBUILT/source-commit"
@@ -159,9 +159,9 @@ cat >> "$PROFILE/profiledef.sh" <<'EOF'
 file_permissions["/usr/local/sbin/slopos-arch-install"]="0:0:755"
 file_permissions["/usr/local/sbin/slopos-qemu-autoinstall"]="0:0:755"
 file_permissions["/usr/local/lib/slopos-prebuilt/slopos-session"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-shell"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-catalogue"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-settings"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-topbar"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-desktop"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-control-panels"]="0:0:755"
 EOF
 
 echo "[4/6] Build QEMU-only autoinstall ISO"

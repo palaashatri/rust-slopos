@@ -127,7 +127,7 @@ wait_for_child_restart() {
 
 echo "[3/3] Restarting managed X11 children"
 old_wm_pid="$(pid_for openbox)"
-old_shell_pid="$(pid_for slopos-shell)"
+old_shell_pid="$(pid_for slopos-topbar)"
 
 if [[ -n "$session_pid" ]]; then
   # slopos-session owns and respawns these children. Keep it alive so its
@@ -147,7 +147,7 @@ else
 fi
 
 wait_for_child_restart openbox "$old_wm_pid"
-wait_for_child_restart slopos-shell "$old_shell_pid"
+wait_for_child_restart slopos-topbar "$old_shell_pid"
 
 echo "SLOPOS_RECOVERY_STATUS_0"
 echo "Recovery complete; previous configuration is preserved at $BACKUP_DIR"

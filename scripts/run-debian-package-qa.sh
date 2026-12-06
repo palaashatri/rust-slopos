@@ -38,9 +38,6 @@ echo "=== [3/4] Requiring canonical X11 product payload ==="
 paths="artifacts/debian-package/payload-paths.txt"
 required=(
   './usr/bin/slopos-session'
-  './usr/bin/slopos-shell'
-  './usr/bin/slopos-catalogue'
-  './usr/bin/slopos-settings'
   './usr/bin/slopos-dock'
   './usr/bin/slopos-calculator'
   './usr/bin/slopos-text-editor'
@@ -52,7 +49,6 @@ required=(
   './usr/share/applications/slopos-browser.desktop'
   './usr/share/applications/slopos-calculator.desktop'
   './usr/share/applications/slopos-text-editor.desktop'
-  './usr/share/applications/slopos-settings.desktop'
   './usr/bin/slopos-software'
   './usr/bin/slopos-volume-mixer'
   './usr/bin/slopos-lock'
@@ -89,7 +85,7 @@ root="/tmp/slopos-deb-root"
 mkdir -p "$root"
 dpkg-deb --extract artifacts/debian-package/slopos-i.deb "$root"
 
-for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-catalogue slopos-settings slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor slopos-lock; do
+for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor slopos-lock; do
   test -x "$root/usr/bin/$binary"
 done
 

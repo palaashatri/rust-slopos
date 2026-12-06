@@ -56,11 +56,14 @@ fn the_list_has_no_duplicates_and_includes_the_session_itself() {
     assert_eq!(sorted.len(), packaged.len(), "duplicate entries");
     assert!(packaged.iter().any(|name| name == "slopos-session"));
     assert!(packaged.iter().any(|name| name == "slopos-terminal"));
-    let legacy = names("packaging/binaries-legacy.txt");
-    assert!(
-        legacy.iter().all(|name| !packaged.contains(name)),
-        "a program is in both lists"
-    );
+    // The GTK 3 shell, settings and catalogue programs are replaced by the
+    // native top bar, Control Panels and Software; no installer ships them.
+    for retired in ["slopos-shell", "slopos-settings", "slopos-catalogue"] {
+        assert!(
+            !packaged.iter().any(|name| name == retired),
+            "{retired} is retired and must not be packaged"
+        );
+    }
 }
 
 #[test]
@@ -89,7 +92,6 @@ fn every_installer_reads_the_shared_list_instead_of_its_own() {
 #[test]
 fn every_desktop_entry_that_names_a_workspace_binary_is_packaged() {
     let packaged = names("packaging/binaries.txt");
-    let legacy = names("packaging/binaries-legacy.txt");
     let mut checked = 0;
     for entry in fs::read_dir(root().join("packaging")).unwrap() {
         let path = entry.unwrap().path();
@@ -107,7 +109,7 @@ fn every_desktop_entry_that_names_a_workspace_binary_is_packaged() {
         }
         checked += 1;
         assert!(
-            packaged.iter().chain(legacy.iter()).any(|n| n == command),
+            packaged.iter().any(|n| n == command),
             "{} runs {command}, which no installer ships",
             path.display()
         );

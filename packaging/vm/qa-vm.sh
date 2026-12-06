@@ -12,7 +12,7 @@ step() { printf '\n=== [%s] %s ===\n' "$(date +%H:%M:%S)" "$*"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 step "installed release assets"
-for binary in slopos-session slopos-shell slopos-dock slopos-calculator slopos-catalogue slopos-settings slopos-volume-mixer start-slopos-i slopos-recovery; do
+for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-software slopos-volume-mixer start-slopos-i slopos-recovery; do
   command -v "$binary" >/dev/null 2>&1 || fail "$binary is not installed"
 done
 session_asset=""
@@ -68,8 +68,8 @@ command -v xdotool >/dev/null || fail "xdotool is required"
 command -v wmctrl >/dev/null || fail "wmctrl is required"
 xdpyinfo -display "$DISPLAY" >/dev/null
 pgrep -x openbox >/dev/null || fail "Openbox is not running"
-pgrep -x slopos-shell >/dev/null || fail "slopos-shell is not running"
-test "$(pgrep -xc slopos-shell)" -eq 1 || fail "exactly one shell instance is required"
+pgrep -x slopos-topbar >/dev/null || fail "the top bar (the supervised shell child) is not running"
+test "$(pgrep -xc slopos-topbar)" -eq 1 || fail "exactly one shell instance is required"
 xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null
 ! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
 
@@ -127,38 +127,39 @@ if [[ -n "${SLOPOS_MIN_REFRESH_HZ:-}" ]]; then
 fi
 
 step "launcher singleton and keyboard behavior"
-before="$(pgrep -xc slopos-shell)"
-pkill -USR1 -x slopos-shell
-for _ in $(seq 1 40); do
-  if xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null 2>&1; then break; fi
-  sleep 0.1
-done
-xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null || fail "Search did not open"
-after="$(pgrep -xc slopos-shell)"
-test "$before" -eq 1 && test "$after" -eq 1 || fail "Search created a duplicate shell"
+# The launcher is a popup of the top bar (SIGUSR1, what Super+Space sends), so
+# it has no window name of its own: compare screenshots instead.
+command -v scrot >/dev/null 2>&1 || fail "scrot is required to observe the launcher"
+before="$(pgrep -xc slopos-topbar)"
+scrot -z "$QA/launcher-idle.png"
+pkill -USR1 -x slopos-topbar
+sleep 1
+scrot -z "$QA/launcher-open.png"
+cmp -s "$QA/launcher-idle.png" "$QA/launcher-open.png" && fail "Search did not open"
+after="$(pgrep -xc slopos-topbar)"
+test "$before" -eq 1 && test "$after" -eq 1 || fail "Search created a duplicate top bar"
 xdotool key Escape
-sleep 0.2
-if xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null 2>&1; then
-  fail "Escape did not dismiss Search"
-fi
+sleep 0.5
+scrot -z "$QA/launcher-closed.png"
+cmp -s "$QA/launcher-open.png" "$QA/launcher-closed.png" && fail "Escape did not dismiss Search"
 
-step "settings and catalogue windows"
-slopos-settings >"$QA/settings.log" 2>&1 & SETTINGS_PID=$!
-slopos-catalogue >"$QA/catalogue.log" 2>&1 & CATALOGUE_PID=$!
+step "Control Panels and Software windows"
+slopos-control-panels >"$QA/control-panels.log" 2>&1 & SETTINGS_PID=$!
+slopos-software >"$QA/software.log" 2>&1 & CATALOGUE_PID=$!
 cleanup_apps() {
   kill "${SETTINGS_PID:-}" "${CATALOGUE_PID:-}" 2>/dev/null || true
 }
 trap cleanup_apps EXIT
 for _ in $(seq 1 40); do
-  xdotool search --onlyvisible --name "^System Settings$" >/dev/null 2>&1 && break
+  xdotool search --onlyvisible --name "^Control Panels$" >/dev/null 2>&1 && break
   sleep 0.1
 done
-xdotool search --onlyvisible --name "^System Settings$" >/dev/null || fail "Settings window missing"
+xdotool search --onlyvisible --name "^Control Panels$" >/dev/null || fail "Control Panels window missing"
 for _ in $(seq 1 40); do
-  xdotool search --onlyvisible --name "^Software Catalogue$" >/dev/null 2>&1 && break
+  xdotool search --onlyvisible --name "^Software$" >/dev/null 2>&1 && break
   sleep 0.1
 done
-xdotool search --onlyvisible --name "^Software Catalogue$" >/dev/null || fail "Catalogue window missing"
+xdotool search --onlyvisible --name "^Software$" >/dev/null || fail "Software window missing"
 
 step "capture VM evidence"
 command -v scrot >/dev/null 2>&1 || fail "scrot is required for VM evidence"
@@ -182,20 +183,20 @@ printf '%s\n' graphite >"$HOME/.config/slopos-i/appearance"
 printf '%s\n' preserve-installed-user-state >"$HOME/.config/slopos-i/qa-user-marker"
 supervisor_before="$(pgrep -xo slopos-session)"
 wm_before="$(pgrep -xo openbox)"
-shell_before="$(pgrep -xo slopos-shell)"
+shell_before="$(pgrep -xo slopos-topbar)"
 test -n "$supervisor_before" && test -n "$wm_before" && test -n "$shell_before" ||
   fail "cannot capture pre-recovery process identities"
 SLOPOS_RECOVERY_BACKUP_DIR="$recovery_backup" slopos-recovery | tee "$QA/recovery.log"
 grep -Fqx 'SLOPOS_RECOVERY_STATUS_0' "$QA/recovery.log" || fail "installed recovery marker missing"
 supervisor_after="$(pgrep -xo slopos-session)"
 wm_after="$(pgrep -xo openbox)"
-shell_after="$(pgrep -xo slopos-shell)"
+shell_after="$(pgrep -xo slopos-topbar)"
 test "$supervisor_after" = "$supervisor_before" || fail "installed recovery replaced the healthy session supervisor"
 test "$wm_after" != "$wm_before" || fail "installed recovery did not replace Openbox"
 test "$shell_after" != "$shell_before" || fail "installed recovery did not replace the shell"
 test "$(pgrep -xc slopos-session)" -eq 1 || fail "installed recovery created duplicate supervisors"
 test "$(pgrep -xc openbox)" -eq 1 || fail "installed recovery created duplicate Openbox processes"
-test "$(pgrep -xc slopos-shell)" -eq 1 || fail "installed recovery created duplicate shells"
+test "$(pgrep -xc slopos-topbar)" -eq 1 || fail "installed recovery created duplicate shells"
 grep -Fqx graphite "$recovery_backup/slopos-i/appearance" || fail "recovery did not preserve previous appearance"
 grep -Fqx preserve-installed-user-state "$recovery_backup/slopos-i/qa-user-marker" || fail "recovery did not preserve user config"
 grep -Fqx platinum "$HOME/.config/slopos-i/appearance" || fail "recovery did not stage Platinum reset state"
