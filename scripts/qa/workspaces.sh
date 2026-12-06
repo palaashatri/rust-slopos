@@ -56,10 +56,29 @@ xdotool key super+Left; sleep 0.4
 (cd "$ROOT" && cargo build -q -p slopos-topbar -p slopos-dock --locked) >"$WORK/build.log" 2>&1
 check "top bar and Dock build" $?
 xdotool set_desktop 0
-"$ROOT/target/debug/slopos-topbar" >"$WORK/topbar.log" 2>&1 & PIDS="$PIDS $!"
-"$ROOT/target/debug/slopos-dock" >"$WORK/dock.log" 2>&1 & PIDS="$PIDS $!"
-sleep 4
+# The top bar owns a name on the session bus; use a private bus so a host
+# session's top bar cannot make this one exit.
+RUNNER=()
+command -v dbus-run-session >/dev/null && RUNNER=(dbus-run-session --)
+"${RUNNER[@]}" "$ROOT/target/debug/slopos-topbar" >"$WORK/topbar.log" 2>&1 & PIDS="$PIDS $!"
+"${RUNNER[@]}" "$ROOT/target/debug/slopos-dock" >"$WORK/dock.log" 2>&1 & PIDS="$PIDS $!"
+# Both windows must be on screen before the switch, or a late window could map
+# on the new desktop and hide the fault.
+for _ in $(seq 1 50); do
+  xdotool search --onlyvisible --class slopos-topbar >/dev/null 2>&1 &&
+    xdotool search --onlyvisible --class slopos-dock >/dev/null 2>&1 && break
+  sleep 0.2
+done
+xdotool search --onlyvisible --class slopos-topbar >/dev/null 2>&1 &&
+  xdotool search --onlyvisible --class slopos-dock >/dev/null 2>&1
+check "top bar and Dock appear on desktop 1" $?
 xdotool set_desktop 2
+for _ in $(seq 1 25); do
+  [ "$(xdotool get_desktop 2>/dev/null)" = "2" ] && break
+  sleep 0.2
+done
+[ "$(xdotool get_desktop 2>/dev/null)" = "2" ]
+check "the window manager switched to desktop 3" $?
 sleep 1
 visible=0
 for class in slopos-topbar slopos-dock; do
