@@ -368,7 +368,10 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         let argument = OsStr::from_bytes(b"/pictures/\xff\xfe.png");
-        launch_os(script.to_str().unwrap(), &[argument]).expect("the script starts");
+        // Run the script through `sh` instead of executing the file just
+        // written: another test thread forking while the file is open for
+        // writing makes `execve` fail with "Text file busy" (ETXTBSY).
+        launch_os("/bin/sh", &[script.as_os_str(), argument]).expect("the script starts");
         let mut bytes = None;
         for _ in 0..100 {
             if let Ok(read) = std::fs::read(&output) {
