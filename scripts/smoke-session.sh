@@ -105,6 +105,22 @@ sleep 1
 shoot desktop
 echo "smoke: menu bar and Dock are up"
 
+# The top bar and the Dock belong on every desktop. Switch away from desktop 1
+# and check both are still on screen, then come back.
+xdotool set_desktop 2 || fail "could not switch to desktop 3"
+for _ in $(seq 1 25); do
+  [ "$(xdotool get_desktop 2>/dev/null)" = "2" ] && break
+  sleep 0.2
+done
+[ "$(xdotool get_desktop 2>/dev/null)" = "2" ] || fail "the window manager did not switch to desktop 3"
+sleep 0.5
+xdotool search --onlyvisible --name '^SLOPOS Top Bar$' >/dev/null 2>&1 ||
+  fail "the menu bar disappeared on another desktop"
+xdotool search --onlyvisible --name '^SLOPOS Dock$' >/dev/null 2>&1 ||
+  fail "the Dock disappeared on another desktop"
+xdotool set_desktop 0 || fail "could not switch back to desktop 1"
+echo "smoke: menu bar and Dock stay on every desktop"
+
 # Open the File menu on the desktop menu bar and make sure the shell survives.
 xdotool mousemove 72 12 click 1
 sleep 0.7
