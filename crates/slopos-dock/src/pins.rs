@@ -24,6 +24,7 @@ const DEFAULT_ROLES: &[&[&str]] = &[
         "debian-xterm",
     ],
     &[
+        "slopos-text-editor",
         "mousepad",
         "org.gnome.TextEditor",
         "gedit",
@@ -123,6 +124,14 @@ mod tests {
     fn pins_file_ignores_comments_duplicates_and_suffixes() {
         let ids = parse("# mine\nfirefox.desktop\n\n  xterm \nfirefox\n");
         assert_eq!(ids, ["firefox", "xterm"]);
+    }
+
+    #[test]
+    fn the_native_text_editor_is_preferred_over_donor_editors() {
+        let catalog = [app("mousepad"), app("slopos-text-editor"), app("gedit")];
+        assert_eq!(defaults(&catalog), ["slopos-text-editor"]);
+        let catalog = [app("gedit"), app("mousepad")];
+        assert_eq!(defaults(&catalog), ["mousepad"], "donors remain fallbacks");
     }
 
     #[test]
