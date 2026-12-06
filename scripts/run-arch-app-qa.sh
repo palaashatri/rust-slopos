@@ -90,7 +90,7 @@ if [[ "${SLOPOS_QA_SKIP_BUILD:-0}" == 1 ]]; then
   test -x target/release/slopos-session
   echo "[2/7] Using the existing release binaries already present in the workspace"
 elif [[ ! -x target/release/slopos-session ]]; then
-  pacman -S --noconfirm --needed rust
+  pacman -S --noconfirm --needed rust clang gstreamer gst-plugins-base pam
   echo "[2/7] Building the current SLOPOS release binary"
   cargo build --release --workspace --locked
 else
@@ -205,10 +205,10 @@ stop_game_audio_capture() {
 dbus-run-session -- ./target/release/slopos-session >artifacts/qa/app-matrix/session.log 2>&1 &
 SESSION_PID=$!
 for _ in $(seq 1 30); do
-  if pgrep -x slopos-shell >/dev/null && pgrep -x openbox >/dev/null; then break; fi
+  if pgrep -x slopos-topbar >/dev/null && pgrep -x openbox >/dev/null; then break; fi
   sleep 1
 done
-pgrep -x slopos-shell >/dev/null
+pgrep -x slopos-topbar >/dev/null
 pgrep -x openbox >/dev/null
 
 window_for_pid() {
