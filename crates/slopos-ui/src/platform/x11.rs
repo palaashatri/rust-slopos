@@ -2181,7 +2181,9 @@ mod tests {
     #[test]
     fn disabling_the_core_screen_saver_clears_the_servers_timeout() {
         let Ok((conn, _)) = x11rb::connect(None) else {
-            eprintln!("NOT_RUN: no X server");
+            // Straight to the process's stderr: `eprintln!` is captured by the
+            // test harness and would hide the report.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"NOT_RUN: no X server\n");
             assert!(
                 std::env::var_os("SLOPOS_REQUIRE_X11").is_none(),
                 "SLOPOS_REQUIRE_X11 is set and no X server answered"
