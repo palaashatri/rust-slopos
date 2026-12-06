@@ -10,10 +10,10 @@
 #     checks the visible desktop each time (wrapping from the last to the first).
 #   - starts the top bar and the Dock, switches desktop and checks both stay
 #     on screen.
-# Needs Xvfb, openbox, xdotool, xwininfo and cargo. Exits 2 (NOT_RUN) when one is missing.
+# Needs Xvfb, openbox, xdotool, xwininfo, dbus-run-session and cargo. Exits 2 (NOT_RUN) when one is missing.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-for tool in Xvfb openbox xdotool xwininfo cargo; do
+for tool in Xvfb openbox xdotool xwininfo cargo dbus-run-session; do
   command -v "$tool" >/dev/null || { echo "workspaces: $tool is required (NOT_RUN)" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
@@ -58,8 +58,7 @@ check "top bar and Dock build" $?
 xdotool set_desktop 0
 # The top bar owns a name on the session bus; use a private bus so a host
 # session's top bar cannot make this one exit.
-RUNNER=()
-command -v dbus-run-session >/dev/null && RUNNER=(dbus-run-session --)
+RUNNER=(dbus-run-session --)
 "${RUNNER[@]}" "$ROOT/target/debug/slopos-topbar" >"$WORK/topbar.log" 2>&1 & PIDS="$PIDS $!"
 "${RUNNER[@]}" "$ROOT/target/debug/slopos-dock" >"$WORK/dock.log" 2>&1 & PIDS="$PIDS $!"
 # Both windows must be on screen before the switch, or a late window could map
