@@ -376,6 +376,8 @@ check "helper installs the desktop entry on the live desktop" \
 check "helper installs the polkit rule in the live root" \
   grep -qF 'etc/polkit-1/rules.d/49-slopos-live-installer.rules' "$INSTALLER/live-installer.sh"
 check "live-installer.sh parses" bash -n "$INSTALLER/live-installer.sh"
+check "the live session does not idle-lock, and the installed system is cleaned of that setting" \
+  bash -c "grep -qF 'etc/skel/.config/slopos-i/lock-idle-seconds' '$INSTALLER/live-installer.sh' && grep -qF 'rm -f /etc/skel/.config/slopos-i/lock-idle-seconds' '$STRIP' && grep -qF 'rm -f \"\$home/.config/slopos-i/lock-idle-seconds\"' '$STRIP'"
 check "strip-live-system.sh parses as sh" sh -n "$STRIP"
 check "build-live-iso.sh sources the installer helper" \
   grep -qF 'packaging/iso/installer/live-installer.sh' "$BUILDER"
