@@ -1,5 +1,0 @@
-# GTK 3 programs the Debian and Arch packages still ship next to the native
-# ones (see AGENTS.md rule 2). install.sh and the live ISO do not install them.
-slopos-shell
-slopos-catalogue
-slopos-settings

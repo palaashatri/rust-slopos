@@ -99,7 +99,7 @@ cleanup_session() {
     kill -TERM "$SESSION_PID" 2>/dev/null || true
     wait "$SESSION_PID" 2>/dev/null || true
   fi
-  pkill -TERM -u "$(id -u)" -x slopos-shell 2>/dev/null || true
+  pkill -TERM -u "$(id -u)" -x slopos-topbar 2>/dev/null || true
   pkill -TERM -u "$(id -u)" -x openbox 2>/dev/null || true
   if [[ -n "$XVFB_PID" ]]; then
     kill -TERM "$XVFB_PID" 2>/dev/null || true
@@ -122,22 +122,22 @@ dbus-run-session -- ./target/release/slopos-session >/tmp/sec-session.log 2>&1 &
 SESSION_PID=$!
 
 for _ in $(seq 1 40); do
-  if pgrep -x openbox >/dev/null && pgrep -x slopos-shell >/dev/null; then break; fi
+  if pgrep -x openbox >/dev/null && pgrep -x slopos-topbar >/dev/null; then break; fi
   sleep 0.25
 done
 
 # Kill shell 3 times in rapid succession and verify bounded recovery
 for i in 1 2 3; do
-  shell_pid="$(pgrep -xo slopos-shell || true)"
+  shell_pid="$(pgrep -xo slopos-topbar || true)"
   if [[ -n "$shell_pid" ]]; then
     kill -9 "$shell_pid"
     sleep 0.5
     for _ in $(seq 1 40); do
-      new_pid="$(pgrep -xo slopos-shell || true)"
+      new_pid="$(pgrep -xo slopos-topbar || true)"
       if [[ -n "$new_pid" && "$new_pid" != "$shell_pid" ]]; then break; fi
       sleep 0.1
     done
-    new_pid="$(pgrep -xo slopos-shell || true)"
+    new_pid="$(pgrep -xo slopos-topbar || true)"
     test -n "$new_pid"
     test "$new_pid" != "$shell_pid"
   fi
@@ -145,7 +145,7 @@ done
 
 # Verify session supervisor is still alive and healthy
 kill -0 "$SESSION_PID"
-test "$(pgrep -xc slopos-shell)" -eq 1
+test "$(pgrep -xc slopos-topbar)" -eq 1
 test "$(pgrep -xc openbox)" -eq 1
 
 echo "SECURITY_FAILURE_QA_STATUS_0"

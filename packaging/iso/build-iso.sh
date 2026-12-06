@@ -33,7 +33,7 @@ cd "$ROOT"
 echo "[1/6] Building current SLOPOS-I release binaries"
 cargo build --release --workspace --locked
 
-for binary in $(grep -hv "^#" "$ROOT/packaging/binaries.txt" "$ROOT/packaging/binaries-legacy.txt"); do
+for binary in $(grep -hv "^#" "$ROOT/packaging/binaries.txt"); do
   test -x "target/release/$binary" || {
     echo "ERROR: target/release/$binary is missing" >&2
     exit 1
@@ -63,7 +63,7 @@ mv "$PROFILE/packages.x86_64.tmp" "$PROFILE/packages.x86_64"
 ROOTFS="$PROFILE/airootfs"
 
 echo "[3/6] Staging SLOPOS-I X11 session into the live root filesystem"
-for binary in $(grep -hv "^#" "$ROOT/packaging/binaries.txt" "$ROOT/packaging/binaries-legacy.txt"); do
+for binary in $(grep -hv "^#" "$ROOT/packaging/binaries.txt"); do
   install -Dm755 "target/release/$binary" "$ROOTFS/usr/local/bin/$binary"
 done
 install -Dm755 scripts/start-slopos-i "$ROOTFS/usr/local/bin/start-slopos-i"
@@ -77,7 +77,7 @@ install -Dm644 packaging/slopos-browser.desktop \
   "$ROOTFS/usr/local/share/applications/slopos-browser.desktop"
 install -Dm644 packaging/slopos-i.desktop "$ROOTFS/usr/share/xsessions/slopos-i.desktop"
 # The shipped apps' menu entries, so each app is discoverable from the live session.
-for app in slopos-calculator slopos-control-panels slopos-files slopos-image-viewer slopos-media slopos-settings slopos-software slopos-volume-mixer slopos-system-monitor slopos-text-editor slopos-screenshot; do
+for app in slopos-calculator slopos-control-panels slopos-files slopos-image-viewer slopos-media slopos-software slopos-volume-mixer slopos-system-monitor slopos-text-editor slopos-screenshot; do
   install -Dm644 "packaging/$app.desktop" "$ROOTFS/usr/share/applications/$app.desktop"
 done
 install -Dm644 assets/config/openbox/rc.xml "$ROOTFS/usr/local/share/slopos-i/openbox/rc.xml"
@@ -140,9 +140,6 @@ cp -a packaging/browser/firefox "$ROOTFS/usr/local/share/slopos-i/browser/firefo
 # final squashfs keeps them runnable by LightDM and the desktop session.
 cat >> "$PROFILE/profiledef.sh" <<'EOF'
 file_permissions["/usr/local/bin/slopos-session"]="0:0:755"
-file_permissions["/usr/local/bin/slopos-shell"]="0:0:755"
-file_permissions["/usr/local/bin/slopos-catalogue"]="0:0:755"
-file_permissions["/usr/local/bin/slopos-settings"]="0:0:755"
 file_permissions["/usr/local/bin/start-slopos-i"]="0:0:755"
 file_permissions["/usr/local/bin/start-slopos-browser"]="0:0:755"
 file_permissions["/usr/local/bin/install-browser-theme.sh"]="0:0:755"
@@ -209,9 +206,6 @@ fi
 cat >> "$CUSTOMIZE_HOOK" <<'EOF'
 chmod 0755 \
   /usr/local/bin/slopos-session \
-  /usr/local/bin/slopos-shell \
-  /usr/local/bin/slopos-catalogue \
-  /usr/local/bin/slopos-settings \
   /usr/local/bin/start-slopos-i \
   /usr/local/bin/start-slopos-browser \
   /usr/local/bin/install-browser-theme.sh \

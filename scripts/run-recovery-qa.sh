@@ -29,7 +29,7 @@ cd "$ROOT"
 if [[ "${SLOPOS_QA_SKIP_BUILD:-0}" != 1 ]]; then
   cargo build --release --workspace --locked
 fi
-for binary in slopos-session slopos-shell; do
+for binary in slopos-session slopos-topbar; do
   test -x "$CARGO_TARGET_DIR/release/$binary" || fail "missing release binary: $binary"
 done
 
@@ -44,7 +44,7 @@ cleanup() {
     wait "$SESSION_PID" 2>/dev/null || true
   fi
   pkill -TERM -u "$(id -u)" -x slopos-session 2>/dev/null || true
-  pkill -TERM -u "$(id -u)" -x slopos-shell 2>/dev/null || true
+  pkill -TERM -u "$(id -u)" -x slopos-topbar 2>/dev/null || true
   pkill -TERM -u "$(id -u)" -x openbox 2>/dev/null || true
   if [[ -n "$XVFB_PID" ]]; then
     kill -TERM "$XVFB_PID" 2>/dev/null || true
@@ -96,11 +96,11 @@ wait_for "X server" xdpyinfo -display "$DISPLAY"
 SESSION_PID=$!
 wait_for "session supervisor" pgrep -u "$(id -u)" -x slopos-session
 wait_for "Openbox" pgrep -u "$(id -u)" -x openbox
-wait_for "SLOPOS shell" pgrep -u "$(id -u)" -x slopos-shell
+wait_for "SLOPOS top bar (the supervised shell child)" pgrep -u "$(id -u)" -x slopos-topbar
 
 test "$(pgrep -u "$(id -u)" -xc slopos-session)" -eq 1 || fail "expected one session supervisor"
 test "$(pgrep -u "$(id -u)" -xc openbox)" -eq 1 || fail "expected one Openbox child"
-test "$(pgrep -u "$(id -u)" -xc slopos-shell)" -eq 1 || fail "expected one shell child"
+test "$(pgrep -u "$(id -u)" -xc slopos-topbar)" -eq 1 || fail "expected one shell child"
 
 home1="$tmp/home-existing"
 vendor1="$tmp/vendor-existing"
@@ -114,7 +114,7 @@ printf '%s\n' '<vendor-openbox/>' >"$vendor1/openbox/rc.xml"
 
 supervisor_before="$(pgrep -u "$(id -u)" -xo slopos-session)"
 wm_before="$(pgrep -u "$(id -u)" -xo openbox)"
-shell_before="$(pgrep -u "$(id -u)" -xo slopos-shell)"
+shell_before="$(pgrep -u "$(id -u)" -xo slopos-topbar)"
 HOME="$home1" \
 SLOPOS_VENDOR_CONFIG_DIR="$vendor1" \
 SLOPOS_RECOVERY_BACKUP_DIR="$backup1" \
@@ -124,12 +124,12 @@ grep -Fqx 'SLOPOS_RECOVERY_STATUS_0' "$tmp/recovery-existing.log" || fail "exist
 
 test "$(pgrep -u "$(id -u)" -xo slopos-session)" = "$supervisor_before" || fail "recovery replaced the healthy supervisor"
 wm_after="$(wait_for_pid_change openbox "$wm_before")" || fail "Openbox did not restart"
-shell_after="$(wait_for_pid_change slopos-shell "$shell_before")" || fail "shell did not restart"
+shell_after="$(wait_for_pid_change slopos-topbar "$shell_before")" || fail "shell did not restart"
 test "$wm_after" != "$wm_before" || fail "Openbox PID did not change"
 test "$shell_after" != "$shell_before" || fail "shell PID did not change"
 test "$(pgrep -u "$(id -u)" -xc slopos-session)" -eq 1 || fail "duplicate supervisor after recovery"
 test "$(pgrep -u "$(id -u)" -xc openbox)" -eq 1 || fail "duplicate Openbox after recovery"
-test "$(pgrep -u "$(id -u)" -xc slopos-shell)" -eq 1 || fail "duplicate shell after recovery"
+test "$(pgrep -u "$(id -u)" -xc slopos-topbar)" -eq 1 || fail "duplicate shell after recovery"
 grep -Fqx 'graphite' "$backup1/slopos-i/appearance" || fail "appearance was not preserved in backup"
 grep -Fqx 'preserve-me' "$backup1/slopos-i/user-marker" || fail "SLOPOS config was not preserved in backup"
 grep -Fqx '<broken-openbox/>' "$backup1/openbox/rc.xml" || fail "Openbox config was not preserved in backup"
@@ -164,14 +164,14 @@ wait "$supervisor_before" 2>/dev/null || true
 SESSION_PID=""
 for _ in $(seq 1 120); do
   if ! pgrep -u "$(id -u)" -x slopos-session >/dev/null 2>&1 \
-     && ! pgrep -u "$(id -u)" -x slopos-shell >/dev/null 2>&1 \
+     && ! pgrep -u "$(id -u)" -x slopos-topbar >/dev/null 2>&1 \
      && ! pgrep -u "$(id -u)" -x openbox >/dev/null 2>&1; then
     break
   fi
   sleep 0.1
 done
 ! pgrep -u "$(id -u)" -x slopos-session >/dev/null 2>&1 || fail "old supervisor did not stop"
-! pgrep -u "$(id -u)" -x slopos-shell >/dev/null 2>&1 || fail "old shell did not stop"
+! pgrep -u "$(id -u)" -x slopos-topbar >/dev/null 2>&1 || fail "old shell did not stop"
 ! pgrep -u "$(id -u)" -x openbox >/dev/null 2>&1 || fail "old Openbox did not stop"
 
 home2="$tmp/home-missing-supervisor"
@@ -190,11 +190,11 @@ SLOPOS_RECOVERY_LOG="$tmp/recovery-new-session.log" \
 grep -Fqx 'SLOPOS_RECOVERY_STATUS_0' "$tmp/recovery-new.log" || fail "new-session recovery marker missing"
 wait_for "replacement supervisor" pgrep -u "$(id -u)" -x slopos-session
 wait_for "replacement Openbox" pgrep -u "$(id -u)" -x openbox
-wait_for "replacement shell" pgrep -u "$(id -u)" -x slopos-shell
+wait_for "replacement shell" pgrep -u "$(id -u)" -x slopos-topbar
 SESSION_PID="$(pgrep -u "$(id -u)" -xo slopos-session)"
 test "$(pgrep -u "$(id -u)" -xc slopos-session)" -eq 1 || fail "fallback created duplicate supervisors"
 test "$(pgrep -u "$(id -u)" -xc openbox)" -eq 1 || fail "fallback created duplicate Openbox processes"
-test "$(pgrep -u "$(id -u)" -xc slopos-shell)" -eq 1 || fail "fallback created duplicate shells"
+test "$(pgrep -u "$(id -u)" -xc slopos-topbar)" -eq 1 || fail "fallback created duplicate shells"
 grep -Fqx 'graphite' "$backup2/slopos-i/appearance" || fail "fallback recovery did not preserve config"
 grep -Fqx 'platinum' "$home2/.config/slopos-i/appearance" || fail "fallback recovery did not stage defaults"
 
