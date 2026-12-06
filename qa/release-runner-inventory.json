@@ -23,7 +23,7 @@
       "id": "settings-services",
       "label": "Settings delegated-service integration",
       "script": "scripts/run-settings-service-qa.sh",
-      "sha256": "788f888cd50faeb7cd4a4cb13e144fdfdb0da8b2ae6b4ce9a178b2cce5e3f2c3"
+      "sha256": "3539732a6a3fe57943015af090d1d3bd4bee145d5bf3f50b232f0085f2fa488a"
     },
     {
       "id": "multimonitor",
@@ -35,7 +35,7 @@
       "id": "resolution",
       "label": "Resolution and scale coverage",
       "script": "scripts/run-resolution-qa.sh",
-      "sha256": "cf6bfea83b41608586b7447011f6e1004d9e9ba9e62ab995b867b6fc4f4f8ecb"
+      "sha256": "f93d98c9ba539aaf10b610f63a9dd9380a804b856073e0d3b4a0496223e1f245"
     },
     {
       "id": "recovery",
@@ -59,7 +59,7 @@
       "id": "accessibility-tree",
       "label": "Accessibility tree",
       "script": "scripts/run-atspi-qa.sh",
-      "sha256": "d2fcb2c5bea48b067356cd65de23789a5b901c290dd3a231e7bc5625bba1868e"
+      "sha256": "7bbcea2cff9dd54b063291f227631c94639b2df6de9e4211aa98cd342155a81f"
     },
     {
       "id": "debian-package",

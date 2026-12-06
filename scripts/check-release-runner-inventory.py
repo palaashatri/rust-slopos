@@ -36,7 +36,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "settings-services",
         "scripts/run-settings-service-qa.sh",
-        "788f888cd50faeb7cd4a4cb13e144fdfdb0da8b2ae6b4ce9a178b2cce5e3f2c3",
+        "3539732a6a3fe57943015af090d1d3bd4bee145d5bf3f50b232f0085f2fa488a",
     ),
     (
         "multimonitor",
@@ -46,7 +46,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "resolution",
         "scripts/run-resolution-qa.sh",
-        "cf6bfea83b41608586b7447011f6e1004d9e9ba9e62ab995b867b6fc4f4f8ecb",
+        "f93d98c9ba539aaf10b610f63a9dd9380a804b856073e0d3b4a0496223e1f245",
     ),
     (
         "recovery",
@@ -66,7 +66,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "accessibility-tree",
         "scripts/run-atspi-qa.sh",
-        "d2fcb2c5bea48b067356cd65de23789a5b901c290dd3a231e7bc5625bba1868e",
+        "7bbcea2cff9dd54b063291f227631c94639b2df6de9e4211aa98cd342155a81f",
     ),
     (
         "debian-package",
