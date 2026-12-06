@@ -756,78 +756,22 @@ impl NetworkManagerClient {
             manager.get_property("ActiveConnections").await?;
         let mut devices = Vec::with_capacity(paths.len());
         for path in paths {
-            let device =
-                Proxy::new(&self.connection, SERVICE, path.as_str(), DEVICE_INTERFACE).await?;
-            let kind = NetworkDeviceType::from_raw(device.get_property("DeviceType").await?);
-            let (active_access_point, access_points) = if kind == NetworkDeviceType::Wifi {
-                let wireless =
-                    Proxy::new(&self.connection, SERVICE, path.as_str(), WIRELESS_INTERFACE)
-                        .await?;
-                let active: zbus::zvariant::OwnedObjectPath =
-                    wireless.get_property("ActiveAccessPoint").await?;
-                let active = optional_object_path(&active);
-                let access_point_paths: Vec<zbus::zvariant::OwnedObjectPath> =
-                    wireless.call("GetAllAccessPoints", &()).await?;
-                let mut access_points = Vec::with_capacity(access_point_paths.len());
-                for access_point_path in access_point_paths {
-                    let access_point = Proxy::new(
-                        &self.connection,
-                        SERVICE,
-                        access_point_path.as_str(),
-                        ACCESS_POINT_INTERFACE,
-                    )
-                    .await?;
-                    access_points.push(NetworkAccessPoint {
-                        object_path: access_point_path.to_string(),
-                        ssid: access_point.get_property("Ssid").await?,
-                        strength: access_point.get_property("Strength").await?,
-                        frequency_mhz: access_point.get_property("Frequency").await?,
-                        wpa_flags: access_point.get_property("WpaFlags").await?,
-                        rsn_flags: access_point.get_property("RsnFlags").await?,
-                    });
-                }
-                (active, access_points)
-            } else {
-                (None, Vec::new())
-            };
-            let active_connection: zbus::zvariant::OwnedObjectPath =
-                device.get_property("ActiveConnection").await?;
-            devices.push(NetworkDevice {
-                object_path: path.to_string(),
-                interface: device.get_property("Interface").await?,
-                ip_interface: device.get_property("IpInterface").await?,
-                kind,
-                state: NetworkDeviceState::from_raw(device.get_property("State").await?),
-                active_access_point,
-                access_points,
-                active_connection: optional_object_path(&active_connection),
-            });
+            match self.read_device(&path).await {
+                Ok(device) => devices.push(device),
+                // NetworkManager removed it between the listing and the read.
+                Err(error) if object_vanished(&error) => continue,
+                Err(error) => return Err(error),
+            }
         }
         let mut active_connections = Vec::with_capacity(active_paths.len());
         for path in active_paths {
-            let active = Proxy::new(
-                &self.connection,
-                SERVICE,
-                path.as_str(),
-                ACTIVE_CONNECTION_INTERFACE,
-            )
-            .await?;
-            let ipv4_path: zbus::zvariant::OwnedObjectPath =
-                active.get_property("Ip4Config").await?;
-            let ipv6_path: zbus::zvariant::OwnedObjectPath =
-                active.get_property("Ip6Config").await?;
-            active_connections.push(ActiveNetworkConnection {
-                object_path: path.to_string(),
-                id: active.get_property("Id").await?,
-                uuid: active.get_property("Uuid").await?,
-                connection_type: active.get_property("Type").await?,
-                state: active.get_property("State").await?,
-                default_ipv4: active.get_property("Default").await?,
-                default_ipv6: active.get_property("Default6").await?,
-                is_vpn: active.get_property("Vpn").await?,
-                ipv4: read_ip_config(&self.connection, &ipv4_path, IP4_CONFIG_INTERFACE).await?,
-                ipv6: read_ip_config(&self.connection, &ipv6_path, IP6_CONFIG_INTERFACE).await?,
-            });
+            match self.read_active_connection(&path).await {
+                Ok(connection) => active_connections.push(connection),
+                // A connection that ended while the snapshot was being read
+                // (normal while a join starts or fails) is no longer active.
+                Err(error) if object_vanished(&error) => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok(NetworkSnapshot {
             revision: 0,
@@ -837,6 +781,133 @@ impl NetworkManagerClient {
             devices,
             active_connections,
         })
+    }
+}
+
+impl NetworkManagerClient {
+    async fn read_device(
+        &self,
+        path: &zbus::zvariant::OwnedObjectPath,
+    ) -> Result<NetworkDevice, NetworkError> {
+        let device = Proxy::new(&self.connection, SERVICE, path.as_str(), DEVICE_INTERFACE).await?;
+        let kind = NetworkDeviceType::from_raw(device.get_property("DeviceType").await?);
+        let (active_access_point, access_points) = if kind == NetworkDeviceType::Wifi {
+            let wireless =
+                Proxy::new(&self.connection, SERVICE, path.as_str(), WIRELESS_INTERFACE).await?;
+            let active: zbus::zvariant::OwnedObjectPath =
+                wireless.get_property("ActiveAccessPoint").await?;
+            let active = optional_object_path(&active);
+            let access_point_paths: Vec<zbus::zvariant::OwnedObjectPath> =
+                wireless.call("GetAllAccessPoints", &()).await?;
+            let mut access_points = Vec::with_capacity(access_point_paths.len());
+            for access_point_path in access_point_paths {
+                match self.read_access_point(&access_point_path).await {
+                    Ok(access_point) => access_points.push(access_point),
+                    // Access points come and go with every scan.
+                    Err(error) if object_vanished(&error) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            (active, access_points)
+        } else {
+            (None, Vec::new())
+        };
+        let active_connection: zbus::zvariant::OwnedObjectPath =
+            device.get_property("ActiveConnection").await?;
+        Ok(NetworkDevice {
+            object_path: path.to_string(),
+            interface: device.get_property("Interface").await?,
+            ip_interface: device.get_property("IpInterface").await?,
+            kind,
+            state: NetworkDeviceState::from_raw(device.get_property("State").await?),
+            active_access_point,
+            access_points,
+            active_connection: optional_object_path(&active_connection),
+        })
+    }
+
+    async fn read_access_point(
+        &self,
+        path: &zbus::zvariant::OwnedObjectPath,
+    ) -> Result<NetworkAccessPoint, NetworkError> {
+        let access_point = Proxy::new(
+            &self.connection,
+            SERVICE,
+            path.as_str(),
+            ACCESS_POINT_INTERFACE,
+        )
+        .await?;
+        Ok(NetworkAccessPoint {
+            object_path: path.to_string(),
+            ssid: access_point.get_property("Ssid").await?,
+            strength: access_point.get_property("Strength").await?,
+            frequency_mhz: access_point.get_property("Frequency").await?,
+            wpa_flags: access_point.get_property("WpaFlags").await?,
+            rsn_flags: access_point.get_property("RsnFlags").await?,
+        })
+    }
+
+    async fn read_active_connection(
+        &self,
+        path: &zbus::zvariant::OwnedObjectPath,
+    ) -> Result<ActiveNetworkConnection, NetworkError> {
+        let active = Proxy::new(
+            &self.connection,
+            SERVICE,
+            path.as_str(),
+            ACTIVE_CONNECTION_INTERFACE,
+        )
+        .await?;
+        let ipv4_path: zbus::zvariant::OwnedObjectPath = active.get_property("Ip4Config").await?;
+        let ipv6_path: zbus::zvariant::OwnedObjectPath = active.get_property("Ip6Config").await?;
+        Ok(ActiveNetworkConnection {
+            object_path: path.to_string(),
+            id: active.get_property("Id").await?,
+            uuid: active.get_property("Uuid").await?,
+            connection_type: active.get_property("Type").await?,
+            state: active.get_property("State").await?,
+            default_ipv4: active.get_property("Default").await?,
+            default_ipv6: active.get_property("Default6").await?,
+            is_vpn: active.get_property("Vpn").await?,
+            ipv4: tolerate_vanished(
+                read_ip_config(&self.connection, &ipv4_path, IP4_CONFIG_INTERFACE).await,
+            )?,
+            ipv6: tolerate_vanished(
+                read_ip_config(&self.connection, &ipv6_path, IP6_CONFIG_INTERFACE).await,
+            )?,
+        })
+    }
+}
+
+/// Whether NetworkManager answered that the object asked about no longer
+/// exists. Connections, devices and access points are created and removed
+/// while they are being read, so this is an ordinary outcome, not a failure.
+fn object_vanished(error: &NetworkError) -> bool {
+    let NetworkError::Bus(error) = error else {
+        return false;
+    };
+    // NetworkManager answers UnknownMethod ("Object does not exist at path")
+    // for an object it has removed. UnknownProperty and UnknownInterface on a
+    // live object would be a bug here, so they stay errors.
+    const GONE: [&str; 2] = [
+        "org.freedesktop.DBus.Error.UnknownObject",
+        "org.freedesktop.DBus.Error.UnknownMethod",
+    ];
+    match error {
+        zbus::Error::FDO(fdo) => matches!(
+            **fdo,
+            zbus::fdo::Error::UnknownObject(_) | zbus::fdo::Error::UnknownMethod(_)
+        ),
+        zbus::Error::MethodError(name, ..) => GONE.contains(&name.as_str()),
+        _ => false,
+    }
+}
+
+/// An IP configuration that vanished mid-read is reported as absent.
+fn tolerate_vanished<T>(read: Result<Option<T>, NetworkError>) -> Result<Option<T>, NetworkError> {
+    match read {
+        Err(error) if object_vanished(&error) => Ok(None),
+        other => other,
     }
 }
 
@@ -1669,6 +1740,40 @@ mod tests {
             client.request_wifi_scan(ethernet_path.as_str()).await,
             Err(NetworkError::WirelessDeviceNotFound(_))
         ));
+
+        // NetworkManager lists objects it has already removed while a join
+        // starts or fails; reading one answers UnknownMethod. The snapshot
+        // leaves it out instead of failing the whole operation.
+        let gone_connection = owned_path("/org/freedesktop/NetworkManager/ActiveConnection/404");
+        let gone_device = owned_path("/org/freedesktop/NetworkManager/Devices/404");
+        manager
+            .call::<_, _, ()>(
+                "SetActiveConnections",
+                &(vec![gone_connection, active_path.clone()],),
+            )
+            .await
+            .unwrap();
+        manager
+            .call::<_, _, ()>(
+                "SetDevices",
+                &(vec![
+                    gone_device,
+                    device_path.clone(),
+                    ethernet_path.clone(),
+                ],),
+            )
+            .await
+            .unwrap();
+        let racing = client
+            .snapshot()
+            .await
+            .expect("objects that vanished are skipped, not an error");
+        assert_eq!(racing.active_connections.len(), 1);
+        assert_eq!(
+            racing.active_connections[0].object_path,
+            active_path.as_str()
+        );
+        assert_eq!(racing.devices.len(), 2);
         assert_eq!(
             snapshot.devices[0].active_connection.as_deref(),
             Some(active_path.as_str())

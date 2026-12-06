@@ -338,14 +338,23 @@ fn expand_field_codes(token: &str) -> Option<String> {
     Some(output)
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
 fn command_exists(command: &str) -> bool {
     let path = Path::new(command);
     if path.components().count() > 1 {
-        return path.is_file();
+        return is_executable_file(path);
     }
 
     std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(command).is_file()))
+        .map(|paths| {
+            std::env::split_paths(&paths).any(|dir| is_executable_file(&dir.join(command)))
+        })
         .unwrap_or(false)
 }
 
@@ -359,6 +368,17 @@ fn dirs_home_applications() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_must_be_an_executable_file() {
+        let dir = std::env::temp_dir().join(format!("slopos-exec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("plain");
+        std::fs::write(&plain, "x").unwrap();
+        assert!(!command_exists(plain.to_str().unwrap()));
+        assert!(command_exists("/bin/sh"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn exec_parser_preserves_quoted_arguments_and_drops_file_codes() {

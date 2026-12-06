@@ -10,6 +10,7 @@ zathura-pdf-mupdf
 firefox
 supertux
 networkmanager
+wpa_supplicant
 pipewire
 pipewire-pulse
 wireplumber
@@ -27,3 +28,5 @@ gst-plugins-base
 gst-plugins-good
 ttf-liberation
 ttf-dejavu
+inter-font
+ttf-jetbrains-mono

@@ -35,8 +35,11 @@ check() {
   fi
 }
 
+skipped=0
+
 not_run() {
   printf 'NOT_RUN  %s\n' "$1"
+  skipped=$((skipped + 1))
 }
 
 # Stock Calamares 3.3 module names. Anything else in the sequence is a typo or
@@ -52,7 +55,7 @@ REQUIRED_SEQUENCE=(welcome locale keyboard partition users displaymanager
 
 # Modules that need a file in modules/ for their options.
 CONFIGURED_MODULES=(welcome partition users displaymanager bootloader unpackfs
-  machineid fstab finished shellprocess)
+  machineid fstab finished shellprocess mount)
 
 # The package block of the live image (the apt-get install in step 2).
 apt_block() {
@@ -160,10 +163,49 @@ squashfs_keeps_boot() {
 polkit_rule_scoped() {
   [[ -f "$RULE" ]] &&
     grep -qF 'action.lookup("program") == "/usr/bin/calamares"' "$RULE" &&
+    grep -qF 'action.id == "com.github.calamares.calamares.pkexec.run"' "$RULE" &&
     grep -qF 'subject.user == "slopos"' "$RULE" &&
     grep -qF 'subject.local && subject.active' "$RULE" &&
     grep -qF 'polkit.Result.YES' "$RULE" &&
     ! grep -qE 'polkit[.]Result[.](AUTH_SELF|AUTH_ADMIN)' "$RULE"
+}
+
+# Calamares' password step needs a cracklib dictionary, and the partition step
+# needs a layout that includes a root partition.
+live_image_has_dictionary() {
+  package_listed cracklib-runtime && package_listed wamerican
+}
+
+layout_file_has_root() {  # $1: a partition.conf; needs PyYAML (the caller checks)
+  python3 -c 'import sys, yaml
+with open(sys.argv[1], encoding="utf-8") as handle:
+    layout = (yaml.safe_load(handle) or {}).get("partitionLayout")
+ok = isinstance(layout, list) and any(
+    isinstance(e, dict) and e.get("mountPoint") == "/" for e in layout)
+sys.exit(0 if ok else 1)' "$1"
+}
+
+partition_layout_has_root() {
+  local f="$INSTALLER/modules/partition.conf"
+  [[ -f "$f" ]] && layout_file_has_root "$f"
+}
+
+# Regression: the check must reject an empty layout, a commented root entry and
+# a root mount point that sits outside partitionLayout.
+layout_check_rejects_bad_layouts() {
+  local d bad
+  d="$(mktemp -d)"
+  printf 'partitionLayout: []\n# mountPoint: "/"\n' >"$d/a"
+  printf 'partitionLayout:\nother:\n  mountPoint: "/"\n' >"$d/b"
+  printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/home"\n' >"$d/c"
+  printf 'partitionLayout:\n  mountPoint: "/"\n' >"$d/d"  # a mapping, not a list
+  printf 'partitionLayout:\n  - name: "boot"\n    mountPoint: "/boot"\n    extra:\n      mountPoint: "/"\n' >"$d/e"
+  bad=0
+  for f in a b c d e; do layout_file_has_root "$d/$f" && bad=1; done
+  printf 'partitionLayout:\n  - name: "root"\n    mountPoint: "/"\nother: 1\n' >"$d/ok"
+  layout_file_has_root "$d/ok" || bad=1
+  rm -rf "$d"
+  return "$bad"
 }
 
 polkit_user_matches_live_user() {  # the rule's subject.user is the casper live user
@@ -244,6 +286,17 @@ for pkg in calamares pkexec squashfs-tools rsync gdisk dosfstools parted efiboot
 done
 
 echo "== static: installer configuration (packaging/iso/installer) =="
+check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary
+live_image_has_wifi_supplicant() {  # NetworkManager only recommends it; the image installs with --no-install-recommends
+  grep -qx 'wpasupplicant' "$ROOT/packaging/deps/ubuntu.txt"
+}
+check "live image installs wpasupplicant (Wi-Fi devices stay 'unavailable' in NetworkManager without it)" live_image_has_wifi_supplicant
+if python3 -c 'import yaml' 2>/dev/null; then
+  check "partition.conf defines a layout with a root partition" partition_layout_has_root
+  check "the root-layout check rejects empty, commented, nested and out-of-layout entries" layout_check_rejects_bad_layouts
+else
+  not_run "partition.conf has a root partition in partitionLayout (PyYAML is not installed)"
+fi
 check "settings.conf exists" test -f "$SETTINGS"
 check "settings.conf selects the slopos branding" grep -qxF 'branding: slopos' "$SETTINGS"
 check "settings.conf uses the local module search path" grep -qxF 'modules-search: [ local ]' "$SETTINGS"
@@ -283,6 +336,27 @@ check "the cleanup script removes the launchers and the polkit rule from the ins
 check "shellprocess runs the cleanup script" \
   grep -qF '/usr/libexec/slopos-install/strip-live-system.sh' "$INSTALLER/modules/shellprocess.conf"
 check "finding 3: the cleanup runs before the initramfs job" exec_runs_before shellprocess initramfs
+shellprocess_timeout_ok() {  # the default is 30 s, too short for the initramfs rebuild
+  local t
+  t="$(sed -nE 's/^timeout:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' "$INSTALLER/modules/shellprocess.conf" | head -1)"
+  [[ -n "$t" && "$t" -ge 300 ]]
+}
+check "shellprocess allows at least 300 s per command (casper purge rebuilds the initramfs)" shellprocess_timeout_ok
+mount_conf_mounts_pseudo_fs() {  # grub-install in the chroot needs /proc, /sys and /dev
+  local f="$INSTALLER/modules/mount.conf" m
+  [[ -f "$f" ]] || return 1
+  for m in /proc /sys /dev; do
+    grep -qE "^[[:space:]]+mountPoint:[[:space:]]*$m[[:space:]]*$" "$f" || return 1
+  done
+}
+check "mount.conf mounts /proc, /sys and /dev into the install chroot" mount_conf_mounts_pseudo_fs
+mount_conf_efivars_efi_only() {  # Calamares 3.3 ignores extraMountsEfi; the entry must carry efi: true
+  local f="$INSTALLER/modules/mount.conf"
+  ! grep -q '^extraMountsEfi' "$f" &&
+    grep -A1 -E '^[[:space:]]+mountPoint:[[:space:]]*/sys/firmware/efi/efivars[[:space:]]*$' "$f" |
+      grep -qE '^[[:space:]]+efi:[[:space:]]*true[[:space:]]*$'
+}
+check "mount.conf mounts efivarfs with efi: true (Calamares 3.3 has no extraMountsEfi)" mount_conf_efivars_efi_only
 check "finding 4: displaymanager runs after users" exec_runs_after displaymanager users
 check "finding 4: displaymanager.conf sets up lightdm and leaves autologin to the users page" displaymanager_config_ok
 check "finding 4: automatic login is offered on the users page and is off by default" users_autologin_off_by_default
@@ -302,6 +376,8 @@ check "helper installs the desktop entry on the live desktop" \
 check "helper installs the polkit rule in the live root" \
   grep -qF 'etc/polkit-1/rules.d/49-slopos-live-installer.rules' "$INSTALLER/live-installer.sh"
 check "live-installer.sh parses" bash -n "$INSTALLER/live-installer.sh"
+check "the live session does not idle-lock, and the installed system is cleaned of that setting" \
+  bash -c "grep -qF 'etc/skel/.config/slopos-i/lock-idle-seconds' '$INSTALLER/live-installer.sh' && grep -qF 'rm -f /etc/skel/.config/slopos-i/lock-idle-seconds' '$STRIP' && grep -qF 'rm -f \"\$home/.config/slopos-i/lock-idle-seconds\"' '$STRIP'"
 check "strip-live-system.sh parses as sh" sh -n "$STRIP"
 check "build-live-iso.sh sources the installer helper" \
   grep -qF 'packaging/iso/installer/live-installer.sh' "$BUILDER"
@@ -452,4 +528,8 @@ if [[ $failures -gt 0 ]]; then
   echo "live installer config: $failures check(s) FAILED"
   exit 1
 fi
-echo "live installer config: all checks passed (the disk install itself is NOT_RUN)"
+if [[ $skipped -gt 0 ]]; then
+  echo "live installer config: no check failed, but $skipped check(s) were NOT_RUN (see above); the disk install itself is NOT_RUN"
+else
+  echo "live installer config: all checks passed (the disk install itself is NOT_RUN)"
+fi

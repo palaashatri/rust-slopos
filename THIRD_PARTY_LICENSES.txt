@@ -26,6 +26,17 @@ X11 server, Openbox, Mesa, PipeWire, NetworkManager, BlueZ, UDisks2,
 systemd/logind and installed fonts. They are not covered by the SLOPOS-I MIT
 grant. SLOPOS-I does not ship model weights or require a Vision/AI runtime.
 
+Fonts
+-----
+
+The default UI fonts are Inter and JetBrains Mono, both under the SIL Open Font
+License 1.1 (see docs/default-font-decision.md). They are installed from
+distribution packages (fonts-inter, fonts-jetbrains-mono, inter-font,
+ttf-jetbrains-mono), which carry the full license texts (Debian and
+Ubuntu: /usr/share/doc/<package>/copyright; Arch: /usr/share/licenses/<package>).
+No SLOPOS packaging script removes those directories. Liberation and DejaVu are fallbacks installed the same way.
+Fonts are not bundled in the SLOPOS-I source tree.
+
 Direct dependencies of the terminal app
 ---------------------------------------
 
