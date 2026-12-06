@@ -26,6 +26,16 @@
   <mouse>
     <dragThreshold>8</dragThreshold>
     <doubleClickTime>400</doubleClickTime>
+    <!-- A click inside a window must focus and raise it, and still reach the
+         program. Openbox reads one rc.xml and does not merge in the stock
+         file, so without this a window can be focused only from its title bar
+         or with Alt, and a dialog that was clicked keeps the keyboard on the
+         window behind it. -->
+    <context name="Client">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/><action name="Unshade"/></mousebind>
+      <mousebind button="Middle" action="Press"><action name="Focus"/><action name="Raise"/><action name="Unshade"/></mousebind>
+      <mousebind button="Right" action="Press"><action name="Focus"/><action name="Raise"/><action name="Unshade"/></mousebind>
+    </context>
     <context name="Frame">
       <mousebind button="A-Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
       <mousebind button="A-Left" action="Click"><action name="Unshade"/></mousebind>
