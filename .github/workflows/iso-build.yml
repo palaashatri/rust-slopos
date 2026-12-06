@@ -37,7 +37,7 @@ jobs:
               set -euo pipefail
               echo "DisableSandbox" >> /etc/pacman.conf
               pacman -Syu --noconfirm --needed \
-                archiso git rust pkgconf gtk3 gdk-pixbuf2 libx11 libxrandr openssl dbus rsync systemd
+                archiso git rust pkgconf gtk3 gdk-pixbuf2 libx11 libxrandr openssl dbus rsync systemd clang gstreamer gst-plugins-base pam
               git config --global --add safe.directory /workspace
               OUT_DIR=/workspace/artifacts/iso \
                 WORK_DIR=/tmp/slopos-archiso-work \
@@ -83,7 +83,7 @@ jobs:
           set -euo pipefail
           OUT_DIR="$GITHUB_WORKSPACE/artifacts/iso" \
             WORK_DIR="$RUNNER_TEMP/slopos-debian-live-work" \
-            sudo -E bash packaging/iso/build-debian-iso.sh
+            sudo -E env "PATH=$PATH" bash packaging/iso/build-debian-iso.sh
           test -s artifacts/iso/slopos-i-debian-live-amd64.iso
           test -s artifacts/iso/slopos-i-debian-live-amd64.iso.sha256
           sha256sum --check artifacts/iso/slopos-i-debian-live-amd64.iso.sha256

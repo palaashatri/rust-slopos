@@ -39,7 +39,7 @@ cleanup() {
   xprop -id "${APP_WINDOW:-0}" -remove _GTK_APP_MENU_OBJECT_PATH 2>/dev/null || true
   kill "${APP_PID:-}" "${SESSION_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
   pkill -TERM -x mousepad 2>/dev/null || true
-  pkill -TERM -x slopos-shell 2>/dev/null || true
+  pkill -TERM -x slopos-topbar 2>/dev/null || true
   pkill -TERM -x slopos-session 2>/dev/null || true
   pkill -TERM -x openbox 2>/dev/null || true
   pkill -TERM -x Xvfb 2>/dev/null || true

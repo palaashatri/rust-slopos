@@ -23,7 +23,7 @@ cleanup() {
     kill -TERM "$SESSION_PID" 2>/dev/null || true
     wait "$SESSION_PID" 2>/dev/null || true
   fi
-  pkill -TERM -x slopos-shell 2>/dev/null || true
+  pkill -TERM -x slopos-topbar 2>/dev/null || true
   pkill -TERM -x openbox 2>/dev/null || true
   if [[ -n "$XVFB_PID" ]]; then
     kill -TERM "$XVFB_PID" 2>/dev/null || true
@@ -48,11 +48,11 @@ dbus-run-session -- ./target/release/slopos-session >/tmp/multimonitor-session.l
 SESSION_PID=$!
 
 for _ in $(seq 1 40); do
-  if pgrep -x openbox >/dev/null && pgrep -x slopos-shell >/dev/null; then break; fi
+  if pgrep -x openbox >/dev/null && pgrep -x slopos-topbar >/dev/null; then break; fi
   sleep 0.25
 done
 pgrep -x openbox >/dev/null
-pgrep -x slopos-shell >/dev/null
+pgrep -x slopos-topbar >/dev/null
 
 for _ in $(seq 1 40); do
   if xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null 2>&1; then
@@ -72,7 +72,7 @@ echo "Top Bar Width on 3840x1080: $TOP_BAR_WIDTH"
 test "$TOP_BAR_WIDTH" -eq 3840 || test "$TOP_BAR_WIDTH" -ge 1920
 
 echo "=== [3/3] Testing Search placement & window moving across virtual outputs ==="
-pkill -USR1 -x slopos-shell
+pkill -USR1 -x slopos-topbar
 for _ in $(seq 1 40); do
   if xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null 2>&1; then break; fi
   sleep 0.1
