@@ -1435,6 +1435,15 @@ impl TopBar {
 
     // ----- updates from the sources ----------------------------------------
 
+    /// Take a new desktop state. True when the open menu lists desktops and is
+    /// now out of date, so the caller closes it.
+    fn apply_desktops(&mut self, desktops: workspaces::Desktops) -> bool {
+        let stale = self.desktops.as_ref() != Some(&desktops)
+            && matches!(self.open, Some(Open::Status(StatusMenu::Workspaces)));
+        self.desktops = Some(desktops);
+        stale
+    }
+
     fn receive(&mut self, control: &mut Control) -> bool {
         let mut changed = false;
         if let Some((opening, files)) = &self.launcher_files {
@@ -1451,7 +1460,9 @@ impl TopBar {
         }
         if let Some(updates) = &self.desktop_updates {
             if let Some(desktops) = updates.try_iter().last() {
-                self.desktops = Some(desktops);
+                if self.apply_desktops(desktops) {
+                    self.close_menu(control);
+                }
                 changed = true;
             }
         }
@@ -1902,6 +1913,7 @@ impl TopBar {
                     StatusMenu::Network if self.network.is_ok() => "network-wired-symbolic",
                     StatusMenu::Network => "network-offline-symbolic",
                     StatusMenu::Notifications => "preferences-system-notifications-symbolic",
+                    StatusMenu::Workspaces => "view-grid-symbolic",
                     _ => "battery-good-symbolic",
                 };
                 if let Some(icon) = self.icon(name, 16) {
@@ -2390,6 +2402,27 @@ mod tests {
             ]
         );
         assert!(items[1].checked && !items[0].checked && !items[2].checked);
+    }
+
+    #[test]
+    fn an_open_workspace_menu_is_stale_when_the_desktops_change() {
+        let mut bar = bar();
+        let one = workspaces::Desktops::new(3, 0, Vec::new());
+        assert!(!bar.apply_desktops(one.clone()), "no menu is open");
+        bar.open = Some(Open::Status(StatusMenu::Workspaces));
+        assert!(!bar.apply_desktops(one), "nothing changed");
+        assert!(bar.apply_desktops(workspaces::Desktops::new(3, 1, Vec::new())));
+        bar.open = Some(Open::Status(StatusMenu::Sound));
+        assert!(
+            !bar.apply_desktops(workspaces::Desktops::new(2, 1, Vec::new())),
+            "another menu does not list desktops"
+        );
+    }
+
+    #[test]
+    fn workspaces_do_not_use_the_battery_icon() {
+        let source = include_str!("main.rs");
+        assert!(source.contains("StatusMenu::Workspaces => \"view-grid-symbolic\""));
     }
 
     #[test]

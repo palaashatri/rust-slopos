@@ -15,6 +15,7 @@ for tool in Xvfb openbox xdotool cargo; do
   command -v "$tool" >/dev/null || { echo "workspaces: $tool is required (NOT_RUN)" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" XDG_RUNTIME_DIR="$WORK/run" LC_ALL=C.UTF-8
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"

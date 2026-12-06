@@ -140,22 +140,27 @@ fn read(conn: &RustConnection, root: Window, atoms: &Atoms) -> Option<Desktops> 
     Some(Desktops::new(count, current, names))
 }
 
-/// Watch the desktops; the receiver gets the first state at once and a new
-/// one whenever it changes. `wake` runs after each update. `None` when there
-/// is no X connection or the window manager advertises no desktops.
+/// Watch the desktops; the receiver gets the state at once when the window
+/// manager already advertises it, and a new one whenever it changes. The
+/// session starts the shell before Openbox may have published its desktops,
+/// so the watcher keeps waiting and delivers the first state when it appears.
+/// `wake` runs after each update. `None` only when there is no X connection.
 pub fn watch(wake: impl Fn() + Send + 'static) -> Option<Receiver<Desktops>> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
     let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
-    let first = read(&conn, root, &atoms)?;
+    // Subscribe before the first read, so a change between the two is seen.
     conn.change_window_attributes(
         root,
         &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
     )
     .ok()?;
     conn.flush().ok()?;
+    let first = read(&conn, root, &atoms);
     let (sender, receiver) = mpsc::channel();
-    sender.send(first.clone()).ok()?;
+    if let Some(first) = &first {
+        sender.send(first.clone()).ok()?;
+    }
     thread::Builder::new()
         .name("topbar-workspaces".into())
         .spawn(move || {
@@ -168,8 +173,8 @@ pub fn watch(wake: impl Fn() + Send + 'static) -> Option<Receiver<Desktops>> {
                             || event.atom == atoms._NET_DESKTOP_NAMES =>
                     {
                         if let Some(now) = read(&conn, root, &atoms) {
-                            if now != last {
-                                last = now.clone();
+                            if last.as_ref() != Some(&now) {
+                                last = Some(now.clone());
                                 if sender.send(now).is_err() {
                                     return;
                                 }
