@@ -291,8 +291,10 @@ pub fn launch_in_terminal(argv: &[String]) -> Result<u32, String> {
     Err("no installed terminal emulator can run a command".into())
 }
 
-/// Plain-text editors in preference order.
+/// Plain-text editors in preference order. `slopos-text-editor` is the SLOPOS
+/// editor, so it comes first; the donor editors follow as fallbacks.
 pub const TEXT_EDITORS: &[(&str, &[&str])] = &[
+    ("slopos-text-editor", &[]),
     ("mousepad", &[]),
     ("gnome-text-editor", &[]),
     ("gedit", &[]),
@@ -305,6 +307,14 @@ pub const TEXT_EDITORS: &[(&str, &[&str])] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_native_text_editor_is_tried_before_donor_editors() {
+        assert_eq!(super::TEXT_EDITORS[0].0, "slopos-text-editor");
+        assert!(super::TEXT_EDITORS
+            .iter()
+            .any(|(name, _)| *name == "mousepad"));
+    }
+
     #[test]
     fn terminal_run_args_use_each_emulators_own_command_flag() {
         let argv = vec!["htop".to_string(), "-d".to_string()];

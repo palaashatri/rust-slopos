@@ -348,15 +348,30 @@ fn paint_x11_root(image: &Image, mode: BackgroundMode) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
+/// The shortcut a View item advertises: Ctrl+1 to Ctrl+9 for the first nine
+/// panels. A tenth and eleventh panel have none, so the menu never lists a
+/// key that does nothing.
+fn panel_shortcut(index: usize) -> Option<String> {
+    (index < 9).then(|| format!("Ctrl+{}", index + 1))
+}
+
+/// The panel a Ctrl+digit key shows, when that panel exists.
+fn panel_for_digit(digit: char) -> Option<usize> {
+    let index = (digit.to_digit(10)? as usize).checked_sub(1)?;
+    (index < PANELS.len()).then_some(index)
+}
+
 /// The menu bar: File, and View with one item per panel.
 fn menu_bar() -> MenuBar {
     let panels = PANELS
         .iter()
         .enumerate()
         .map(|(index, (_, name))| {
-            MenuItem::new(name)
-                .shortcut(&format!("Ctrl+{}", index + 1))
-                .checkable()
+            let item = MenuItem::new(name).checkable();
+            match panel_shortcut(index) {
+                Some(shortcut) => item.shortcut(&shortcut),
+                None => item,
+            }
         })
         .collect();
     MenuBar::new(
@@ -1799,10 +1814,8 @@ impl ControlPanels {
         } = event
         {
             if modifiers.control {
-                if let Some(index) = digit.to_digit(10).map(|d| d as usize - 1) {
-                    if index < PANELS.len() {
-                        self.show_panel(index);
-                    }
+                if let Some(index) = panel_for_digit(*digit) {
+                    self.show_panel(index);
                 }
                 return;
             }
@@ -4263,6 +4276,27 @@ mod tests {
         app.apply_update(Update::Audio(Ok(snapshot)));
         app.sync_from_state();
         assert!(!app.app.enabled && !app.app_volume.enabled && !app.app_output.enabled);
+    }
+
+    #[test]
+    fn every_advertised_panel_shortcut_shows_that_panel() {
+        for index in 0..PANELS.len() {
+            match panel_shortcut(index) {
+                Some(shortcut) => {
+                    let digit = shortcut
+                        .strip_prefix("Ctrl+")
+                        .unwrap()
+                        .chars()
+                        .next()
+                        .unwrap();
+                    assert_eq!(panel_for_digit(digit), Some(index), "{shortcut}");
+                }
+                None => assert!(index >= 9, "the first nine panels have a shortcut"),
+            }
+        }
+        assert_eq!(panel_shortcut(9), None);
+        assert_eq!(panel_shortcut(10), None);
+        assert_eq!(panel_for_digit('0'), None);
     }
 
     #[test]
