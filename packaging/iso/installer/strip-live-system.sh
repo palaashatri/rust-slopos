@@ -5,6 +5,7 @@
 #   - the casper package and its configuration. casper's initramfs default
 #     (BOOT=casper) would make the installed disk boot through the live path;
 #   - the "Install SLOPOS-I" launchers (menu, /etc/skel and every home);
+#   - the live session's "never lock when idle" setting (skel and every home);
 #   - the passwordless polkit rule for the installer;
 #   - the live session's NVIDIA boot unit (the installed system runs the
 #     driver helper from shellprocess instead).
@@ -22,7 +23,9 @@ find /etc /usr/share /usr/lib -name default-boot-to-casper.conf -exec rm -f {} +
 
 rm -f /usr/share/applications/slopos-install.desktop
 rm -f /etc/skel/Desktop/slopos-install.desktop
+rm -f /etc/skel/.config/slopos-i/lock-idle-seconds
 for home in /home/*; do
     [ -d "$home" ] || continue
     rm -f "$home/Desktop/slopos-install.desktop"
+    rm -f "$home/.config/slopos-i/lock-idle-seconds"
 done

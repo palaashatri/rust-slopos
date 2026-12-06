@@ -12,6 +12,7 @@
 #   usr/share/calamares/branding/slopos/*       <- branding/slopos/*
 #   usr/share/applications/slopos-install.desktop   (menu entry)
 #   etc/skel/Desktop/slopos-install.desktop         (copied to the live user's desktop)
+#   etc/skel/.config/slopos-i/lock-idle-seconds     (0: the live session does not idle-lock)
 #   etc/polkit-1/rules.d/49-slopos-live-installer.rules (passwordless pkexec for calamares)
 #   usr/libexec/slopos-install/strip-live-system.sh (run in the installed system)
 #   usr/libexec/slopos-nvidia/install-nvidia-driver.sh (installed system and live session)
@@ -42,6 +43,11 @@ slopos_apply_live_installer() {
     "$rootfs/usr/share/applications/slopos-install.desktop"
   install -Dm755 "$src/desktop/slopos-install.desktop" \
     "$rootfs/etc/skel/Desktop/slopos-install.desktop"
+
+  # The live user's password is not shown anywhere, so a screen that locks
+  # itself while someone reads the installer strands them. Manual locking
+  # still works. strip-live-system.sh removes this from the installed system.
+  install -Dm644 /dev/stdin "$rootfs/etc/skel/.config/slopos-i/lock-idle-seconds" <<<"0"
 
   install -Dm644 "$src/polkit/49-slopos-live-installer.rules" \
     "$rootfs/etc/polkit-1/rules.d/49-slopos-live-installer.rules"
