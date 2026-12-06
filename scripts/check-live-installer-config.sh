@@ -294,9 +294,9 @@ done
 greeter_has_no_language_indicator() {
   local conf
   conf="$(grep -A1 '^\[greeter\]$' "$ROOT/packaging/iso/build-live-iso.sh" | grep '^indicators=')" &&
-    [[ "$conf" != *'~language'* ]]
+    [[ "$conf" != *"~language"* && "$conf" == *"~a11y"* ]]
 }
-check "the greeter config leaves out the language indicator that shows a literal [language_code]" greeter_has_no_language_indicator
+check "the greeter config leaves out the language indicator (a literal [language_code]) and keeps the accessibility one" greeter_has_no_language_indicator
 
 echo "== static: installer configuration (packaging/iso/installer) =="
 check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary

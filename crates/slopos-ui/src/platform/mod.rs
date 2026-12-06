@@ -218,6 +218,16 @@ impl Control {
         self.input_reset
     }
 
+    /// The window geometry asked for during the last event, if any (for tests).
+    pub fn geometry_request(&self) -> Option<Rect> {
+        self.geometry
+    }
+
+    /// The reserved edge space asked for during the last event, if any (for tests).
+    pub fn strut_request(&self) -> Option<u32> {
+        self.strut
+    }
+
     /// Fire [`Event::Timer`]`(id)` once after `delay`.
     pub fn start_timer(&mut self, delay: Duration, id: u64) {
         self.timers.push((delay, id));
