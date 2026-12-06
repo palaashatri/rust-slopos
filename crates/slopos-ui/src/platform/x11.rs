@@ -52,6 +52,7 @@ x11rb::atom_manager! {
         UTF8_STRING,
         _NET_WM_NAME,
         _NET_WM_PID,
+        _NET_WM_DESKTOP,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NORMAL,
         _NET_WM_WINDOW_TYPE_DESKTOP,
@@ -271,6 +272,15 @@ pub fn run<A: App>(
         AtomEnum::ATOM,
         &[window_type],
     )?;
+    if let Some(desktop) = initial_desktop(options.kind) {
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            atoms._NET_WM_DESKTOP,
+            AtomEnum::CARDINAL,
+            &[desktop],
+        )?;
+    }
     if let WindowKind::Dock { edge, strut } = options.kind {
         set_strut(
             &conn,
@@ -1069,6 +1079,16 @@ struct Popup {
 /// reactive: the cover can be there until the visibility event arrives and the
 /// raise is processed, so it shortens the time the lock is hidden, it does not
 /// make a notification or popup mapped after it impossible.
+/// The EWMH value that puts a window on every desktop.
+const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
+
+/// The desktop a new window asks for. A Dock window (the top bar, the Dock)
+/// belongs on every desktop: without this Openbox puts it on desktop 1 only
+/// and it disappears when the user switches desktops.
+fn initial_desktop(kind: WindowKind) -> Option<u32> {
+    matches!(kind, WindowKind::Dock { .. }).then_some(ALL_DESKTOPS)
+}
+
 fn lock_must_rise(kind: WindowKind, obscured: bool) -> bool {
     kind == WindowKind::Lock && obscured
 }
@@ -2245,6 +2265,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dock_windows_ask_for_every_desktop() {
+        assert_eq!(
+            initial_desktop(WindowKind::Dock {
+                edge: Edge::Top,
+                strut: 26
+            }),
+            Some(0xFFFF_FFFF)
+        );
+        assert_eq!(initial_desktop(WindowKind::Normal), None);
+        assert_eq!(initial_desktop(WindowKind::Desktop), None);
+        assert_eq!(initial_desktop(WindowKind::Lock), None);
     }
 
     #[test]
