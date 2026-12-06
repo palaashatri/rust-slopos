@@ -75,6 +75,9 @@ fn main() -> ExitCode {
     // monitors connected now, and before any app is started.
     environment::apply_ui_scale();
     environment::apply_root_background();
+    if let Err(error) = slopos_ui::platform::x11::disable_core_screen_saver() {
+        log::warn!("could not turn off the X screen saver: {error}");
+    }
 
     let mut wm = Child::new("Openbox", Policy::Required, spawn_openbox);
     let mut compositor = Child::new("X11 compositor", Policy::Optional, spawn_compositor);

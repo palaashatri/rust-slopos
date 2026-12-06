@@ -120,6 +120,15 @@ xdotool search --onlyvisible --name '^SLOPOS Dock$' >/dev/null 2>&1 ||
   fail "the Dock disappeared on another desktop"
 xdotool set_desktop 0 || fail "could not switch back to desktop 1"
 echo "smoke: menu bar and Dock stay on every desktop"
+# The X core screen saver must be off: when it blanks the screen, the windows
+# that draw their own surfaces come back black.
+if command -v xset >/dev/null 2>&1; then
+  xset q | grep -q 'timeout:  *0 ' \
+    || { xset q | sed -n '/Screen Saver/,/Colors/p' >&2; fail "the X screen saver is still on"; }
+  echo "smoke: the X screen saver is off"
+else
+  echo "smoke: the X screen saver check was NOT_RUN (xset is not installed)"
+fi
 
 # Open the File menu on the desktop menu bar and make sure the shell survives.
 xdotool mousemove 72 12 click 1
