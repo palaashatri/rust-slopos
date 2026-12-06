@@ -14,16 +14,19 @@ mod keys;
 mod model;
 mod pins;
 mod preview;
+mod slide;
 mod thumbs;
 mod windows;
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use autohide::{AutoHide, Effect, HIDE_DELAY, REVEAL_STRIP};
 use model::{Action, Item};
 use slopos_core::desktop_entry::{scan_desktop_apps, DesktopApp};
 use slopos_core::dock_prefs as prefs;
+use slopos_ui::animation::MotionPreference;
 use slopos_ui::controls::menu::{Menu, MenuItem, MenuOutcome};
 use slopos_ui::event::{AccessibilityRequest, Event, PointerButton};
 use slopos_ui::foundation::color::Color;
@@ -103,6 +106,15 @@ struct Dock {
     thumbs: Option<thumbs::Requests>,
     /// Keyboard navigation, while it is active.
     nav: Option<keys::Navigator>,
+    /// Full motion, or reduced (the Dock then jumps instead of sliding).
+    motion: MotionPreference,
+    /// Read the saved choice before each slide, so Control Panels applies at
+    /// once. Off in tests, which set `motion` themselves.
+    motion_from_user: bool,
+    /// The slide in progress, with when it began.
+    sliding: Option<(slide::Slide, Instant)>,
+    /// Where the Dock's top edge is now, in screen pixels.
+    top: i32,
 }
 
 /// The windows shown in the previews popover, top-most first.
@@ -137,7 +149,16 @@ impl Dock {
             thumb_images: HashMap::new(),
             thumbs: None,
             nav: None,
+            motion: if slopos_core::motion::reduced_for_user() {
+                MotionPreference::Reduced
+            } else {
+                MotionPreference::Full
+            },
+            motion_from_user: true,
+            sliding: None,
+            top: 0,
         };
+        dock.top = dock.current_geometry().y;
         dock.rebuild();
         dock
     }
@@ -249,17 +270,59 @@ impl Dock {
         match effect {
             Effect::None => {}
             Effect::Reveal => {
-                control.set_geometry(self.geometry());
                 control.set_strut(HEIGHT);
-                control.request_redraw();
+                self.slide_to(self.geometry().y, control);
             }
             Effect::Hide => {
-                control.set_geometry(self.hidden_geometry());
                 control.set_strut(0);
-                control.request_redraw();
+                self.slide_to(self.hidden_geometry().y, control);
             }
             Effect::ScheduleHide(id) => control.start_timer(HIDE_DELAY, id),
         }
+    }
+
+    /// Move the Dock's top edge to `target`: a short slide, or at once with
+    /// reduced motion. The window is as tall as the Dock while it moves and
+    /// shrinks to the reveal strip only after sliding out of view.
+    fn slide_to(&mut self, target: i32, control: &mut Control) {
+        let from = self.top;
+        self.sliding = None;
+        if self.motion_from_user {
+            self.motion = if slopos_core::motion::reduced_for_user() {
+                MotionPreference::Reduced
+            } else {
+                MotionPreference::Full
+            };
+        }
+        if self.motion == MotionPreference::Reduced || from == target {
+            self.top = target;
+            control.set_geometry(self.current_geometry());
+            control.request_redraw();
+            return;
+        }
+        self.sliding = Some((slide::Slide::new(from, target), Instant::now()));
+        self.slide_frame(Duration::ZERO, control);
+    }
+
+    /// One frame of the running slide, `elapsed` after it began. Asks for the
+    /// next frame only while the slide has further to go.
+    fn slide_frame(&mut self, elapsed: Duration, control: &mut Control) {
+        let Some((slide, _)) = self.sliding else {
+            return;
+        };
+        let (top, done) = slide.sample(elapsed, self.motion);
+        self.top = top;
+        if done {
+            self.sliding = None;
+            control.set_geometry(self.current_geometry());
+        } else {
+            control.set_geometry(Rect {
+                y: top,
+                ..self.geometry()
+            });
+            control.start_timer(slide::FRAME, slide::TIMER);
+        }
+        control.request_redraw();
     }
 
     fn open_menu(&mut self, x: i32, control: &mut Control) {
@@ -835,6 +898,11 @@ impl App for Dock {
                     control.request_redraw();
                 }
             }
+            Event::Timer(id) if *id == slide::TIMER => {
+                if let Some((_, started)) = self.sliding {
+                    self.slide_frame(started.elapsed(), control);
+                }
+            }
             Event::Timer(id) if *id >= preview::TIMER_BASE => {
                 let effect = self.hover.timer(*id);
                 self.apply_preview(effect, control);
@@ -912,7 +980,7 @@ impl App for Dock {
     }
 
     fn paint(&mut self, surface: &RasterSurface) {
-        if self.auto.hidden() {
+        if self.auto.hidden() && self.sliding.is_none() {
             // The reveal strip: a light line along the Dock's edge.
             let _ = surface.clear(BODY);
             let _ = surface.fill_rect(
@@ -1265,6 +1333,12 @@ mod tests {
             thumb_images: HashMap::new(),
             thumbs: None,
             nav: None,
+            // Tests step the slide by hand; start with motion off so a
+            // geometry change lands at once unless a test opts in.
+            motion: MotionPreference::Reduced,
+            motion_from_user: false,
+            sliding: None,
+            top: 0,
         };
         dock.rebuild();
         dock
@@ -1886,5 +1960,79 @@ mod tests {
             keys::Focus::Tile(tile) => assert_eq!(dock.items[tile].identity(), focused),
             other => panic!("unexpected focus {other:?}"),
         }
+    }
+
+    #[test]
+    fn hiding_slides_down_in_frames_then_shrinks_to_the_strip_and_stops_asking_for_frames() {
+        let mut dock = dock(vec![app("a")], Vec::new());
+        dock.auto = AutoHide::new(true);
+        let mut control = Control::default();
+        // Reveal first (a jump, motion is off), then turn motion on and leave.
+        dock.event(&Event::PointerMoved { x: 10, y: 1 }, &mut control);
+        assert_eq!(dock.top, dock.geometry().y);
+        dock.motion = MotionPreference::Full;
+        let mut control = Control::default();
+        dock.event(&Event::PointerLeft, &mut control);
+        let (delay, id) = *control.timer_requests().last().unwrap();
+        assert_eq!(delay, HIDE_DELAY);
+        let mut control = Control::default();
+        dock.event(&Event::Timer(id), &mut control);
+        assert!(dock.sliding.is_some(), "the hide starts a slide");
+        assert_eq!(
+            control.strut_request(),
+            Some(0),
+            "space is released at once"
+        );
+        let first = control.geometry_request().unwrap();
+        assert_eq!(
+            first.height, HEIGHT,
+            "the window keeps its height while it slides"
+        );
+        assert_eq!(first.y, dock.geometry().y, "and starts where the Dock was");
+        assert_eq!(
+            control.timer_requests().last().map(|t| t.1),
+            Some(slide::TIMER),
+            "the next frame is requested"
+        );
+        let mut control = Control::default();
+        dock.slide_frame(slide::DURATION / 2, &mut control);
+        let mid = control.geometry_request().unwrap();
+        assert!(
+            mid.y > first.y && mid.y < dock.hidden_geometry().y,
+            "{mid:?}"
+        );
+        assert!(dock.sliding.is_some());
+        let mut control = Control::default();
+        dock.slide_frame(slide::DURATION, &mut control);
+        assert_eq!(control.geometry_request(), Some(dock.hidden_geometry()));
+        assert!(dock.sliding.is_none());
+        assert!(
+            control.timer_requests().is_empty(),
+            "no frame is requested once the slide is over"
+        );
+    }
+
+    #[test]
+    fn revealing_slides_up_to_the_full_dock_and_reduced_motion_jumps() {
+        let mut reduced = dock(vec![app("a")], Vec::new());
+        let mut dock = dock(vec![app("a")], Vec::new());
+        dock.motion = MotionPreference::Full;
+        dock.auto = AutoHide::new(true);
+        dock.top = dock.hidden_geometry().y;
+        let mut control = Control::default();
+        dock.event(&Event::PointerMoved { x: 10, y: 1 }, &mut control);
+        assert!(dock.sliding.is_some());
+        assert_eq!(control.strut_request(), Some(HEIGHT));
+        let mut control = Control::default();
+        dock.slide_frame(slide::DURATION, &mut control);
+        assert_eq!(control.geometry_request(), Some(dock.geometry()));
+        assert!(dock.sliding.is_none());
+
+        reduced.auto = AutoHide::new(true);
+        reduced.top = reduced.hidden_geometry().y;
+        let mut control = Control::default();
+        reduced.event(&Event::PointerMoved { x: 10, y: 1 }, &mut control);
+        assert!(reduced.sliding.is_none(), "reduced motion does not slide");
+        assert_eq!(control.geometry_request(), Some(reduced.geometry()));
     }
 }
