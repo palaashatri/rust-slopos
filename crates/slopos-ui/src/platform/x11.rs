@@ -2152,18 +2152,49 @@ mod tests {
         );
     }
 
+    /// Puts a display's screen saver settings back, also when a test panics.
+    struct RestoreScreenSaver<'a> {
+        conn: &'a RustConnection,
+        timeout: i16,
+        interval: i16,
+        blanking: Blanking,
+        exposures: Exposures,
+    }
+
+    impl Drop for RestoreScreenSaver<'_> {
+        fn drop(&mut self) {
+            if let Ok(cookie) = self.conn.set_screen_saver(
+                self.timeout,
+                self.interval,
+                self.blanking,
+                self.exposures,
+            ) {
+                let _ = cookie.check();
+            }
+        }
+    }
+
     /// Live: a display that blanks after ten minutes (X's default) ends with no
-    /// timeout. Prints `NOT_RUN` with no display, fails when `SLOPOS_REQUIRE_X11`
-    /// is set and none answers.
+    /// timeout. Prints `NOT_RUN` to stderr with no display, fails when
+    /// `SLOPOS_REQUIRE_X11` is set and none answers. The display's own settings
+    /// are restored afterwards.
     #[test]
     fn disabling_the_core_screen_saver_clears_the_servers_timeout() {
         let Ok((conn, _)) = x11rb::connect(None) else {
+            eprintln!("NOT_RUN: no X server");
             assert!(
                 std::env::var_os("SLOPOS_REQUIRE_X11").is_none(),
                 "SLOPOS_REQUIRE_X11 is set and no X server answered"
             );
-            println!("NOT_RUN: no X server");
             return;
+        };
+        let original = conn.get_screen_saver().unwrap().reply().unwrap();
+        let _restore = RestoreScreenSaver {
+            conn: &conn,
+            timeout: original.timeout as i16,
+            interval: original.interval as i16,
+            blanking: original.prefer_blanking,
+            exposures: original.allow_exposures,
         };
         conn.set_screen_saver(600, 600, Blanking::PREFERRED, Exposures::ALLOWED)
             .unwrap()
