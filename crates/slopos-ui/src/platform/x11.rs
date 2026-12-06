@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::properties::WmSizeHints;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux,
-    EventMask, GetModifierMappingReply, ImageFormat, ImageOrder, PropMode, SelectionNotifyEvent,
-    SelectionRequestEvent, WindowClass, SELECTION_NOTIFY_EVENT,
+    AtomEnum, Blanking, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, CreateGCAux,
+    CreateWindowAux, EventMask, Exposures, GetModifierMappingReply, ImageFormat, ImageOrder,
+    PropMode, SelectionNotifyEvent, SelectionRequestEvent, WindowClass, SELECTION_NOTIFY_EVENT,
 };
 use x11rb::protocol::Event as XEvent;
 use x11rb::rust_connection::RustConnection;
@@ -2008,6 +2008,32 @@ fn fallback_tree(title: &str) -> accesskit::TreeUpdate {
     }
 }
 
+/// The X core screen saver, switched off: no timeout, no blanking, no
+/// exposures. With it on, X blanks the screen after ten minutes and, on the
+/// next input, repaints only what it can; the windows of a desktop that
+/// draws its own surfaces (the menu bar, the Dock, the desktop) stay black.
+/// Locking and turning the display off belong to the session, not to this.
+pub fn core_screen_saver_off() -> (i16, i16, Blanking, Exposures) {
+    (0, 0, Blanking::NOT_PREFERRED, Exposures::NOT_ALLOWED)
+}
+
+/// Keeps the connection that turned the screen saver off. An X server that
+/// runs without `-noreset` (Xvfb, a bare `startx`) restores its defaults when
+/// its last client disconnects, so the session holds this for its whole life.
+pub struct ScreenSaverGuard {
+    _connection: RustConnection,
+}
+
+/// Apply [`core_screen_saver_off`] to the display and keep the connection open
+/// for as long as the returned guard lives.
+pub fn disable_core_screen_saver() -> Result<ScreenSaverGuard, PlatformError> {
+    let (conn, _) = x11rb::connect(None)?;
+    let (timeout, interval, blanking, exposures) = core_screen_saver_off();
+    conn.set_screen_saver(timeout, interval, blanking, exposures)?
+        .check()?;
+    Ok(ScreenSaverGuard { _connection: conn })
+}
+
 /// Make `image` the X root window's background, the way `xsetroot`/`feh`
 /// do it: a pixmap the server keeps after this connection closes, announced
 /// in `_XROOTPMAP_ID`/`ESETROOT_PMAP_ID` so the previous one is freed and
@@ -2116,6 +2142,72 @@ pub fn screen_size() -> Result<(u32, u32), PlatformError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_core_screen_saver_is_turned_off_with_no_exposures() {
+        assert_eq!(
+            core_screen_saver_off(),
+            (0, 0, Blanking::NOT_PREFERRED, Exposures::NOT_ALLOWED),
+            "a zero timeout disables it; blanking and exposures would still lose window contents"
+        );
+    }
+
+    /// Puts a display's screen saver settings back, also when a test panics.
+    struct RestoreScreenSaver<'a> {
+        conn: &'a RustConnection,
+        timeout: i16,
+        interval: i16,
+        blanking: Blanking,
+        exposures: Exposures,
+    }
+
+    impl Drop for RestoreScreenSaver<'_> {
+        fn drop(&mut self) {
+            if let Ok(cookie) = self.conn.set_screen_saver(
+                self.timeout,
+                self.interval,
+                self.blanking,
+                self.exposures,
+            ) {
+                let _ = cookie.check();
+            }
+        }
+    }
+
+    /// Live: a display that blanks after ten minutes (X's default) ends with no
+    /// timeout. Prints `NOT_RUN` to stderr with no display, fails when
+    /// `SLOPOS_REQUIRE_X11` is set and none answers. The display's own settings
+    /// are restored afterwards.
+    #[test]
+    fn disabling_the_core_screen_saver_clears_the_servers_timeout() {
+        let Ok((conn, _)) = x11rb::connect(None) else {
+            // Straight to the process's stderr: `eprintln!` is captured by the
+            // test harness and would hide the report.
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"NOT_RUN: no X server\n");
+            assert!(
+                std::env::var_os("SLOPOS_REQUIRE_X11").is_none(),
+                "SLOPOS_REQUIRE_X11 is set and no X server answered"
+            );
+            return;
+        };
+        let original = conn.get_screen_saver().unwrap().reply().unwrap();
+        let _restore = RestoreScreenSaver {
+            conn: &conn,
+            timeout: original.timeout as i16,
+            interval: original.interval as i16,
+            blanking: original.prefer_blanking,
+            exposures: original.allow_exposures,
+        };
+        conn.set_screen_saver(600, 600, Blanking::PREFERRED, Exposures::ALLOWED)
+            .unwrap()
+            .check()
+            .unwrap();
+        let _guard = disable_core_screen_saver().unwrap();
+        let saver = conn.get_screen_saver().unwrap().reply().unwrap();
+        assert_eq!(saver.timeout, 0);
+        assert_eq!(saver.prefer_blanking, Blanking::NOT_PREFERRED);
+        assert_eq!(saver.allow_exposures, Exposures::NOT_ALLOWED);
+    }
 
     #[test]
     fn only_a_covered_lock_window_raises_itself() {
