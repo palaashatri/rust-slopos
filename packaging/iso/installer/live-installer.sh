@@ -44,6 +44,14 @@ slopos_apply_live_installer() {
   install -Dm755 "$src/desktop/slopos-install.desktop" \
     "$rootfs/etc/skel/Desktop/slopos-install.desktop"
 
+  # The calamares package ships its own "Install System" launcher. SLOPOS-I
+  # has "Install SLOPOS-I", so hide the package's entry rather than list the
+  # installer twice in the launcher and the menu.
+  local pkg_entry="$rootfs/usr/share/applications/calamares.desktop"
+  if [[ -f "$pkg_entry" ]] && ! grep -q '^NoDisplay=' "$pkg_entry"; then
+    sed -i '/^\[Desktop Entry\]/a NoDisplay=true' "$pkg_entry"
+  fi
+
   # The live user's password is not shown anywhere, so a screen that locks
   # itself while someone reads the installer strands them. Manual locking
   # still works. strip-live-system.sh removes this from the installed system.
