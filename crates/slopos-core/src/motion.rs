@@ -21,11 +21,27 @@ fn parse(text: &str) -> bool {
     )
 }
 
+/// `$XDG_CONFIG_HOME/slopos-i` (when absolute), else `$HOME/.config/slopos-i`.
+/// Only the config inputs are needed, so a missing `HOME` with a valid
+/// `XDG_CONFIG_HOME` still resolves.
+fn config_dir(
+    xdg_config_home: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let config = xdg_config_home
+        .filter(|path| path.is_absolute())
+        .or_else(|| home.map(|home| home.join(".config")))?;
+    Some(config.join("slopos-i"))
+}
+
 /// Same as [`reduced`] for the current user's config directory.
 pub fn reduced_for_user() -> bool {
-    crate::wallpaper::config_dir()
-        .map(|dir| reduced(&dir))
-        .unwrap_or(false)
+    config_dir(
+        std::env::var_os("XDG_CONFIG_HOME").map(Into::into),
+        std::env::var_os("HOME").map(Into::into),
+    )
+    .map(|dir| reduced(&dir))
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -40,6 +56,21 @@ mod tests {
         for off in ["", "0", "false", "off", "reduce", "2"] {
             assert!(!parse(off), "{off:?}");
         }
+    }
+
+    #[test]
+    fn the_config_dir_needs_only_config_inputs() {
+        use std::path::PathBuf;
+        let abs = Some(PathBuf::from("/xdg"));
+        assert_eq!(
+            config_dir(abs.clone(), None),
+            Some(PathBuf::from("/xdg/slopos-i"))
+        );
+        assert_eq!(
+            config_dir(Some("rel".into()), Some("/home/a".into())),
+            Some(PathBuf::from("/home/a/.config/slopos-i"))
+        );
+        assert_eq!(config_dir(None, None), None);
     }
 
     #[test]
