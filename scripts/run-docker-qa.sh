@@ -19,7 +19,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 # The container is disposable, but the mounted workspace is not. Remove
 # stale processes and every generated capture so a failed run cannot satisfy
 # a later run with an old window or a scrot-generated `_000` image.
-for process in slopos-session slopos-shell slopos-settings slopos-catalogue openbox; do
+for process in slopos-session slopos-topbar slopos-settings slopos-catalogue openbox; do
   pkill -TERM -x "$process" 2>/dev/null || true
 done
 rm -f artifacts/qa/screenshots/*.png
@@ -219,7 +219,7 @@ fi
 
 if [[ "${SLOPOS_QA_SKIP_BUILD:-0}" == "1" ]]; then
   echo "[2/8] Using prebuilt release binaries"
-  for binary in slopos-session slopos-shell slopos-catalogue slopos-settings; do
+  for binary in slopos-session slopos-topbar slopos-catalogue slopos-settings; do
     test -x "target/release/$binary"
   done
 else
@@ -241,11 +241,11 @@ dbus-run-session -- bash -c '
 SESSION_PID=$!
 
 for _ in $(seq 1 20); do
-  if pgrep -x openbox >/dev/null && pgrep -x slopos-shell >/dev/null && [[ -s "$DBUS_ENV_FILE" ]]; then break; fi
+  if pgrep -x openbox >/dev/null && pgrep -x slopos-topbar >/dev/null && [[ -s "$DBUS_ENV_FILE" ]]; then break; fi
   sleep 1
 done
 pgrep -x openbox >/dev/null
-pgrep -x slopos-shell >/dev/null
+pgrep -x slopos-topbar >/dev/null
 test -s "$DBUS_ENV_FILE"
 # shellcheck source=/dev/null
 source "$DBUS_ENV_FILE"
@@ -254,22 +254,23 @@ require_no_application_strip
 TOPBAR_WINDOW="$(xdotool search --onlyvisible --name "^SLOPOS Top Bar$" | tail -n 1)"
 test -n "$TOPBAR_WINDOW"
 
-echo "[4/8] Verify launcher hotkey toggles existing shell"
-SHELL_COUNT_BEFORE="$(pgrep -xc slopos-shell)"
-pkill -USR1 -x slopos-shell
+echo "[4/8] Verify the launcher hotkey signals the existing top bar"
+SHELL_COUNT_BEFORE="$(pgrep -xc slopos-topbar)"
+pkill -USR1 -x slopos-topbar
 sleep 2
-SHELL_COUNT_AFTER="$(pgrep -xc slopos-shell)"
+SHELL_COUNT_AFTER="$(pgrep -xc slopos-topbar)"
 test "$SHELL_COUNT_BEFORE" = "$SHELL_COUNT_AFTER"
-wait_visible_window "^SLOPOS Search$"
+# The launcher is a popup of the top bar, not a window of its own, so the
+# screenshot is the evidence; scripts/qa/launcher-search.sh checks its behaviour.
 capture_screenshot artifacts/qa/screenshots/search_open_1280x800.png
 xdotool key Escape || true
 
 echo "[5/8] Verify session recovery after child failure"
-shell_before="$(pgrep -xo slopos-shell)"
+shell_before="$(pgrep -xo slopos-topbar)"
 kill "$shell_before"
 shell_after=""
 for _ in $(seq 1 40); do
-  shell_after="$(pgrep -xo slopos-shell 2>/dev/null || true)"
+  shell_after="$(pgrep -xo slopos-topbar 2>/dev/null || true)"
   if [[ -n "$shell_after" && "$shell_after" != "$shell_before" ]]; then break; fi
   sleep 0.25
 done
@@ -346,7 +347,7 @@ done
 # Mousepad gives the visual gate a real text-editor surface to inspect.
 if [[ "$APPMENU_UPSTREAM_MODE" == "1" ]]; then
   # The module is loaded for the real upstream application only.  Loading it
-  # into slopos-shell would export the shell's own menus and make focus
+  # into slopos-topbar would export the shell's own menus and make focus
   # assertions ambiguous; the shell remains the importer under test.
   APPMENU_MOUSEPAD_GTK_MODULES="${GTK_MODULES:-}"
   if [[ -n "$APPMENU_MOUSEPAD_GTK_MODULES" ]]; then

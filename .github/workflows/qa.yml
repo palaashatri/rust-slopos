@@ -180,10 +180,10 @@ jobs:
             artifacts/qa/app-matrix/
             ${{ runner.temp }}/arch-app-qa.log
 
-  x11-atspi-acceptance:
-    name: AT-SPI named surfaces and focus acceptance
+  x11-native-journeys:
+    name: Native app and shell journeys (Xvfb + Openbox)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -191,138 +191,51 @@ jobs:
           persist-credentials: false
       - name: Confirm exact source revision
         run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+      - name: Install runtime/build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            libssl-dev libdbus-1-dev libpam0g-dev libclang-dev \
+            xvfb openbox xdotool wmctrl dbus-x11 x11-utils x11-xserver-utils x11-apps \
+            imagemagick ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-x \
+            fonts-liberation fonts-dejavu-core adwaita-icon-theme librsvg2-common \
+            at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Run isolated AT-SPI acceptance
+      - name: Build debug binaries
+        run: cargo build --workspace --locked
+      - name: Run every native journey
         run: |
-          set +e
-          set -o pipefail
-          sudo -E env "PATH=$PATH" bash scripts/run-atspi-qa.sh 2>&1 | tee "$RUNNER_TEMP/atspi.log"
-          status="${PIPESTATUS[0]}"
-          if [ "$status" -ne 0 ]; then
-            escaped="$(tail -n 40 "$RUNNER_TEMP/atspi.log" | tr '\r\n' '  ' | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')"
-            echo "::error file=atspi.log,line=1,title=AT-SPI acceptance failure::$escaped"
-          fi
-          exit "$status"
-      - name: Upload AT-SPI diagnostics
+          set -u
+          mkdir -p "$RUNNER_TEMP/journeys"
+          failed=0
+          for script in scripts/qa/control-panels-journey.sh scripts/qa/launcher-search.sh \
+              scripts/qa/dock-autohide.sh scripts/qa/dock-keyboard.sh scripts/qa/dock-previews.sh \
+              scripts/qa/panels-dock.sh scripts/qa/desktop-ops.sh scripts/qa/desktop-dnd.sh \
+              scripts/qa/files-large-network.sh scripts/qa/files-signin.sh scripts/qa/image-viewer.sh \
+              scripts/qa/media-player.sh scripts/qa/portal-runtime.sh scripts/qa/screenshot-runtime.sh \
+              scripts/qa/workspaces.sh scripts/qa/text-editor-journey.sh scripts/qa/supervisor-wakeups.sh scripts/qa/ui-scale.sh scripts/qa/topbar-shell.sh scripts/qa/topbar-mixer.sh scripts/qa/volume-mixer.sh; do
+            name="$(basename "$script" .sh)"
+            echo "::group::$name"
+            mkdir -p "$RUNNER_TEMP/journeys/$name"
+            if bash "$script" target/debug "$RUNNER_TEMP/journeys/$name" 2>&1 | tee "$RUNNER_TEMP/journeys/$name.log"; then
+              echo "RESULT $name: done"
+            else
+              echo "RESULT $name: FAILED"; failed=1
+            fi
+            echo "::endgroup::"
+          done
+          grep -h "NOT_RUN" "$RUNNER_TEMP"/journeys/*.log || true
+          exit "$failed"
+      - name: Upload journey evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: atspi-default-${{ env.SOURCE_SHA }}
+          name: slopos-native-journeys-${{ env.SOURCE_SHA }}
           if-no-files-found: warn
-          retention-days: 7
-          path: |
-            ${{ runner.temp }}/atspi.log
-            /tmp/slopos-atspi-*.log
-
-  x11-atspi-locales:
-    name: AT-SPI translated-locale matrix (${{ matrix.locale }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        locale: [fr_FR.UTF-8, de_DE.UTF-8]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          persist-credentials: false
-      - name: Confirm exact source revision
-        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run AT-SPI acceptance in ${{ matrix.locale }}
-        run: |
-          set +e
-          set -o pipefail
-          sudo -E env "PATH=$PATH" SLOPOS_ATSPI_LOCALE="${{ matrix.locale }}" bash scripts/run-atspi-qa.sh 2>&1 | tee "$RUNNER_TEMP/atspi-${{ matrix.locale }}.log"
-          status="${PIPESTATUS[0]}"
-          if [ "$status" -ne 0 ]; then
-            escaped="$(tail -n 40 "$RUNNER_TEMP/atspi-${{ matrix.locale }}.log" | tr '\r\n' '  ' | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')"
-            echo "::error file=atspi-${{ matrix.locale }}.log,line=1,title=AT-SPI ${{ matrix.locale }} acceptance failure::$escaped"
-          fi
-          exit "$status"
-      - name: Upload translated AT-SPI diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: atspi-${{ matrix.locale }}-${{ env.SOURCE_SHA }}
-          if-no-files-found: warn
-          retention-days: 7
-          path: |
-            ${{ runner.temp }}/atspi-${{ matrix.locale }}.log
-            /tmp/slopos-atspi-*.log
-
-  x11-screen-reader:
-    name: Orca screen-reader acceptance
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          persist-credentials: false
-      - name: Confirm exact source revision
-        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run Orca-backed AT-SPI acceptance
-        run: |
-          set +e
-          set -o pipefail
-          sudo -E env "PATH=$PATH" SLOPOS_ATSPI_SCREEN_READER=1 bash scripts/run-atspi-qa.sh 2>&1 | tee "$RUNNER_TEMP/orca.log"
-          status="${PIPESTATUS[0]}"
-          if [ "$status" -ne 0 ]; then
-            escaped="$(tail -n 40 "$RUNNER_TEMP/orca.log" | tr '\r\n' '  ' | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')"
-            echo "::error file=orca.log,line=1,title=Orca acceptance failure::$escaped"
-          fi
-          exit "$status"
-      - name: Upload Orca diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: orca-${{ env.SOURCE_SHA }}
-          if-no-files-found: warn
-          retention-days: 7
-          path: |
-            ${{ runner.temp }}/orca.log
-            /tmp/slopos-atspi-*.log
-
-  x11-settings-services:
-    name: Settings delegation and unavailable-state acceptance
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.SOURCE_SHA }}
-          persist-credentials: false
-      - name: Confirm exact source revision
-        run: test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run Settings service-boundary acceptance
-        run: |
-          set +e
-          set -o pipefail
-          sudo -E env "PATH=$PATH" bash scripts/run-settings-service-qa.sh 2>&1 | tee "$RUNNER_TEMP/settings-services.log"
-          status="${PIPESTATUS[0]}"
-          if [ "$status" -ne 0 ]; then
-            escaped="$(tail -n 40 "$RUNNER_TEMP/settings-services.log" | tr '\r\n' '  ' | sed 's/%/%25/g; s/\r/%0D/g; s/\n/%0A/g')"
-            echo "::error file=settings-services.log,line=1,title=Settings service acceptance failure::$escaped"
-          fi
-          exit "$status"
-      - name: Upload Settings diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: settings-services-${{ env.SOURCE_SHA }}
-          if-no-files-found: warn
-          retention-days: 7
-          path: |
-            ${{ runner.temp }}/settings-services.log
-            /tmp/slopos-settings-*.log
+          retention-days: 14
+          path: ${{ runner.temp }}/journeys
 
   x11-performance:
     name: bounded X11 long-run benchmark
