@@ -125,7 +125,7 @@ pacstrap -K /mnt \
   base linux linux-firmware networkmanager sudo git curl "${build_packages[@]}" \
   xorg-server xorg-xinit xorg-xrandr xorg-xsetroot xorg-xdpyinfo openbox \
   gtk3 libx11 libxrandr openssl dbus librsvg \
-  ttf-dejavu ttf-liberation \
+  ttf-dejavu ttf-liberation inter-font ttf-jetbrains-mono \
   xfce4-terminal mousepad zathura supertux \
   xfce4-power-manager \
   xdotool wmctrl scrot imagemagick \
