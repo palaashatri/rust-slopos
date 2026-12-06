@@ -2247,6 +2247,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn openbox_configs_name_their_desktops_inside_a_names_element() {
+        // Openbox 3.6 ignores `<name>` entries placed directly in
+        // `<desktops>` and advertises "desktop 1".."desktop 4"; they must be
+        // wrapped in `<names>`. Found with scripts/qa/workspaces.sh.
+        let configs = [
+            include_str!("../../../../assets/config/openbox/rc.xml"),
+            include_str!("../../../../assets/config/openbox/rc-classic.xml"),
+            include_str!("../../../../assets/config/openbox/rc-graphite.xml"),
+            include_str!("../../../../assets/config/openbox/rc-oled.xml"),
+        ];
+        for config in configs {
+            let start = config
+                .find("<names>")
+                .expect("desktops are named in <names>");
+            let end = config[start..].find("</names>").expect("<names> is closed") + start;
+            let names = &config[start..end];
+            assert_eq!(names.matches("<name>").count(), 4, "four named desktops");
+            assert!(names.contains("<name>Desktop 2</name>"));
+            let desktops = config.find("<desktops>").unwrap();
+            assert!(desktops < start, "the names belong to the desktops block");
+            assert!(
+                !config[desktops..start].contains("<name>"),
+                "a bare <name> directly in <desktops> is ignored by Openbox"
+            );
+        }
+    }
+
     /// The text of the first `<context name="NAME">` block in an Openbox config.
     fn context_block<'a>(config: &'a str, name: &str) -> &'a str {
         let start = config

@@ -24,6 +24,7 @@ mod registrar_bus;
 mod session;
 mod status;
 mod windows;
+mod workspaces;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -104,6 +105,8 @@ enum StatusMenu {
     Clock,
     /// The notification history: a bell with the count of notices kept.
     Notifications,
+    /// The visible workspace, with a list to switch to another.
+    Workspaces,
 }
 
 /// What a status-menu item does.
@@ -118,6 +121,10 @@ enum StatusCommand {
     OpenMixer,
     /// Empties the notification history.
     ClearNotifications,
+    /// Show workspace `n` (from 0).
+    GoToDesktop(u32),
+    /// Move the focused window to workspace `n` (from 0).
+    MoveWindowToDesktop(u32),
 }
 
 /// A dialog's purpose.
@@ -320,6 +327,9 @@ pub struct TopBar {
     bold: Font,
     active: Option<Active>,
     window_updates: Option<Receiver<Option<Active>>>,
+    /// What the window manager advertises, once it has said.
+    desktops: Option<workspaces::Desktops>,
+    desktop_updates: Option<Receiver<workspaces::Desktops>>,
     importer: Option<Importer>,
     imported: Option<(MenuSource, Imported)>,
     specs: Vec<MenuSpec>,
@@ -390,6 +400,8 @@ impl TopBar {
             bold: Font::system(12.0).bold(),
             active: None,
             window_updates: None,
+            desktops: None,
+            desktop_updates: None,
             importer: None,
             imported: None,
             specs: Vec::new(),
@@ -436,6 +448,8 @@ impl TopBar {
     fn start_sources(&mut self) {
         let slot = self.slot.clone();
         self.window_updates = windows::watch(move || wake(&slot));
+        let slot = self.slot.clone();
+        self.desktop_updates = workspaces::watch(move || wake(&slot));
         let slot = self.slot.clone();
         self.importer = Importer::start(move || wake(&slot));
         let slot = self.slot.clone();
@@ -698,6 +712,11 @@ impl TopBar {
             StatusMenu::Notifications,
             notification_count_text(&self.history),
         ));
+        // The workspace name goes after the bell, at the far left of the group,
+        // for the same reason: it must not move the items clicked by position.
+        if let Some(desktops) = self.desktops.as_ref().filter(|d| d.is_plural()) {
+            items.push((StatusMenu::Workspaces, desktops.label()));
+        }
         let mut right = self.width as i32 - 6;
         items
             .into_iter()
@@ -775,7 +794,7 @@ impl TopBar {
             )),
             StatusMenu::Battery => Some(popovers::battery_lines(self.power.as_ref(), panels)),
             StatusMenu::Notifications => Some(popovers::notification_lines(&self.history)),
-            StatusMenu::Sound => None,
+            StatusMenu::Sound | StatusMenu::Workspaces => None,
         }
     }
 
@@ -1121,6 +1140,36 @@ impl TopBar {
                     &mut commands,
                 );
             }
+            StatusMenu::Workspaces => {
+                if let Some(desktops) = &self.desktops {
+                    for index in 0..desktops.count {
+                        action(
+                            MenuItem::new(&desktops.name(index)).checked(index == desktops.current),
+                            StatusCommand::GoToDesktop(index),
+                            &mut items,
+                            &mut commands,
+                        );
+                    }
+                    // Moving needs a window to move; the desktop it is on is
+                    // not offered again.
+                    if let Some(active) = &self.active {
+                        separator(&mut items, &mut commands);
+                        info(
+                            format!("Move “{}” to:", active.title),
+                            &mut items,
+                            &mut commands,
+                        );
+                        for index in (0..desktops.count).filter(|i| *i != desktops.current) {
+                            action(
+                                MenuItem::new(&desktops.name(index)),
+                                StatusCommand::MoveWindowToDesktop(index),
+                                &mut items,
+                                &mut commands,
+                            );
+                        }
+                    }
+                }
+            }
             // Popovers: built above.
             StatusMenu::Network
             | StatusMenu::Bluetooth
@@ -1137,6 +1186,12 @@ impl TopBar {
         match command {
             StatusCommand::OpenMixer => self.open_mixer(control),
             StatusCommand::ClearNotifications => self.history.clear(),
+            StatusCommand::GoToDesktop(index) => workspaces::switch_to(index),
+            StatusCommand::MoveWindowToDesktop(index) => {
+                if let Some(active) = &self.active {
+                    workspaces::move_window(active.window, index);
+                }
+            }
             command => self.run_status(command),
         }
     }
@@ -1380,6 +1435,15 @@ impl TopBar {
 
     // ----- updates from the sources ----------------------------------------
 
+    /// Take a new desktop state. True when the open menu lists desktops and is
+    /// now out of date, so the caller closes it.
+    fn apply_desktops(&mut self, desktops: workspaces::Desktops) -> bool {
+        let stale = self.desktops.as_ref() != Some(&desktops)
+            && matches!(self.open, Some(Open::Status(StatusMenu::Workspaces)));
+        self.desktops = Some(desktops);
+        stale
+    }
+
     fn receive(&mut self, control: &mut Control) -> bool {
         let mut changed = false;
         if let Some((opening, files)) = &self.launcher_files {
@@ -1392,6 +1456,14 @@ impl TopBar {
                     }
                 }
                 self.launcher_files = None;
+            }
+        }
+        if let Some(updates) = &self.desktop_updates {
+            if let Some(desktops) = updates.try_iter().last() {
+                if self.apply_desktops(desktops) {
+                    self.close_menu(control);
+                }
+                changed = true;
             }
         }
         if let Some(updates) = &self.window_updates {
@@ -1841,6 +1913,7 @@ impl TopBar {
                     StatusMenu::Network if self.network.is_ok() => "network-wired-symbolic",
                     StatusMenu::Network => "network-offline-symbolic",
                     StatusMenu::Notifications => "preferences-system-notifications-symbolic",
+                    StatusMenu::Workspaces => "view-grid-symbolic",
                     _ => "battery-good-symbolic",
                 };
                 if let Some(icon) = self.icon(name, 16) {
@@ -2080,6 +2153,7 @@ impl App for TopBar {
                 StatusMenu::Battery => "Battery",
                 StatusMenu::Clock => "Clock",
                 StatusMenu::Notifications => "Notifications",
+                StatusMenu::Workspaces => "Workspace",
             };
             node.set_label(if text.is_empty() {
                 what.to_owned()
@@ -2243,6 +2317,145 @@ mod tests {
             key,
             modifiers: Modifiers::default(),
         }
+    }
+
+    fn active_window(title: &str) -> Active {
+        Active {
+            window: 0x42,
+            title: title.into(),
+            class: "slopos-files".into(),
+            fullscreen: false,
+            menus: None,
+            appmenu: None,
+        }
+    }
+
+    #[test]
+    fn the_workspace_item_appears_only_with_more_than_one_desktop() {
+        let mut bar = bar();
+        let kinds = |bar: &TopBar| {
+            bar.status_rects()
+                .into_iter()
+                .map(|(kind, _, _)| kind)
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            !kinds(&bar).contains(&StatusMenu::Workspaces),
+            "not told yet"
+        );
+        bar.desktops = Some(workspaces::Desktops::new(1, 0, Vec::new()));
+        assert!(
+            !kinds(&bar).contains(&StatusMenu::Workspaces),
+            "one desktop"
+        );
+        bar.desktops = Some(workspaces::Desktops::new(4, 1, vec!["Mail".into()]));
+        let items = bar.status_rects();
+        let (kind, rect, text) = items.last().unwrap();
+        assert_eq!(*kind, StatusMenu::Workspaces, "it is the leftmost item");
+        assert_eq!(text, "Desktop 2");
+        let bell = items
+            .iter()
+            .find(|(k, _, _)| *k == StatusMenu::Notifications)
+            .unwrap();
+        assert!(
+            rect.x + (rect.width as i32) <= bell.1.x,
+            "it does not overlap the bell"
+        );
+    }
+
+    #[test]
+    fn adding_the_workspace_item_does_not_move_the_items_clicked_by_position() {
+        let mut bar = bar();
+        let before: Vec<_> = bar
+            .status_rects()
+            .into_iter()
+            .map(|(kind, rect, _)| (kind, rect.x))
+            .collect();
+        bar.desktops = Some(workspaces::Desktops::new(4, 0, Vec::new()));
+        let after = bar.status_rects();
+        for (kind, x) in before {
+            let moved = after.iter().find(|(k, _, _)| *k == kind).unwrap().1.x;
+            assert_eq!(moved, x, "{kind:?} stays where it was");
+        }
+    }
+
+    #[test]
+    fn the_workspace_menu_lists_every_desktop_and_marks_the_visible_one() {
+        let mut bar = bar();
+        bar.desktops = Some(workspaces::Desktops::new(
+            3,
+            1,
+            vec!["One".into(), "Two".into()],
+        ));
+        let (items, commands) = bar.status_menu(StatusMenu::Workspaces);
+        assert_eq!(
+            items.len(),
+            3,
+            "no window is focused, so there is no move list"
+        );
+        assert_eq!(
+            commands,
+            vec![
+                Some(StatusCommand::GoToDesktop(0)),
+                Some(StatusCommand::GoToDesktop(1)),
+                Some(StatusCommand::GoToDesktop(2)),
+            ]
+        );
+        assert!(items[1].checked && !items[0].checked && !items[2].checked);
+    }
+
+    #[test]
+    fn an_open_workspace_menu_is_stale_when_the_desktops_change() {
+        let mut bar = bar();
+        let one = workspaces::Desktops::new(3, 0, Vec::new());
+        assert!(!bar.apply_desktops(one.clone()), "no menu is open");
+        bar.open = Some(Open::Status(StatusMenu::Workspaces));
+        assert!(!bar.apply_desktops(one), "nothing changed");
+        assert!(bar.apply_desktops(workspaces::Desktops::new(3, 1, Vec::new())));
+        bar.open = Some(Open::Status(StatusMenu::Sound));
+        assert!(
+            !bar.apply_desktops(workspaces::Desktops::new(2, 1, Vec::new())),
+            "another menu does not list desktops"
+        );
+    }
+
+    #[test]
+    fn workspaces_do_not_use_the_battery_icon() {
+        let source = include_str!("main.rs");
+        assert!(source.contains("StatusMenu::Workspaces => \"view-grid-symbolic\""));
+    }
+
+    #[test]
+    fn a_focused_window_can_be_moved_to_any_other_desktop() {
+        let mut bar = bar();
+        bar.desktops = Some(workspaces::Desktops::new(3, 1, Vec::new()));
+        bar.active = Some(active_window("Documents"));
+        let (_, commands) = bar.status_menu(StatusMenu::Workspaces);
+        let moves: Vec<_> = commands
+            .iter()
+            .flatten()
+            .filter_map(|c| match c {
+                StatusCommand::MoveWindowToDesktop(n) => Some(*n),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moves, vec![0, 2], "the desktop it is on is not offered");
+    }
+
+    #[test]
+    fn the_workspace_item_has_an_accessible_name() {
+        let mut bar = bar();
+        bar.desktops = Some(workspaces::Desktops::new(2, 0, Vec::new()));
+        let update = bar.accessibility().expect("the bar has a tree");
+        let labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        assert!(
+            labels.iter().any(|l| l == "Workspace: Desktop 1"),
+            "labels: {labels:?}"
+        );
     }
 
     #[test]
