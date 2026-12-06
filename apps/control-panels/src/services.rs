@@ -38,6 +38,8 @@ pub enum Update {
     Printers(State<PrintersSnapshot>),
     /// The Dock's auto-hide preference, as saved in `dock.conf`.
     Dock(State<bool>),
+    /// Whether the user asked for reduced motion (`reduce-motion`).
+    Motion(State<bool>),
     /// A display change finished: `None` when the server took it.
     DisplaysApplied(Option<String>),
     /// Names of the saved Wi-Fi profiles (joined without a password).
@@ -95,6 +97,8 @@ pub enum Command {
     RefreshPrinters,
     /// Save the Dock's auto-hide preference.
     SetDockAutohide(bool),
+    /// Save the reduced-motion preference.
+    SetReduceMotion(bool),
 }
 
 pub struct Services {
@@ -250,6 +254,7 @@ async fn run(
     ));
     let mut brightness_events = Some(brightness.watch());
     send(Update::Dock(dock_state(dock_prefs::load_autohide())));
+    send(Update::Motion(Ok(slopos_core::motion::reduced_for_user())));
     spawn_printers(paired_sender.clone());
 
     loop {
@@ -432,6 +437,16 @@ async fn run(
                     },
                     Command::RefreshPrinters => {
                         spawn_printers(paired_sender.clone());
+                        Ok(None)
+                    }
+                    Command::SetReduceMotion(on) => {
+                        match slopos_core::motion::save_for_user(on) {
+                            Ok(()) => send(Update::Motion(Ok(on))),
+                            Err(error) => {
+                                send(Update::Failed(format!("the motion setting wasn't saved: {error}")));
+                                send(Update::Motion(Ok(slopos_core::motion::reduced_for_user())));
+                            }
+                        }
                         Ok(None)
                     }
                     Command::SetDockAutohide(on) => {

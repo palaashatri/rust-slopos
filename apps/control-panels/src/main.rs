@@ -126,6 +126,7 @@ const APPLY_ID: u64 = 71;
 const WALLPAPER_LIST_ID: u64 = 80;
 const SET_PICTURE_ID: u64 = 81;
 const CHOOSE_PICTURE_ID: u64 = 82;
+const REDUCE_MOTION_ID: u64 = 83;
 const MENU_ID: u64 = 100;
 const CHOOSER_ID: u64 = 300;
 /// Thumbnail size in the Desktop panel's picture list.
@@ -314,6 +315,9 @@ pub struct ControlPanels {
     /// The Dock's auto-hide preference from `dock.conf`.
     dock: State<bool>,
     dock_autohide: Checkbox,
+    /// Whether reduced motion is saved (`reduce-motion`).
+    motion: State<bool>,
+    reduce_motion: Checkbox,
     appearance_list: ListView,
     apply: Button,
     wallpaper: Option<Wallpaper>,
@@ -524,6 +528,8 @@ impl ControlPanels {
             printers_list: ListView::new(PRINTERS_LIST_ID, "Printers", 20),
             dock: model::loading(),
             dock_autohide: Checkbox::new(DOCK_AUTOHIDE_ID, "Hide the Dock automatically", false),
+            motion: model::loading(),
+            reduce_motion: Checkbox::new(REDUCE_MOTION_ID, "Reduce motion", false),
             appearance_list,
             apply: Button::new(APPLY_ID, "Apply", ButtonPlateVariant::Default),
             wallpaper,
@@ -753,6 +759,10 @@ impl ControlPanels {
             width: 220,
             height: 22 * APPEARANCES.len() as u32,
         });
+        self.reduce_motion = self
+            .reduce_motion
+            .clone()
+            .at(x, c.y + 60 + 22 * APPEARANCES.len() as i32 + 16);
         self.apply.bounds = Rect {
             x: x + 240,
             y: c.y + 60,
@@ -831,7 +841,7 @@ impl ControlPanels {
             Panel::Power => vec![POWER_SUSPEND_ID],
             Panel::DateTime => vec![NTP_ID, TZ_LIST_ID, TZ_SET_ID],
             Panel::Desktop => vec![WALLPAPER_LIST_ID, SET_PICTURE_ID, CHOOSE_PICTURE_ID],
-            Panel::Appearance => vec![APPEARANCE_LIST_ID, APPLY_ID],
+            Panel::Appearance => vec![APPEARANCE_LIST_ID, APPLY_ID, REDUCE_MOTION_ID],
             Panel::Printers => vec![PRINTERS_LIST_ID],
             Panel::Dock => vec![DOCK_AUTOHIDE_ID],
             Panel::Input => vec![
@@ -897,6 +907,7 @@ impl ControlPanels {
         self.tap_to_click.focused = f == Some(TAP_TO_CLICK_ID);
         self.printers_list.focused = f == Some(PRINTERS_LIST_ID);
         self.dock_autohide.focused = f == Some(DOCK_AUTOHIDE_ID);
+        self.reduce_motion.focused = f == Some(REDUCE_MOTION_ID);
         self.output_device.focused = f == Some(OUTPUT_DEVICE_ID);
         self.input_device.focused = f == Some(INPUT_DEVICE_ID);
         self.app.focused = f == Some(APP_ID);
@@ -1054,6 +1065,8 @@ impl ControlPanels {
         if self.printers_list.len() != printers {
             self.printers_list.reset(printers);
         }
+        self.reduce_motion.enabled = self.motion.is_ok();
+        self.reduce_motion.checked = self.motion.clone().unwrap_or(false);
         self.dock_autohide.enabled = self.dock.is_ok();
         self.dock_autohide.checked = self.dock.clone().unwrap_or(false);
         self.apply.enabled = self.appearance_list.cursor().is_some();
@@ -1118,6 +1131,7 @@ impl ControlPanels {
             }
             Update::Printers(state) => self.printers = state,
             Update::Dock(state) => self.dock = state,
+            Update::Motion(state) => self.motion = state,
             Update::DisplaysApplied(error) => match (error, self.keep.as_mut()) {
                 (None, Some(pending)) if !pending.applied => {
                     pending.applied = true;
@@ -2206,6 +2220,9 @@ impl ControlPanels {
                         .map(|a| a.1.to_owned())
                         .unwrap_or_default()
                 };
+                if let ToggleOutcome::Toggled(on) = self.reduce_motion.handle(event) {
+                    self.send(Command::SetReduceMotion(on));
+                }
                 let outcome = self
                     .appearance_list
                     .handle(event, control.modifiers(), &names);
@@ -2892,6 +2909,7 @@ impl ControlPanels {
                     surface.draw_text(APPEARANCES[i].1, rect.x + 8, rect.y + 3, font, colors.ink)
                 })?;
                 self.apply.paint(surface, font)?;
+                self.reduce_motion.paint(surface)?;
             }
         }
         let status_y = height as i32 - 22;
@@ -3120,6 +3138,7 @@ impl App for ControlPanels {
                 };
                 nodes.extend(self.appearance_list.accessibility_nodes(&names));
                 nodes.push((APPLY_ID, self.apply.accessibility_node()));
+                nodes.push((REDUCE_MOTION_ID, self.reduce_motion.accessibility_node()));
             }
             Panel::Desktop => {
                 let pictures = bundled_pictures();
@@ -4820,5 +4839,31 @@ mod tests {
             let surface = RasterSurface::new(WIDTH, HEIGHT, Scale::new(factor).unwrap()).unwrap();
             app.paint(&surface);
         }
+    }
+
+    #[test]
+    fn the_reduce_motion_checkbox_is_read_saved_and_reported_when_it_cannot_be() {
+        let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (_sender, updates) = std::sync::mpsc::channel();
+        let mut app = ControlPanels::new(Some(Services::for_tests(commands, updates)));
+        app.apply_update(Update::Motion(Ok(false)));
+        app.sync_from_state();
+        let index = PANELS
+            .iter()
+            .position(|(panel, _)| *panel == Panel::Appearance)
+            .unwrap();
+        app.show_panel(index);
+        assert!(app.reduce_motion.enabled && !app.reduce_motion.checked);
+        let mut control = Control::default();
+        app.focus.focus(REDUCE_MOTION_ID);
+        app.sync_focus();
+        assert!(app.reduce_motion.focused);
+        app.event(&key(Key::Space), &mut control);
+        assert_eq!(receiver.try_recv().unwrap(), Command::SetReduceMotion(true));
+        app.apply_update(Update::Motion(Ok(true)));
+        app.sync_from_state();
+        assert!(app.reduce_motion.checked);
+        let tree = app.accessibility().unwrap();
+        assert!(tree.nodes.iter().any(|(id, _)| id.0 == REDUCE_MOTION_ID));
     }
 }

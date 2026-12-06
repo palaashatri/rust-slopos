@@ -34,6 +34,25 @@ fn config_dir(
     Some(config.join("slopos-i"))
 }
 
+/// Save the choice into `config` (created if missing) as `1` or `0`.
+pub fn save(config: &Path, reduced: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(config)?;
+    std::fs::write(
+        config.join("reduce-motion"),
+        if reduced { "1\n" } else { "0\n" },
+    )
+}
+
+/// Save the choice for the current user, where [`reduced_for_user`] reads it.
+pub fn save_for_user(reduced: bool) -> std::io::Result<()> {
+    let dir = config_dir(
+        std::env::var_os("XDG_CONFIG_HOME").map(Into::into),
+        std::env::var_os("HOME").map(Into::into),
+    )
+    .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no config directory"))?;
+    save(&dir, reduced)
+}
+
 /// Same as [`reduced`] for the current user's config directory.
 pub fn reduced_for_user() -> bool {
     config_dir(
@@ -82,5 +101,16 @@ mod tests {
         assert!(reduced(&dir));
         assert!(!reduced(&dir.join("missing")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_choice_reads_back_and_can_be_turned_off_again() {
+        let dir = std::env::temp_dir().join(format!("slopos-motion-save-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        save(&dir, true).unwrap();
+        assert!(reduced(&dir));
+        save(&dir, false).unwrap();
+        assert!(!reduced(&dir));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

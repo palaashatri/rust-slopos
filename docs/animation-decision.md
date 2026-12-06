@@ -1,7 +1,8 @@
 # Animation decision
 
-Status: **decided 2026-12-06** (owner delegated the choice). Only the
-preference reader is built so far; no shell surface animates yet.
+Status: **decided 2026-12-06** (owner delegated the choice). Built so far:
+the preference reader and writer, the Dock slide, and the Control Panels
+"Reduce motion" checkbox. Popup fades are not built (see below).
 
 ## Decision
 
@@ -27,7 +28,25 @@ decorate. The first set, in order, each its own slice with tests:
 - **Tested.** Sampling is tested headless with injected elapsed time; the
   scheduler is tested to request no frame once the animation ends.
 
-## Still to do
+## Built (2026-12-06)
 
-Everything in the list above, plus a Control Panels toggle that writes
-`reduce-motion`.
+- **Dock auto-hide slide**: `crates/slopos-dock/src/slide.rs` (160 ms
+  ease-out, one 16 ms timer per frame only while sliding; none when idle or
+  when motion is reduced). The window keeps its full height while it moves
+  and shrinks to the reveal strip after it has slid out of view. Tests step
+  frames with injected elapsed time and assert no frame is requested after
+  the slide ends.
+- **Reduce motion** checkbox in Control Panels, Appearance, writing
+  `reduce-motion` (`slopos_core::motion::save_for_user`). The Dock re-reads
+  it before each slide, so the change applies at once.
+
+## Not built, and why
+
+- **Dock preview and menu/popover fades.** These are X popups drawn on an
+  uncomposited X11 session, so a window opacity request has no effect, and a
+  software cross-fade needs the pixels beneath the popup, which the toolkit
+  does not have. A fade stays off the list until the toolkit grows a popup
+  content fade (draw the popup's own content at rising alpha over its body
+  colour) with its own tests; until then popups appear at once. This is a
+  known gap, not a silent skip.
+- **Window and workspace switch cues.** Openbox exposes no hook; none.
