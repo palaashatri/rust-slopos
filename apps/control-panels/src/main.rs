@@ -578,13 +578,18 @@ impl ControlPanels {
         self.menu.height() as i32
     }
 
+    /// Reserves room for a two-line status footer so a wrapped message never
+    /// paints over a control or the wallpaper list.
     fn content(&self) -> Rect {
         let top = self.top();
         Rect {
             x: SIDEBAR_WIDTH as i32 + 16,
             y: top + 16,
             width: self.window.0.saturating_sub(SIDEBAR_WIDTH + 32),
-            height: self.window.1.saturating_sub(top as u32 + 48),
+            height: self
+                .window
+                .1
+                .saturating_sub(top as u32 + 48 + STATUS_LINE as u32),
         }
     }
 
@@ -4862,5 +4867,23 @@ mod tests {
         let short = status_lines("The display settings are kept.", &font, 300);
         assert_eq!(short, vec!["The display settings are kept.".to_owned()]);
         assert!(status_lines("", &font, 300).is_empty());
+    }
+
+    #[test]
+    fn a_two_line_status_footer_leaves_the_controls_and_list_clear() {
+        for (w, h) in [(680u32, 420u32), (900, 640)] {
+            let mut app = ControlPanels::new(None);
+            app.window = (w, h);
+            app.layout();
+            let separator = h as i32 - 22 - STATUS_LINE - 2;
+            let wallpaper = app.wallpaper_list.bounds();
+            assert!(
+                wallpaper.y + wallpaper.height as i32 <= separator,
+                "{w}x{h}: list ends at {} but a two-line footer starts at {separator}",
+                wallpaper.y + wallpaper.height as i32
+            );
+            let content = app.content();
+            assert!(content.y + content.height as i32 <= separator, "{w}x{h}");
+        }
     }
 }
