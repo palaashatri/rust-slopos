@@ -21,7 +21,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "clean-install",
         "scripts/run-clean-install-qa.sh",
-        "a8ae73ba4adc3e55b6eca45505fe4c2be6a90e399fc35473111eca291ccd992b",
+        "75a61972b94fcdd606b391dae3e1d7600dc00606ca68d832459a898ce0380906",
     ),
     (
         "catalogue",
@@ -41,7 +41,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "multimonitor",
         "scripts/run-multimonitor-qa.sh",
-        "9ef36f254e51d3e5d9d5524b272b71b9788129e835aea3cab0b94e3a5d475599",
+        "8d66fcf345aeae2a589d57c4132100787d52f662fb9def9d72556f56eaf4892c",
     ),
     (
         "resolution",
@@ -66,7 +66,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "accessibility-tree",
         "scripts/run-atspi-qa.sh",
-        "7bbcea2cff9dd54b063291f227631c94639b2df6de9e4211aa98cd342155a81f",
+        "a0a5c5b256b826696f8f29638c82d7ee124123a1b81b50d50ce827a7b40bca78",
     ),
     (
         "debian-package",
@@ -81,7 +81,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "canonical-visual",
         "scripts/run-canonical-visual-qa.sh",
-        "d9059acf18dc23cffe2f97d26eef560bff77ab4b4bae9ec235c6dddac52fb0b4",
+        "d8e64ac45858899bc7935c5603d2a1c03054641275025e1068f01def85c4da24",
     ),
 )
 CORE_GATE_CALLS = (

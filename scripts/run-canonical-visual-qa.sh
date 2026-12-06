@@ -119,12 +119,12 @@ close_named() {
 
 capture "01_platinum_desktop_1280x800.png"
 
-pkill -USR2 -x slopos-shell
+pkill -USR2 -x slopos-topbar
 sleep 0.35
 capture "02_system_menu_1280x800.png"
 xdotool key Escape
 
-pkill -USR1 -x slopos-shell
+pkill -USR1 -x slopos-topbar
 sleep 0.35
 xdotool type --delay 35 "Terminal"
 capture "03_application_search_1280x800.png"

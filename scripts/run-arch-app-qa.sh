@@ -205,10 +205,10 @@ stop_game_audio_capture() {
 dbus-run-session -- ./target/release/slopos-session >artifacts/qa/app-matrix/session.log 2>&1 &
 SESSION_PID=$!
 for _ in $(seq 1 30); do
-  if pgrep -x slopos-shell >/dev/null && pgrep -x openbox >/dev/null; then break; fi
+  if pgrep -x slopos-topbar >/dev/null && pgrep -x openbox >/dev/null; then break; fi
   sleep 1
 done
-pgrep -x slopos-shell >/dev/null
+pgrep -x slopos-topbar >/dev/null
 pgrep -x openbox >/dev/null
 
 window_for_pid() {

@@ -195,14 +195,14 @@ dbus-run-session -- bash -c '
   done
   xdotool search --onlyvisible --name "^System Settings$" >/dev/null
   xdotool search --onlyvisible --name "^Software Catalogue$" >/dev/null
-  shell_pid="$(pgrep -n -x slopos-shell || true)"
+  shell_pid="$(pgrep -n -x slopos-topbar || true)"
   if [[ -n "$shell_pid" ]]; then
     echo "AT_SPI_SHELL_ENV_BEGIN"
     tr "\\0" "\\n" < "/proc/$shell_pid/environ" | grep -E "^(GTK_MODULES|GDK_BACKEND|DISPLAY|DBUS_SESSION_BUS_ADDRESS)=" || true
     echo "AT_SPI_SHELL_ENV_END"
     grep -ao "libatk[^ ]*" "/proc/$shell_pid/maps" | sort -u || true
   fi
-  pkill -USR1 -x slopos-shell
+  pkill -USR1 -x slopos-topbar
   for _ in $(seq 1 30); do
     if xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null 2>&1; then
       break
