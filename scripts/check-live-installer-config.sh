@@ -248,6 +248,10 @@ ledger_row_ok() {
 stage_tree() {
   local tmp rc=0
   tmp="$(mktemp -d)"
+  # A stand-in for the launcher the calamares package ships.
+  mkdir -p "$tmp/usr/share/applications"
+  printf '[Desktop Entry]\nType=Application\nName=Install System\nExec=calamares\n' \
+    >"$tmp/usr/share/applications/calamares.desktop"
   (
     # shellcheck source=packaging/iso/installer/live-installer.sh
     . "$INSTALLER/live-installer.sh"
@@ -274,6 +278,8 @@ stage_tree() {
       [[ -f "$tmp/etc/calamares/modules/$m.conf" ]] || { echo "  not staged: $m.conf" >&2; rc=1; }
     done
     [[ -x "$tmp/usr/libexec/slopos-install/strip-live-system.sh" ]] || rc=1
+    grep -qx 'NoDisplay=true' "$tmp/usr/share/applications/calamares.desktop" ||
+      { echo "  the package's calamares.desktop is still listed" >&2; rc=1; }
   fi
   rm -rf "$tmp"
   return "$rc"
@@ -284,6 +290,13 @@ check "build-live-iso.sh has the live package block" test -n "$(apt_block)"
 for pkg in calamares pkexec squashfs-tools rsync gdisk dosfstools parted efibootmgr grub2-common; do
   check "live image installs $pkg" package_listed "$pkg"
 done
+
+greeter_has_no_language_indicator() {
+  local conf
+  conf="$(grep -A1 '^\[greeter\]$' "$ROOT/packaging/iso/build-live-iso.sh" | grep '^indicators=')" &&
+    [[ "$conf" != *'~language'* ]]
+}
+check "the greeter config leaves out the language indicator that shows a literal [language_code]" greeter_has_no_language_indicator
 
 echo "== static: installer configuration (packaging/iso/installer) =="
 check "live image installs a cracklib dictionary (cracklib-runtime, wamerican)" live_image_has_dictionary
