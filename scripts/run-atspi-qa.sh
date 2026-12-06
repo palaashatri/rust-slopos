@@ -44,6 +44,7 @@ echo "[1/4] Installing GTK and AT-SPI dependencies"
 apt-get update -qq
 qa_packages=(
   libgtk-3-dev libx11-dev libxrandr-dev libssl-dev libdbus-1-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpam0g-dev libclang-dev \
   ca-certificates curl pkg-config build-essential libgtk-3-0 dbus-x11 at-spi2-core python3-gi \
   gir1.2-atspi-2.0 xvfb openbox xdotool xclip fonts-liberation \
   adwaita-icon-theme libx11-6 libxrandr2 locales

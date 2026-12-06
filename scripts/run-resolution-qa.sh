@@ -44,12 +44,8 @@ rm -f "$OUTPUT_DIR"/*.png "$OUTPUT_DIR"/*.log "$OUTPUT_DIR"/evidence-manifest.tx
 
 cleanup() {
   set +e
-  if command -v pcmanfm >/dev/null 2>&1; then
-    pcmanfm --profile="$SLOPOS_DESKTOP_PROFILE" --desktop-off >/dev/null 2>&1 || true
-  fi
-  kill "${SETTINGS_PID:-}" "${SESSION_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
-  pkill -TERM -x slopos-settings 2>/dev/null || true
-  pkill -TERM -x slopos-shell 2>/dev/null || true
+  kill "${PANELS_PID:-}" "${SESSION_PID:-}" "${XVFB_PID:-}" 2>/dev/null || true
+  pkill -TERM -x slopos-control-panels 2>/dev/null || true
   pkill -TERM -x slopos-session 2>/dev/null || true
   pkill -TERM -x openbox 2>/dev/null || true
   pkill -TERM -x Xvfb 2>/dev/null || true
@@ -63,7 +59,7 @@ else
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends \
     ca-certificates curl build-essential pkg-config libgtk-3-dev libx11-dev \
-    libxrandr-dev libssl-dev libdbus-1-dev xvfb openbox pcmanfm xdotool scrot \
+    libxrandr-dev libssl-dev libdbus-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpam0g-dev libclang-dev xvfb openbox xdotool scrot \
     imagemagick dbus-x11 x11-utils x11-xserver-utils librsvg2-common \
     fonts-liberation fonts-dejavu-core adwaita-icon-theme
 
@@ -73,22 +69,6 @@ else
     source "$HOME/.cargo/env"
   fi
 fi
-
-# The CI workflow historically pre-provisioned only the bare shell stack when
-# SLOPOS_QA_SKIP_DEPS=1. Composed desktop evidence now requires PCManFM as the
-# real desktop object manager. Provision just that missing runtime instead of
-# silently falling back to an empty root window.
-if ! command -v pcmanfm >/dev/null 2>&1; then
-  echo "Provisioning PCManFM for composed desktop evidence"
-  if command -v sudo >/dev/null 2>&1; then
-    sudo apt-get update -qq
-    sudo apt-get install -y -qq --no-install-recommends pcmanfm
-  else
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends pcmanfm
-  fi
-fi
-command -v pcmanfm >/dev/null
 
 mkdir -p "$HOME/.themes/slopos-openbox/openbox-3"
 cp -a themes/slopos-openbox/openbox-3/. "$HOME/.themes/slopos-openbox/openbox-3/"
@@ -167,74 +147,60 @@ capture_screenshot() {
 }
 
 for _ in $(seq 1 30); do
-  if pgrep -x openbox >/dev/null \
-      && pgrep -x slopos-shell >/dev/null \
-      && pgrep -x pcmanfm >/dev/null \
-      && [[ -s "$DBUS_ENV_FILE" ]]; then
+  if pgrep -x openbox >/dev/null && [[ -s "$DBUS_ENV_FILE" ]]; then
     break
   fi
   sleep 1
 done
 pgrep -x openbox >/dev/null
-pgrep -x slopos-shell >/dev/null
-pgrep -x pcmanfm >/dev/null
 test -s "$DBUS_ENV_FILE"
 # shellcheck source=/dev/null
 source "$DBUS_ENV_FILE"
 wait_visible_window "^SLOPOS Top Bar$"
-# The classic parity branch intentionally has no Application Strip. Ensure a
-# stale/accidental dock cannot silently re-enter the retained visual evidence.
-if xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1; then
-  echo "ERROR: dock/application strip is visible in the dockless parity shell" >&2
-  exit 1
-fi
-
-# The retained screenshot must now be from the real session composition, not a
-# bare root pixmap. Verify the managed objects that should appear on the right
-# edge exist before taking evidence.
-DESKTOP_DIR="$HOME/Desktop"
-if command -v xdg-user-dir >/dev/null 2>&1; then
-  RESOLVED_DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
-  if [[ -n "$RESOLVED_DESKTOP_DIR" && "$RESOLVED_DESKTOP_DIR" != "$HOME" ]]; then
-    DESKTOP_DIR="$RESOLVED_DESKTOP_DIR"
-  fi
-fi
-for object in slopos-home.desktop slopos-network.desktop slopos-documents.desktop slopos-trash.desktop; do
-  test -f "$DESKTOP_DIR/$object"
-  grep -Fq 'X-SLOPOS-Managed=true' "$DESKTOP_DIR/$object"
+wait_visible_window "^SLOPOS Dock$"
+for _ in $(seq 1 40); do
+  xdotool search --class '^slopos-desktop$' >/dev/null 2>&1 && break
+  sleep 0.25
 done
+xdotool search --class '^slopos-desktop$' >/dev/null 2>&1 || {
+  echo "ERROR: the desktop (icons) window never appeared" >&2
+  exit 1
+}
 
-echo "[4/5] Capturing composed classic desktop and retained scenes"
-TOPBAR_WINDOW="$(xdotool search --onlyvisible --name "^SLOPOS Top Bar$" | tail -n 1)"
-test -n "$TOPBAR_WINDOW"
-eval "$(xdotool getwindowgeometry --shell "$TOPBAR_WINDOW" | sed -e 's/^WINDOW=/GEOM_WINDOW=/' -e 's/^SCREEN=/GEOM_SCREEN=/')"
-TOPBAR_WIDTH="$WIDTH"
-TOPBAR_HEIGHT="$HEIGHT"
-if [[ "$SCALE" == 1 ]]; then
-  test "$TOPBAR_WIDTH" = "$SCREEN_WIDTH"
-fi
+echo "[4/5] Checking shell geometry and capturing the composed desktop"
+window_geometry() {  # prints "X Y WIDTH HEIGHT" of the first window matching a name
+  local id
+  id="$(xdotool search --onlyvisible --name "$1" | tail -n 1)"
+  test -n "$id"
+  xdotool getwindowgeometry --shell "$id" | awk -F= '/^X=/{x=$2} /^Y=/{y=$2} /^WIDTH=/{w=$2} /^HEIGHT=/{h=$2} END{print x, y, w, h}'
+}
+read -r _ _ TOPBAR_WIDTH TOPBAR_HEIGHT < <(window_geometry "^SLOPOS Top Bar$")
 MIN_TOPBAR_WIDTH=$((SCREEN_WIDTH / SCALE))
 test "$TOPBAR_WIDTH" -ge "$MIN_TOPBAR_WIDTH"
 test "$TOPBAR_HEIGHT" -ge 20
+read -r DOCK_X DOCK_Y DOCK_WIDTH DOCK_HEIGHT < <(window_geometry "^SLOPOS Dock$")
+# The Dock sits inside the screen, along the bottom edge, and is roughly centred.
+test "$DOCK_X" -ge 0
+test "$((DOCK_X + DOCK_WIDTH))" -le "$SCREEN_WIDTH"
+test "$((DOCK_Y + DOCK_HEIGHT))" -le "$SCREEN_HEIGHT"
+test "$DOCK_Y" -ge "$((SCREEN_HEIGHT / 2))"
+DOCK_CENTRE=$((DOCK_X + DOCK_WIDTH / 2))
+DOCK_OFFSET=$((DOCK_CENTRE > SCREEN_WIDTH / 2 ? DOCK_CENTRE - SCREEN_WIDTH / 2 : SCREEN_WIDTH / 2 - DOCK_CENTRE))
+test "$DOCK_OFFSET" -le "$((SCREEN_WIDTH / 20))"
 
 capture_screenshot "$OUTPUT_DIR/desktop_${SCREEN_TAG}.png"
-pkill -USR1 -x slopos-shell
-wait_visible_window "^SLOPOS Search$"
-capture_screenshot "$OUTPUT_DIR/search_${SCREEN_TAG}.png"
-xdotool key Escape || true
 
-./target/release/slopos-settings >"$OUTPUT_DIR/settings.log" 2>&1 &
-SETTINGS_PID=$!
-wait_visible_window "^System Settings$"
-SETTINGS_WINDOW="$(xdotool search --onlyvisible --name "^System Settings$" | tail -n 1)"
-test "$(xdotool getwindowpid "$SETTINGS_WINDOW")" = "$SETTINGS_PID"
-capture_screenshot "$OUTPUT_DIR/settings_${SCREEN_TAG}.png"
+./target/release/slopos-control-panels >"$OUTPUT_DIR/control-panels.log" 2>&1 &
+PANELS_PID=$!
+wait_visible_window "^Control Panels$"
+PANELS_WINDOW="$(xdotool search --onlyvisible --name "^Control Panels$" | tail -n 1)"
+test "$(xdotool getwindowpid "$PANELS_WINDOW")" = "$PANELS_PID"
+capture_screenshot "$OUTPUT_DIR/control-panels_${SCREEN_TAG}.png"
 
 echo "[5/5] Validating retained screenshots"
 for image in \
   "$OUTPUT_DIR/desktop_${SCREEN_TAG}.png" \
-  "$OUTPUT_DIR/search_${SCREEN_TAG}.png" \
-  "$OUTPUT_DIR/settings_${SCREEN_TAG}.png"; do
+  "$OUTPUT_DIR/control-panels_${SCREEN_TAG}.png"; do
   test -s "$image"
   IMAGE_DIMENSIONS="$(identify -format '%wx%h' "$image")"
   echo "$(basename "$image")=$IMAGE_DIMENSIONS"
@@ -246,14 +212,11 @@ done
   printf 'completed_utc=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf 'resolution=%s\n' "$SCREEN"
   printf 'scale=%s\n' "$SCALE"
-  printf 'dock=absent\n'
-  printf 'desktop_manager=pcmanfm\n'
-  printf 'desktop_profile=%s\n' "$SLOPOS_DESKTOP_PROFILE"
-  printf 'managed_desktop_objects=4\n'
+  printf 'topbar=%sx%s\n' "$TOPBAR_WIDTH" "$TOPBAR_HEIGHT"
+  printf 'dock=%sx%s+%s+%s\n' "$DOCK_WIDTH" "$DOCK_HEIGHT" "$DOCK_X" "$DOCK_Y"
   for image in \
     "$OUTPUT_DIR/desktop_${SCREEN_TAG}.png" \
-    "$OUTPUT_DIR/search_${SCREEN_TAG}.png" \
-    "$OUTPUT_DIR/settings_${SCREEN_TAG}.png"; do
+    "$OUTPUT_DIR/control-panels_${SCREEN_TAG}.png"; do
     printf 'screenshot=%s sha256=' "${image##*/}"
     sha256sum "$image" | awk '{print $1}'
     printf 'dimensions=%s\n' "$(identify -format '%wx%h' "$image")"
@@ -261,5 +224,5 @@ done
 } >"$OUTPUT_DIR/evidence-manifest.txt"
 test -s "$OUTPUT_DIR/evidence-manifest.txt"
 echo "RESOLUTION_QA_SOURCE_COMMIT=$SOURCE_COMMIT"
-echo "RESOLUTION=$SCREEN SCALE=$SCALE TOPBAR_WIDTH=$TOPBAR_WIDTH DOCK=absent DESKTOP_MANAGER=pcmanfm"
+echo "RESOLUTION=$SCREEN SCALE=$SCALE TOPBAR_WIDTH=$TOPBAR_WIDTH DOCK=${DOCK_WIDTH}x${DOCK_HEIGHT}"
 echo "RESOLUTION_QA_STATUS_0"

@@ -146,6 +146,7 @@ else
   apt-get install -y -qq --no-install-recommends \
     xvfb openbox pcmanfm xfce4-terminal mousepad ristretto zathura mpv galculator \
     libgtk-3-dev libx11-dev libxrandr-dev libssl-dev libdbus-1-dev pkg-config \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpam0g-dev libclang-dev \
     python3 scrot imagemagick x11-utils x11-xserver-utils xdotool wmctrl dbus-x11 librsvg2-common curl git build-essential \
     ca-certificates adwaita-icon-theme fonts-liberation fonts-dejavu-core libnotify-bin
 fi

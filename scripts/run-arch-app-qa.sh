@@ -90,7 +90,7 @@ if [[ "${SLOPOS_QA_SKIP_BUILD:-0}" == 1 ]]; then
   test -x target/release/slopos-session
   echo "[2/7] Using the existing release binaries already present in the workspace"
 elif [[ ! -x target/release/slopos-session ]]; then
-  pacman -S --noconfirm --needed rust
+  pacman -S --noconfirm --needed rust clang gstreamer gst-plugins-base pam
   echo "[2/7] Building the current SLOPOS release binary"
   cargo build --release --workspace --locked
 else

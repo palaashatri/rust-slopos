@@ -28,7 +28,7 @@ echo "[1/5] Installing Settings and UI/UX QA dependencies"
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
   build-essential pkg-config libgtk-3-dev libx11-dev libxrandr-dev \
-  libssl-dev libdbus-1-dev \
+  libssl-dev libdbus-1-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpam0g-dev libclang-dev \
   libgtk-3-0 libatk-bridge2.0-0 dbus-x11 at-spi2-core python3-gi \
   gir1.2-atspi-2.0 gir1.2-gtk-3.0 \
   xvfb openbox xdotool x11-utils x11-xserver-utils wmctrl scrot \
