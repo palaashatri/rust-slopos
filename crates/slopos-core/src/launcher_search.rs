@@ -324,10 +324,6 @@ enum Tier {
     Subsequence,
     /// The query appears as written in the subtitle or keywords.
     Detail,
-    /// The query's letters appear in order in the subtitle or keywords, so a
-    /// panel that lists "wifi" outranks an app whose comment merely contains
-    /// w, i, f and i somewhere.
-    DetailSubsequence,
     /// Empty query: every candidate is listed.
     Listed,
 }
@@ -369,9 +365,8 @@ impl Entry {
         if self.detail.contains(query) {
             return Some(Tier::Detail);
         }
-        if is_subsequence(query, &self.detail) {
-            return Some(Tier::DetailSubsequence);
-        }
+        // Scattered letters in a long description are not a match: "terminal"
+        // appears, letter by letter, in almost every comment.
         None
     }
 }
@@ -835,6 +830,36 @@ mod tests {
         let mut launcher = Launcher::new(candidates);
         launcher.set_query("wifi");
         assert_eq!(launcher.selected_candidate().unwrap().title, "Network");
+        assert_eq!(
+            launcher.result_count(),
+            1,
+            "an app whose comment only contains w, i, f, i in order is not a result"
+        );
+    }
+
+    #[test]
+    fn a_query_does_not_match_letters_scattered_through_a_description() {
+        let candidates = vec![
+            Candidate {
+                title: "Xfce Terminal".into(),
+                subtitle: "Terminal Emulator".into(),
+                keywords: String::new(),
+                target: Target::App {
+                    id: "xfce4-terminal".into(),
+                },
+            },
+            Candidate {
+                title: "Archive Utility".into(),
+                subtitle: "Open, list and extract zip, tar and compressed tar archives".into(),
+                keywords: String::new(),
+                target: Target::App {
+                    id: "archive".into(),
+                },
+            },
+        ];
+        let mut launcher = Launcher::new(candidates);
+        launcher.set_query("terminal");
+        assert_eq!(titles(&launcher), vec!["Xfce Terminal".to_string()]);
     }
 
     #[test]
@@ -848,12 +873,12 @@ mod tests {
 
         let mut launcher = Launcher::new(PanelProvider.candidates_vec());
         assert_eq!(launcher.status_text(), format!("{} results", PANELS.len()));
-        // Matching is fuzzy over details too, so the exact count is not fixed
-        // here. The status must still agree with the number of results.
+        // The status must agree with the number of results, singular or plural.
         launcher.set_query("sound");
         assert_eq!(launcher.selected_candidate().unwrap().title, "Sound");
         let count = launcher.result_count();
-        assert_eq!(launcher.status_text(), format!("{count} results"));
+        let noun = if count == 1 { "result" } else { "results" };
+        assert_eq!(launcher.status_text(), format!("{count} {noun}"));
     }
 
     #[test]
