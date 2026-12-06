@@ -856,7 +856,8 @@ fn data_home(home: &Path) -> PathBuf {
 type WakeSlot = Arc<Mutex<Option<Proxy>>>;
 
 /// Start the application a `.desktop` file on the desktop describes.
-fn start_launcher(path: &Path) -> Result<(), String> {
+/// The command line a launcher starts, and whether it wants a terminal.
+fn launcher_command(path: &Path) -> Result<(Vec<String>, bool), String> {
     let app =
         model::launcher_app(path).ok_or_else(|| "not a usable application entry".to_owned())?;
     let argv: Vec<String> = app
@@ -865,7 +866,15 @@ fn start_launcher(path: &Path) -> Result<(), String> {
         .into_iter()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    if app.terminal {
+    if argv.is_empty() {
+        return Err("the entry has no command".to_owned());
+    }
+    Ok((argv, app.terminal))
+}
+
+fn start_launcher(path: &Path) -> Result<(), String> {
+    let (argv, terminal) = launcher_command(path)?;
+    if terminal {
         return launch_in_terminal(&argv).map(|_| ());
     }
     let (program, args) = argv.split_first().ok_or("the entry has no command")?;
@@ -937,6 +946,26 @@ mod tests {
     use super::*;
     use slopos_ui::event::Modifiers;
     use slopos_ui::foundation::geometry::Scale;
+
+    #[test]
+    fn a_launcher_starts_its_command_directly_or_in_a_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |name: &str, extra: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(
+                &path,
+                format!("[Desktop Entry]\nType=Application\nName=T\nExec=/bin/sh -c true\n{extra}"),
+            )
+            .unwrap();
+            path
+        };
+        let (argv, terminal) = launcher_command(&entry("a.desktop", "")).unwrap();
+        assert_eq!(argv, ["/bin/sh", "-c", "true"]);
+        assert!(!terminal);
+        let (_, terminal) = launcher_command(&entry("b.desktop", "Terminal=true\n")).unwrap();
+        assert!(terminal);
+        assert!(launcher_command(&dir.path().join("missing.desktop")).is_err());
+    }
 
     fn key(key: Key) -> Event {
         Event::KeyPressed {

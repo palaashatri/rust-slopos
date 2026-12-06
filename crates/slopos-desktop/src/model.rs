@@ -101,6 +101,11 @@ fn read_launcher(path: &Path) -> Option<(String, String)> {
 
 /// The application a `.desktop` file on the desktop starts.
 pub fn launcher_app(path: &Path) -> Option<slopos_core::desktop_entry::DesktopApp> {
+    // Only a regular file (or a link to one): reading a named pipe or device
+    // named `*.desktop` would block the desktop's reload indefinitely.
+    if !path.metadata().ok()?.is_file() {
+        return None;
+    }
     let content = std::fs::read_to_string(path).ok()?;
     let id = path.file_stem()?.to_string_lossy();
     slopos_core::desktop_entry::parse_desktop_entry(&content, id.as_ref())
@@ -407,6 +412,29 @@ mod tests {
         // A file that is not a usable entry is still an ordinary file.
         let broken = items.iter().find(|i| i.label == "broken.desktop").unwrap();
         assert_eq!(broken.kind, Kind::File);
+    }
+
+    #[test]
+    fn a_named_pipe_or_non_executable_target_is_not_a_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe.desktop");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // Reading a FIFO would block forever; this must return at once.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(launcher_app(&fifo).is_none());
+
+        let data = dir.path().join("data");
+        std::fs::write(&data, "x").unwrap(); // regular file, not executable
+        let entry = dir.path().join("noexec.desktop");
+        std::fs::write(
+            &entry,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=N\nExec={}\n",
+                data.display()
+            ),
+        )
+        .unwrap();
+        assert!(launcher_app(&entry).is_none());
     }
 
     #[test]
