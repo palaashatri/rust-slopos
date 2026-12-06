@@ -198,6 +198,12 @@ user-session=slopos-i
 autologin-session=slopos-i
 greeter-session=lightdm-gtk-greeter
 EOF
+# The greeter's language indicator shows the placeholder "[language_code]" on
+# an image that only has C.UTF-8, so leave it out. Session, clock and power stay.
+cat >"$CHROOT/etc/lightdm/lightdm-gtk-greeter.conf" <<'EOF'
+[greeter]
+indicators=~host;~spacer;~session;~clock;~power
+EOF
 echo 'LANG=C.UTF-8' >"$CHROOT/etc/default/locale"
 ln -sf /usr/share/zoneinfo/Etc/UTC "$CHROOT/etc/localtime"
 # Wired networking: NetworkManager manages the NICs (DHCP, default route), and

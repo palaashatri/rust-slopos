@@ -47,6 +47,8 @@ const HEIGHT: u32 = 440;
 const SIDEBAR_WIDTH: u32 = 150;
 const SIDEBAR_ID: u64 = 10;
 const STATUS_ID: u64 = 2;
+/// Vertical step between lines of the status message.
+const STATUS_LINE: i32 = 14;
 const LINES_ID: u64 = 3;
 // Panel controls.
 const NETWORKING_ID: u64 = 20;
@@ -2912,7 +2914,9 @@ impl ControlPanels {
                 self.reduce_motion.paint(surface)?;
             }
         }
-        let status_y = height as i32 - 22;
+        let status_width = width.saturating_sub(c.x.max(0) as u32 + 8);
+        let status_lines = status_lines(&self.status, font, status_width);
+        let status_y = height as i32 - 22 - (status_lines.len().max(1) as i32 - 1) * STATUS_LINE;
         surface.fill_rect(
             Rect {
                 x: SIDEBAR_WIDTH as i32 + 2,
@@ -2927,7 +2931,9 @@ impl ControlPanels {
         } else {
             colors.ink_secondary
         };
-        surface.draw_text(&self.status, c.x, status_y + 2, font, ink)?;
+        for (i, line) in status_lines.iter().enumerate() {
+            surface.draw_text(line, c.x, status_y + 2 + i as i32 * STATUS_LINE, font, ink)?;
+        }
         self.menu.paint_menus(surface)?;
         if let Some(chooser) = &mut self.chooser {
             chooser.paint(surface)?;
@@ -3305,6 +3311,26 @@ fn main() {
         eprintln!("slopos-control-panels: {error}");
         std::process::exit(1);
     }
+}
+
+/// The status message as at most two lines that fit `width`. A message that
+/// needs more than two lines ends in an ellipsis; the accessibility tree always
+/// carries the whole text.
+fn status_lines(text: &str, font: &Font, width: u32) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut lines = slopos_ui::controls::dialog::wrap(text, font, width.max(1));
+    if lines.len() > 2 {
+        let rest = lines.split_off(2).join(" ");
+        let last = lines.pop().unwrap_or_default();
+        let mut tail = format!("{last} {rest}");
+        while !tail.is_empty() && measure(&format!("{tail}…"), font).width as u32 > width {
+            tail.pop();
+        }
+        lines.push(format!("{}…", tail.trim_end()));
+    }
+    lines
 }
 
 #[cfg(test)]
@@ -4865,5 +4891,21 @@ mod tests {
         assert!(app.reduce_motion.checked);
         let tree = app.accessibility().unwrap();
         assert!(tree.nodes.iter().any(|(id, _)| id.0 == REDUCE_MOTION_ID));
+    }
+
+    #[test]
+    fn a_long_status_message_wraps_instead_of_running_off_the_window() {
+        let font = Font::system(12.0);
+        let long = "NetworkManager refused the change: Interactive authentication required, so the polkit agent could not ask for a password";
+        let lines = status_lines(long, &font, 300);
+        assert!(lines.len() == 2, "{lines:?}");
+        assert!(
+            lines.iter().all(|l| measure(l, &font).width as u32 <= 300),
+            "{lines:?}"
+        );
+        assert!(lines[1].ends_with('…'), "{lines:?}");
+        let short = status_lines("The display settings are kept.", &font, 300);
+        assert_eq!(short, vec!["The display settings are kept.".to_owned()]);
+        assert!(status_lines("", &font, 300).is_empty());
     }
 }
