@@ -2,6 +2,8 @@
 # Runs in the installed system: Calamares shellprocess, after users and before
 # the initramfs job, so the initrd that job builds is clean. It removes what
 # only the live session needs:
+#   - the calamares package and its configuration (the installed system has no
+#     use for the installer; it was only hidden by NoDisplay before);
 #   - the casper package and its configuration. casper's initramfs default
 #     (BOOT=casper) would make the installed disk boot through the live path;
 #   - the "Install SLOPOS-I" launchers (menu, /etc/skel and every home);
@@ -15,6 +17,11 @@ set -eu
 if dpkg -s casper >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get -y purge casper
 fi
+if dpkg -s calamares >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get -y purge calamares
+fi
+rm -rf /etc/calamares /usr/share/calamares
+rm -f /usr/share/applications/calamares.desktop
 rm -f /etc/casper.conf
 rm -f /etc/polkit-1/rules.d/49-slopos-live-installer.rules
 rm -f /usr/lib/systemd/system/slopos-nvidia-driver.service
