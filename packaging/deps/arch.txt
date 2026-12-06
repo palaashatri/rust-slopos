@@ -28,3 +28,5 @@ gst-plugins-base
 gst-plugins-good
 ttf-liberation
 ttf-dejavu
+inter-font
+ttf-jetbrains-mono

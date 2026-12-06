@@ -26,7 +26,16 @@ Status: **applied** (text engine, packaging and test pin). Real-screen review of
 - `fonts-inter` and `fonts-jetbrains-mono` (both OFL 1.1) are added to the
   package Depends, the ISO package list and `packaging/deps/ubuntu.txt`.
 
+- 2026-12-06: `packaging/deps/arch.txt` now lists `inter-font` and `ttf-jetbrains-mono`, matching the Debian/Ubuntu lists; before this an Arch install fell back to Liberation. Emoji and CJK families are NOT added: they cost tens of MB on a 512 MB-class target and need an owner size budget.
+
 ## Still to do
 
 Render the Calculator, Dock, Files and Control Panels from an installed
 session, review the screenshots, and check text clipping at 1x to 4x.
+
+Release check, NOT_RUN: in a built Arch ISO, confirm the full licence texts are
+readable at `/usr/share/licenses/inter-font/` and
+`/usr/share/licenses/ttf-jetbrains-mono/` (and the Debian ISO's
+`/usr/share/doc/fonts-inter/copyright` and
+`/usr/share/doc/fonts-jetbrains-mono/copyright`). Nothing in the build script
+checks these today.
