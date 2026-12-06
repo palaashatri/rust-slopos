@@ -91,7 +91,7 @@ cleanup() {
     kill -TERM "$SESSION_PID" 2>/dev/null || true
     wait "$SESSION_PID" 2>/dev/null || true
   fi
-  pkill -TERM -u "$(id -u)" -x slopos-shell 2>/dev/null || true
+  pkill -TERM -u "$(id -u)" -x slopos-topbar 2>/dev/null || true
   pkill -TERM -u "$(id -u)" -x openbox 2>/dev/null || true
   if [[ -n "$XVFB_PID" ]]; then
     kill -TERM "$XVFB_PID" 2>/dev/null || true
@@ -114,11 +114,11 @@ dbus-run-session -- "$CLEAN_PREFIX/bin/start-slopos-i" >/tmp/clean-session.log 2
 SESSION_PID=$!
 
 for _ in $(seq 1 40); do
-  if pgrep -x openbox >/dev/null && pgrep -x slopos-shell >/dev/null; then break; fi
+  if pgrep -x openbox >/dev/null && pgrep -x slopos-topbar >/dev/null; then break; fi
   sleep 0.25
 done
 pgrep -x openbox >/dev/null || { echo "Openbox did not start from clean root" >&2; exit 1; }
-pgrep -x slopos-shell >/dev/null || { echo "slopos-shell did not start from clean root" >&2; exit 1; }
+pgrep -x slopos-topbar >/dev/null || { echo "slopos-shell did not start from clean root" >&2; exit 1; }
 
 # Verify the top bar exists and the retired Application Strip does not
 for _ in $(seq 1 40); do
@@ -131,7 +131,7 @@ xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null 2>&1
 ! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
 
 # Verify Search hotkey toggles launcher
-pkill -USR1 -x slopos-shell
+pkill -USR1 -x slopos-topbar
 for _ in $(seq 1 40); do
   if xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null 2>&1; then break; fi
   sleep 0.1

@@ -44,6 +44,7 @@ echo "[1/4] Installing GTK and AT-SPI dependencies"
 apt-get update -qq
 qa_packages=(
   libgtk-3-dev libx11-dev libxrandr-dev libssl-dev libdbus-1-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpam0g-dev libclang-dev \
   ca-certificates curl pkg-config build-essential libgtk-3-0 dbus-x11 at-spi2-core python3-gi \
   gir1.2-atspi-2.0 xvfb openbox xdotool xclip fonts-liberation \
   adwaita-icon-theme libx11-6 libxrandr2 locales
@@ -194,14 +195,14 @@ dbus-run-session -- bash -c '
   done
   xdotool search --onlyvisible --name "^System Settings$" >/dev/null
   xdotool search --onlyvisible --name "^Software Catalogue$" >/dev/null
-  shell_pid="$(pgrep -n -x slopos-shell || true)"
+  shell_pid="$(pgrep -n -x slopos-topbar || true)"
   if [[ -n "$shell_pid" ]]; then
     echo "AT_SPI_SHELL_ENV_BEGIN"
     tr "\\0" "\\n" < "/proc/$shell_pid/environ" | grep -E "^(GTK_MODULES|GDK_BACKEND|DISPLAY|DBUS_SESSION_BUS_ADDRESS)=" || true
     echo "AT_SPI_SHELL_ENV_END"
     grep -ao "libatk[^ ]*" "/proc/$shell_pid/maps" | sort -u || true
   fi
-  pkill -USR1 -x slopos-shell
+  pkill -USR1 -x slopos-topbar
   for _ in $(seq 1 30); do
     if xdotool search --onlyvisible --name "^SLOPOS Search$" >/dev/null 2>&1; then
       break

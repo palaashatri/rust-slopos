@@ -206,13 +206,13 @@ kill "$SETTINGS_PID" >/dev/null 2>&1 || true
 
 # First-class dark mode: persistence, shell/Openbox reload and a real SLOPOS
 # control panel must render in Graphite during the same session.
-OLD_SHELL_PID="$(pgrep -n -x slopos-shell || true)"
+OLD_SHELL_PID="$(pgrep -n -x slopos-topbar || true)"
 slopos-appearance graphite >"$OUT/appearance.log" 2>&1
 test "$(slopos-appearance status)" = graphite
 if [[ -n "$OLD_SHELL_PID" ]]; then
-  wait_for "Graphite shell restart" bash -c "test \"\$(pgrep -n -x slopos-shell || true)\" != '$OLD_SHELL_PID'"
+  wait_for "Graphite shell restart" bash -c "test \"\$(pgrep -n -x slopos-topbar || true)\" != '$OLD_SHELL_PID'"
 else
-  wait_for "Graphite shell" pgrep -x slopos-shell
+  wait_for "Graphite shell" pgrep -x slopos-topbar
 fi
 wait_for "Graphite top bar" bash -c 'wmctrl -l | grep -q "SLOPOS Top Bar"'
 sleep 0.8

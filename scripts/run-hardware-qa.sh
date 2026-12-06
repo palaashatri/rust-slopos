@@ -94,8 +94,8 @@ echo "HARDWARE_SOURCE_COMMIT_STATUS_0=$source_commit"
 step "verify real SLOPOS X11 session"
 xdpyinfo -display "$DISPLAY" > "$OUTPUT_DIR/xdpyinfo.txt"
 pgrep -x openbox >/dev/null || fail "Openbox is not running"
-pgrep -x slopos-shell >/dev/null || fail "slopos-shell is not running"
-test "$(pgrep -xc slopos-shell)" -eq 1 || fail "expected exactly one slopos-shell"
+pgrep -x slopos-topbar >/dev/null || fail "slopos-shell is not running"
+test "$(pgrep -xc slopos-topbar)" -eq 1 || fail "expected exactly one slopos-shell"
 pgrep -x slopos-session >/dev/null || fail "slopos-session is not running"
 test "$(pgrep -xc slopos-session)" -eq 1 || fail "expected exactly one slopos-session"
 ps -eo pid,ppid,comm,args > "$OUTPUT_DIR/processes.txt"
@@ -291,7 +291,7 @@ if [[ "$SUSPEND_RESUME" == 1 ]]; then
   fi
   pre_suspend_boot_id="$(cat /proc/sys/kernel/random/boot_id)"
   pre_suspend_uptime="$(awk '{print $1}' /proc/uptime)"
-  pre_shell_pid="$(pgrep -xo slopos-shell)"
+  pre_shell_pid="$(pgrep -xo slopos-topbar)"
   pre_openbox_pid="$(pgrep -xo openbox)"
   printf 'pre_suspend_utc=%s\npre_suspend_boot_id=%s\npre_suspend_uptime=%s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pre_suspend_boot_id" "$pre_suspend_uptime" >> "$MANIFEST"
@@ -302,14 +302,14 @@ if [[ "$SUSPEND_RESUME" == 1 ]]; then
   post_suspend_boot_id="$(cat /proc/sys/kernel/random/boot_id)"
   [[ "$post_suspend_boot_id" == "$pre_suspend_boot_id" ]] || fail "machine rebooted instead of resuming"
   xdpyinfo -display "$DISPLAY" >/dev/null || fail "X11 display is unavailable after resume"
-  pgrep -x slopos-shell >/dev/null || fail "slopos-shell is unavailable after resume"
+  pgrep -x slopos-topbar >/dev/null || fail "slopos-shell is unavailable after resume"
   pgrep -x openbox >/dev/null || fail "Openbox is unavailable after resume"
   xrandr --current > "$OUTPUT_DIR/xrandr-after-resume.txt"
   nmcli general status > "$OUTPUT_DIR/nm-after-resume.txt"
   pactl info > "$OUTPUT_DIR/pactl-after-resume.txt"
   printf 'post_resume_utc=%s\npost_resume_uptime=%s\npre_shell_pid=%s\npost_shell_pid=%s\npre_openbox_pid=%s\npost_openbox_pid=%s\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(awk '{print $1}' /proc/uptime)" \
-    "$pre_shell_pid" "$(pgrep -xo slopos-shell)" "$pre_openbox_pid" "$(pgrep -xo openbox)" >> "$MANIFEST"
+    "$pre_shell_pid" "$(pgrep -xo slopos-topbar)" "$pre_openbox_pid" "$(pgrep -xo openbox)" >> "$MANIFEST"
   echo "HARDWARE_SUSPEND_RESUME_STATUS_0"
 fi
 
