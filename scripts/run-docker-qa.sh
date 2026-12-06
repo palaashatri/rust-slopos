@@ -279,7 +279,8 @@ test "$shell_after" != "$shell_before"
 wait_visible_window "^SLOPOS Top Bar$"
 
 wm_before="$(pgrep -xo openbox)"
-kill "$wm_before"
+# SIGKILL is a crash; a clean exit (SIGTERM) is a logout and ends the session.
+kill -KILL "$wm_before"
 wm_after=""
 for _ in $(seq 1 40); do
   wm_after="$(pgrep -xo openbox 2>/dev/null || true)"
