@@ -32,3 +32,10 @@ Status: **applied** (text engine, packaging and test pin). Real-screen review of
 
 Render the Calculator, Dock, Files and Control Panels from an installed
 session, review the screenshots, and check text clipping at 1x to 4x.
+
+Release check, NOT_RUN: in a built Arch ISO, confirm the full licence texts are
+readable at `/usr/share/licenses/inter-font/` and
+`/usr/share/licenses/ttf-jetbrains-mono/` (and the Debian ISO's
+`/usr/share/doc/fonts-inter/copyright` and
+`/usr/share/doc/fonts-jetbrains-mono/copyright`). Nothing in the build script
+checks these today.
