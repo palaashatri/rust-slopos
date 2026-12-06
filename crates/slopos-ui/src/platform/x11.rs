@@ -2219,6 +2219,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn openbox_configs_focus_and_raise_a_window_clicked_in_its_content() {
+        // Openbox reads one rc.xml and does not merge in the stock file. The
+        // Client context is what makes a click inside a window focus it; found
+        // in a QEMU run where a clicked dialog left the keyboard on the
+        // terminal behind it.
+        let configs = [
+            include_str!("../../../../assets/config/openbox/rc.xml"),
+            include_str!("../../../../assets/config/openbox/rc-classic.xml"),
+            include_str!("../../../../assets/config/openbox/rc-graphite.xml"),
+            include_str!("../../../../assets/config/openbox/rc-oled.xml"),
+        ];
+        for config in configs {
+            let client = context_block(config, "Client");
+            for button in ["Left", "Middle", "Right"] {
+                let binding = client
+                    .lines()
+                    .find(|line| line.contains(&format!(r#"button="{button}" action="Press""#)))
+                    .unwrap_or_else(|| panic!("Client has no {button} press binding"));
+                assert!(
+                    binding.contains(r#"<action name="Focus"/>"#)
+                        && binding.contains(r#"<action name="Raise"/>"#),
+                    "a {button} click in a window does not focus and raise it"
+                );
+            }
+        }
+    }
+
     /// The text of the first `<context name="NAME">` block in an Openbox config.
     fn context_block<'a>(config: &'a str, name: &str) -> &'a str {
         let start = config
