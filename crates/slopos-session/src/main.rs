@@ -75,9 +75,15 @@ fn main() -> ExitCode {
     // monitors connected now, and before any app is started.
     environment::apply_ui_scale();
     environment::apply_root_background();
-    if let Err(error) = slopos_ui::platform::x11::disable_core_screen_saver() {
-        log::warn!("could not turn off the X screen saver: {error}");
-    }
+    // Held until the session ends: a server without -noreset restores its
+    // screen saver defaults when its last client disconnects.
+    let _screen_saver = match slopos_ui::platform::x11::disable_core_screen_saver() {
+        Ok(guard) => Some(guard),
+        Err(error) => {
+            log::warn!("could not turn off the X screen saver: {error}");
+            None
+        }
+    };
 
     let mut wm = Child::new("Openbox", Policy::Required, spawn_openbox);
     let mut compositor = Child::new("X11 compositor", Policy::Optional, spawn_compositor);

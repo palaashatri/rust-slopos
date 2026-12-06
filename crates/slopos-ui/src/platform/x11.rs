@@ -2017,13 +2017,21 @@ pub fn core_screen_saver_off() -> (i16, i16, Blanking, Exposures) {
     (0, 0, Blanking::NOT_PREFERRED, Exposures::NOT_ALLOWED)
 }
 
-/// Apply [`core_screen_saver_off`] to the display.
-pub fn disable_core_screen_saver() -> Result<(), PlatformError> {
+/// Keeps the connection that turned the screen saver off. An X server that
+/// runs without `-noreset` (Xvfb, a bare `startx`) restores its defaults when
+/// its last client disconnects, so the session holds this for its whole life.
+pub struct ScreenSaverGuard {
+    _connection: RustConnection,
+}
+
+/// Apply [`core_screen_saver_off`] to the display and keep the connection open
+/// for as long as the returned guard lives.
+pub fn disable_core_screen_saver() -> Result<ScreenSaverGuard, PlatformError> {
     let (conn, _) = x11rb::connect(None)?;
     let (timeout, interval, blanking, exposures) = core_screen_saver_off();
     conn.set_screen_saver(timeout, interval, blanking, exposures)?
         .check()?;
-    Ok(())
+    Ok(ScreenSaverGuard { _connection: conn })
 }
 
 /// Make `image` the X root window's background, the way `xsetroot`/`feh`
@@ -2161,7 +2169,7 @@ mod tests {
             .unwrap()
             .check()
             .unwrap();
-        disable_core_screen_saver().unwrap();
+        let _guard = disable_core_screen_saver().unwrap();
         let saver = conn.get_screen_saver().unwrap().reply().unwrap();
         assert_eq!(saver.timeout, 0);
         assert_eq!(saver.prefer_blanking, Blanking::NOT_PREFERRED);
