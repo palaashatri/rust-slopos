@@ -22,6 +22,9 @@ pub enum Kind {
     Volume,
     Folder,
     File,
+    /// A `.desktop` application entry: shown by its name and icon, and
+    /// started rather than opened with a viewer.
+    Launcher,
     Trash,
 }
 
@@ -86,6 +89,23 @@ pub fn file_icons(mime: &str) -> Vec<String> {
     icons
 }
 
+/// The name and icon of a `.desktop` application entry, when `path` is one
+/// that can be started. Anything else stays an ordinary file.
+fn read_launcher(path: &Path) -> Option<(String, String)> {
+    if path.extension()? != "desktop" {
+        return None;
+    }
+    let app = launcher_app(path)?;
+    Some((app.name, app.icon))
+}
+
+/// The application a `.desktop` file on the desktop starts.
+pub fn launcher_app(path: &Path) -> Option<slopos_core::desktop_entry::DesktopApp> {
+    let content = std::fs::read_to_string(path).ok()?;
+    let id = path.file_stem()?.to_string_lossy();
+    slopos_core::desktop_entry::parse_desktop_entry(&content, id.as_ref())
+}
+
 /// Everything the desktop shows, in default order.
 pub fn items(
     home: &Path,
@@ -125,7 +145,15 @@ pub fn items(
     entries.sort_by_key(|entry| entry.0.to_lowercase());
     for (name, is_dir) in entries.into_iter().take(MAX_ITEMS) {
         let path = desktop.join(name);
-        let (kind, icons) = if *is_dir {
+        let launcher = (!*is_dir).then(|| read_launcher(&path)).flatten();
+        let (kind, icons) = if let Some((_, icon)) = &launcher {
+            let mut icons = Vec::new();
+            if !icon.is_empty() {
+                icons.push(icon.clone());
+            }
+            icons.push("application-x-executable".to_owned());
+            (Kind::Launcher, icons)
+        } else if *is_dir {
             (Kind::Folder, vec!["folder".to_owned()])
         } else {
             (
@@ -134,7 +162,7 @@ pub fn items(
             )
         };
         items.push(Item {
-            label: name.clone(),
+            label: launcher.map_or_else(|| name.clone(), |(label, _)| label),
             path,
             kind,
             icons,
@@ -350,6 +378,35 @@ mod tests {
             ],
             true,
         )
+    }
+
+    #[test]
+    fn a_desktop_entry_is_a_launcher_named_by_its_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("slopos-install.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Install SLOPOS-I\n\
+             Exec=/bin/sh -c true\nIcon=system-software-install\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("broken.desktop"), "not an entry").unwrap();
+        let items = items(
+            Path::new("/home/ada"),
+            dir.path(),
+            &[],
+            &[
+                ("slopos-install.desktop".into(), false),
+                ("broken.desktop".into(), false),
+            ],
+            false,
+        );
+        let launcher = items.iter().find(|i| i.kind == Kind::Launcher).unwrap();
+        assert_eq!(launcher.label, "Install SLOPOS-I");
+        assert_eq!(launcher.icons[0], "system-software-install");
+        assert_eq!(launcher.icons.last().unwrap(), "application-x-executable");
+        // A file that is not a usable entry is still an ordinary file.
+        let broken = items.iter().find(|i| i.label == "broken.desktop").unwrap();
+        assert_eq!(broken.kind, Kind::File);
     }
 
     #[test]
