@@ -8,6 +8,11 @@
 //! keeps a timer. Argument parsing and step sizes are plain logic, tested
 //! without X or a sound server.
 
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+
 use slopos_services::audio::AudioClient;
 use slopos_services::brightness::{BrightnessClient, BrightnessDevice};
 
@@ -76,9 +81,73 @@ pub fn brightness_delta(device: &BrightnessDevice, up: bool) -> i32 {
     }
 }
 
+/// The signed volume change for an action, or `None` for the others.
+pub fn volume_delta(action: Action) -> Option<i16> {
+    match action {
+        Action::VolumeUp => Some(VOLUME_STEP),
+        Action::VolumeDown => Some(-VOLUME_STEP),
+        _ => None,
+    }
+}
+
+/// An exclusive lock held for one whole key action. A held key repeats, and
+/// each repeat is its own process that reads the level and then writes the
+/// next one; without this two overlapping presses read the same level and one
+/// step is lost. The kernel releases it when the file closes, so a crashed
+/// helper never leaves it held, and waiting for it blocks instead of polling.
+pub struct KeyLock(#[allow(dead_code)] File);
+
+fn lock_path() -> PathBuf {
+    match std::env::var_os("XDG_RUNTIME_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir).join("slopos-media-key.lock"),
+        // SAFETY: getuid has no preconditions.
+        _ => PathBuf::from(format!("/tmp/slopos-media-key-{}.lock", unsafe {
+            libc::getuid()
+        })),
+    }
+}
+
+/// Take the lock at `path`. With `wait` false, `Ok(None)` means another
+/// helper holds it.
+pub fn take_lock(path: &std::path::Path, wait: bool) -> std::io::Result<Option<KeyLock>> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path)?;
+    let flags = if wait {
+        libc::LOCK_EX
+    } else {
+        libc::LOCK_EX | libc::LOCK_NB
+    };
+    loop {
+        // SAFETY: the descriptor is valid for the life of `file`.
+        if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+            return Ok(Some(KeyLock(file)));
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => return Ok(None),
+            _ => return Err(error),
+        }
+    }
+}
+
 /// Run one key action. The error text is what the process prints before it
 /// exits non-zero.
 pub fn run(action: Action) -> Result<(), String> {
+    // Without a lock (no writable runtime directory) the key still works; it
+    // can only lose a step when presses overlap.
+    let _lock = take_lock(&lock_path(), true)
+        .map_err(|e| log::warn!("media key lock unavailable: {e}"))
+        .ok()
+        .flatten();
+    run_locked(action)
+}
+
+fn run_locked(action: Action) -> Result<(), String> {
     match action {
         Action::BrightnessUp | Action::BrightnessDown => {
             let client = BrightnessClient::new();
@@ -97,10 +166,9 @@ pub fn run(action: Action) -> Result<(), String> {
         Action::VolumeUp | Action::VolumeDown | Action::ToggleMute => {
             runtime()?.block_on(async move {
                 let client = AudioClient::connect().await.map_err(|e| e.to_string())?;
-                match action {
-                    Action::VolumeUp => client.adjust_default_output_volume(VOLUME_STEP).await,
-                    Action::VolumeDown => client.adjust_default_output_volume(-VOLUME_STEP).await,
-                    _ => client.toggle_default_output_mute().await,
+                match volume_delta(action) {
+                    Some(delta) => client.adjust_default_output_volume(delta).await,
+                    None => client.toggle_default_output_mute().await,
                 }
                 .map(|_| ())
                 .map_err(|e| e.to_string())
@@ -201,5 +269,39 @@ mod tests {
                 assert!(Action::parse(action).is_some());
             }
         }
+    }
+
+    #[test]
+    fn volume_keys_step_in_opposite_directions_and_mute_has_no_step() {
+        assert_eq!(volume_delta(Action::VolumeUp), Some(VOLUME_STEP));
+        assert_eq!(volume_delta(Action::VolumeDown), Some(-VOLUME_STEP));
+        assert_eq!(volume_delta(Action::ToggleMute), None);
+        assert_eq!(volume_delta(Action::BrightnessUp), None);
+    }
+
+    #[test]
+    fn a_second_helper_cannot_take_the_lock_until_the_first_finishes() {
+        let dir = std::env::temp_dir().join(format!("slopos-keylock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lock");
+        let first = take_lock(&path, false)
+            .unwrap()
+            .expect("free lock is taken");
+        assert!(
+            take_lock(&path, false).unwrap().is_none(),
+            "held lock is refused"
+        );
+        drop(first);
+        assert!(
+            take_lock(&path, false).unwrap().is_some(),
+            "released lock is free"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_lock_in_a_missing_directory_is_an_error_not_a_hang() {
+        let path = std::path::Path::new("/nonexistent-slopos-dir/lock");
+        assert!(take_lock(path, true).is_err());
     }
 }
