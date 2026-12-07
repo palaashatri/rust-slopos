@@ -96,6 +96,9 @@ fn main() -> ExitCode {
     // Software's Flatpak setup run through pkexec. Without it pkexec has no
     // agent to ask, and such a step fails instead of prompting.
     let mut polkit = Child::new("polkit agent", Policy::Optional, spawn_polkit_agent);
+    // The session agents ask for Wi-Fi passwords and Bluetooth pairing codes.
+    // Without them NetworkManager and BlueZ get no answer and refuse.
+    let mut agents = Child::new("session agents", Policy::Optional, spawn_session_agents);
     // Give Openbox a moment to own the screen before the shell maps its bar.
     thread::sleep(Duration::from_millis(150));
     // The desktop icons sit on the root picture the session painted above.
@@ -116,6 +119,7 @@ fn main() -> ExitCode {
             wm.next_wakeup(),
             compositor.next_wakeup(),
             polkit.next_wakeup(),
+            agents.next_wakeup(),
             shell.next_wakeup(),
             lock_watch.next_wakeup(),
             dock.as_ref().and_then(Child::next_wakeup),
@@ -139,6 +143,9 @@ fn main() -> ExitCode {
         }
         if let Err(error) = polkit.supervise() {
             log::warn!("{error}; continuing without the polkit agent");
+        }
+        if let Err(error) = agents.supervise() {
+            log::warn!("{error}; continuing without the session agents");
         }
         if let Err(error) = shell.supervise() {
             // Keep the session (and the user's open applications) alive. The
@@ -165,6 +172,7 @@ fn main() -> ExitCode {
         desktop.stop();
     }
     shell.stop();
+    agents.stop();
     polkit.stop();
     compositor.stop();
     wm.stop();
@@ -253,6 +261,10 @@ fn spawn_dock() -> Option<std::process::Child> {
 
 fn spawn_polkit_agent() -> Option<std::process::Child> {
     spawn_component("slopos-polkit-agent")
+}
+
+fn spawn_session_agents() -> Option<std::process::Child> {
+    spawn_component("slopos-session-agents")
 }
 
 /// Start a SLOPOS component, preferring the copy next to this binary.

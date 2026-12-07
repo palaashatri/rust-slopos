@@ -3895,6 +3895,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "slopos-session-agents"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "env_logger",
+ "log",
+ "slopos-services",
+ "slopos-ui",
+ "tokio",
+]
+
+[[package]]
 name = "slopos-settings"
 version = "0.1.0"
 dependencies = [

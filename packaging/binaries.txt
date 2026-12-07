@@ -6,6 +6,7 @@ slopos-topbar
 slopos-desktop
 slopos-dock
 slopos-polkit-agent
+slopos-session-agents
 slopos-calculator
 slopos-image-viewer
 slopos-files

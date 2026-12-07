@@ -14,9 +14,9 @@
 //! a host starts an agent. A host can register both agents with
 //! [`serve_session_agents`], which returns a [`SessionAgents`] handle that
 //! waits for a failure or shuts both down, or register one agent alone with
-//! [`network_secret::serve`] or [`bluez::serve`]. No session bundled with
-//! SLOPOS starts any of them yet, so the system's own pairing and password
-//! behaviour is unchanged.
+//! [`network_secret::serve`] or [`bluez::serve`]. The session starts `apps/session-agents`
+//! (`slopos-session-agents`), which hosts both agents and draws their
+//! dialogs.
 //!
 //! Secrets are never logged. Typed answers are wrapped in [`Secret`], whose
 //! `Debug` output is redacted.
