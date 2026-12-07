@@ -9,6 +9,8 @@ description = "SLOPOS Files: native file manager on the SLOPOS UI toolkit"
 slopos-ui = { path = "../../crates/slopos-ui" }
 slopos-fileops = { path = "../../crates/slopos-fileops" }
 slopos-core = { path = "../../crates/slopos-core" }
+slopos-services = { path = "../../crates/slopos-services" }
+tokio = { workspace = true }
 accesskit = { workspace = true }
 env_logger = { workspace = true }
 libc = { workspace = true }
