@@ -21,12 +21,12 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "clean-install",
         "scripts/run-clean-install-qa.sh",
-        "75a61972b94fcdd606b391dae3e1d7600dc00606ca68d832459a898ce0380906",
+        "dd1d2d37dc1431f03d5f3d01f23ad58554020e471106ce028b49c5f82eaec43b",
     ),
     (
         "catalogue",
         "scripts/run-catalogue-qa.sh",
-        "05f726210b411937bd3bee84b32229a1ed454cc221fa5ba1a830aa6710899686",
+        "4e4a0da681968e8f3891f26a939d0c88f38f6f771151443cd42a6bf8be3a7137",
     ),
     (
         "virtual-services",
@@ -36,7 +36,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "settings-services",
         "scripts/run-settings-service-qa.sh",
-        "3539732a6a3fe57943015af090d1d3bd4bee145d5bf3f50b232f0085f2fa488a",
+        "1812965c1b997c0eef1784683c202438e615f0c25791954aa57cae0107a69ac6",
     ),
     (
         "multimonitor",
@@ -66,7 +66,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "accessibility-tree",
         "scripts/run-atspi-qa.sh",
-        "a0a5c5b256b826696f8f29638c82d7ee124123a1b81b50d50ce827a7b40bca78",
+        "7b78065feddd8a77277bb90c2f3546c29abcabaf06c7ad233cf9bc7020ae8fdc",
     ),
     (
         "debian-package",
@@ -81,7 +81,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "canonical-visual",
         "scripts/run-canonical-visual-qa.sh",
-        "d8e64ac45858899bc7935c5603d2a1c03054641275025e1068f01def85c4da24",
+        "1fb9502df88f3b33fd198b89c0c765f9376a6bb12fe30e861ab69b72c6b26ca2",
     ),
 )
 CORE_GATE_CALLS = (

@@ -19,7 +19,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 # The container is disposable, but the mounted workspace is not. Remove
 # stale processes and every generated capture so a failed run cannot satisfy
 # a later run with an old window or a scrot-generated `_000` image.
-for process in slopos-session slopos-topbar slopos-settings slopos-catalogue openbox; do
+for process in slopos-session slopos-topbar slopos-control-panels slopos-software openbox; do
   pkill -TERM -x "$process" 2>/dev/null || true
 done
 rm -f artifacts/qa/screenshots/*.png
@@ -219,7 +219,7 @@ fi
 
 if [[ "${SLOPOS_QA_SKIP_BUILD:-0}" == "1" ]]; then
   echo "[2/8] Using prebuilt release binaries"
-  for binary in slopos-session slopos-topbar slopos-catalogue slopos-settings; do
+  for binary in slopos-session slopos-topbar slopos-software slopos-control-panels; do
     test -x "target/release/$binary"
   done
 else
@@ -594,26 +594,24 @@ capture_screenshot artifacts/qa/screenshots/terminal_1280x800.png
 kill "$TERM_PID" 2>/dev/null || true
 unset TERM_PID
 
-./target/release/slopos-catalogue >artifacts/qa/catalogue.log 2>&1 & CATALOGUE_PID=$!
+./target/release/slopos-software >artifacts/qa/software.log 2>&1 & CATALOGUE_PID=$!
 for _ in $(seq 1 20); do
-  CATALOGUE_WINDOW="$(xdotool search --onlyvisible --name "^Software Catalogue$" 2>/dev/null | tail -n 1 || true)"
+  CATALOGUE_WINDOW="$(xdotool search --onlyvisible --pid "$CATALOGUE_PID" 2>/dev/null | tail -n 1 || true)"
   if [[ -n "$CATALOGUE_WINDOW" ]]; then break; fi
   sleep 1
 done
 test -n "${CATALOGUE_WINDOW:-}"
-test "$(xdotool getwindowpid "$CATALOGUE_WINDOW")" = "$CATALOGUE_PID"
 capture_screenshot artifacts/qa/screenshots/catalogue_store_1280x800.png
 kill "$CATALOGUE_PID" 2>/dev/null || true
 unset CATALOGUE_PID
 
-./target/release/slopos-settings >artifacts/qa/settings.log 2>&1 & SETTINGS_PID=$!
+./target/release/slopos-control-panels >artifacts/qa/control-panels.log 2>&1 & SETTINGS_PID=$!
 for _ in $(seq 1 20); do
-  SETTINGS_WINDOW="$(xdotool search --onlyvisible --name "^System Settings$" 2>/dev/null | tail -n 1 || true)"
+  SETTINGS_WINDOW="$(xdotool search --onlyvisible --pid "$SETTINGS_PID" 2>/dev/null | tail -n 1 || true)"
   if [[ -n "$SETTINGS_WINDOW" ]]; then break; fi
   sleep 1
 done
 test -n "${SETTINGS_WINDOW:-}"
-test "$(xdotool getwindowpid "$SETTINGS_WINDOW")" = "$SETTINGS_PID"
 capture_screenshot artifacts/qa/screenshots/system_settings_1280x800.png
 kill "$SETTINGS_PID" 2>/dev/null || true
 unset SETTINGS_PID
@@ -642,11 +640,6 @@ fi
 echo "[8/8] Product-contract sanity checks"
 ! grep -Eq 'slopos-compositor|share/wayland-sessions' install.sh
 ! grep -Eq 'smithay|wayland-client|wayland-server' Cargo.toml
-! grep -Fq 'create_stub_appimage' crates/slopos-catalogue/src/installer.rs
-grep -Fq 'eq_ignore_ascii_case(EMPTY_FILE_SHA256)' crates/slopos-catalogue/src/model.rs
-grep -Fq 'non_empty_metadata(&self.description)' crates/slopos-catalogue/src/model.rs
-grep -Fq 'valid_icon_name(&self.icon_name)' crates/slopos-catalogue/src/model.rs
-grep -Fq 'if !valid_id(&app.id)' crates/slopos-catalogue/src/installer.rs
 
 {
   printf 'source_commit=%s\n' "$SOURCE_COMMIT"

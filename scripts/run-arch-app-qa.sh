@@ -67,7 +67,7 @@ cleanup() {
     kill -KILL "$GAME_PID" 2>/dev/null || true
   fi
   wait "${GAME_PID:-}" 2>/dev/null || true
-  for process in chromium firefox firefox-esr pcmanfm xfce4-terminal mousepad ristretto slopos-session slopos-shell openbox Xvfb pulseaudio; do
+  for process in chromium firefox firefox-esr pcmanfm xfce4-terminal mousepad ristretto slopos-session slopos-topbar openbox Xvfb pulseaudio; do
     pkill -TERM -x "$process" 2>/dev/null || true
   done
   rm -f "$BROWSER_FIXTURE"

@@ -1,0 +1,634 @@
+//! Repository-level invariants that used to live in the retired GTK shell
+//! crate's tests. They read source and packaging files, so they keep the
+//! shipping tree honest without a display: no obsolete scope, native apps as
+//! the only defaults, real providers instead of invented state.
+//!
+//! Each test names the thing it protects. Do not weaken one to get a build
+//! green; if a file moved, point the test at its new home.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read(relative: &str) -> String {
+    let path = root().join(relative);
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// Every `.rs` file under `relative`, concatenated.
+fn rust_sources(relative: &str) -> String {
+    fn walk(dir: &Path, out: &mut String) {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                out.push_str(&fs::read_to_string(&path).unwrap_or_default());
+                out.push('\n');
+            }
+        }
+    }
+    let mut out = String::new();
+    walk(&root().join(relative), &mut out);
+    out
+}
+
+// ----- workspace and scope --------------------------------------------------
+
+#[test]
+fn workspace_has_no_gtk_crates_and_no_obsolete_scope() {
+    let cargo = read("Cargo.toml").to_ascii_lowercase();
+    assert!(cargo.contains("crates/slopos-session"));
+    // The GTK 3 programs were retired; nothing may bring them back.
+    for retired in [
+        "crates/slopos-shell",
+        "crates/slopos-settings",
+        "crates/slopos-catalogue",
+    ] {
+        assert!(
+            !cargo.contains(retired),
+            "retired crate returned: {retired}"
+        );
+        assert!(
+            !root().join(retired).exists(),
+            "retired crate directory returned: {retired}"
+        );
+    }
+    for obsolete in [
+        "slopos-compositor",
+        "slopos-vision",
+        "smithay",
+        "wlroots",
+        "xwayland",
+    ] {
+        assert!(
+            !cargo.contains(obsolete),
+            "obsolete scope returned: {obsolete}"
+        );
+    }
+    // No first-party crate links GTK.
+    for entry in fs::read_dir(root().join("crates")).unwrap().flatten() {
+        let manifest = entry.path().join("Cargo.toml");
+        if let Ok(text) = fs::read_to_string(&manifest) {
+            assert!(
+                !text.lines().any(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("gtk ") || line.starts_with("gtk=") || line.starts_with("gdk")
+                }),
+                "{} depends on GTK",
+                manifest.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn shipping_sources_do_not_reintroduce_wayland_or_vision() {
+    for source in [
+        read("install.sh"),
+        read("packaging/arch/PKGBUILD"),
+        read("packaging/debian/rules"),
+        read("packaging/vm/arch-install.sh"),
+    ] {
+        let lower = source.to_ascii_lowercase();
+        for obsolete in [
+            "smithay",
+            "wlroots",
+            "xwayland",
+            "slopos-compositor",
+            "slopos-vision",
+        ] {
+            assert!(
+                !lower.contains(obsolete),
+                "shipping source contains {obsolete}"
+            );
+        }
+    }
+}
+
+// ----- the native top bar ---------------------------------------------------
+
+#[test]
+fn search_hotkey_targets_the_existing_top_bar_instance() {
+    for openbox in [
+        read("assets/config/openbox/rc.xml"),
+        read("assets/config/openbox/rc-graphite.xml"),
+    ] {
+        assert!(openbox.contains("pkill -USR1 -x slopos-topbar"));
+        assert!(!openbox.contains("slopos-shell"));
+    }
+    let bar = read("crates/slopos-topbar/src/main.rs");
+    assert!(bar.contains("libc::SIGUSR1 => WANT_LAUNCHER"));
+    assert!(bar.contains("Refusing to start a second SLOPOS top bar"));
+}
+
+#[test]
+fn bar_battery_status_uses_the_shared_power_provider_without_sysfs_fallbacks() {
+    let status = read("crates/slopos-topbar/src/status.rs");
+    assert!(status.contains("PowerClient::connect()"));
+    assert!(status.contains("PowerEvent"));
+    let provider = read("crates/slopos-services/src/power.rs");
+    assert!(provider.contains("org.freedesktop.UPower"));
+    assert!(provider.contains("CanSuspend"));
+    assert!(!status.contains("/sys/class/power_supply"));
+}
+
+#[test]
+fn bar_blocks_on_x11_events_instead_of_polling() {
+    let windows = read("crates/slopos-topbar/src/windows.rs");
+    let workspaces = read("crates/slopos-topbar/src/workspaces.rs");
+    for source in [&windows, &workspaces] {
+        assert!(source.contains("wait_for_event"));
+        assert!(!source.contains("poll_for_event"));
+        assert!(!source.contains("query_pointer"));
+    }
+    let bar = read("crates/slopos-topbar/src/main.rs");
+    assert!(!bar.contains("pactl"));
+    assert!(!bar.contains("wpctl"));
+}
+
+#[test]
+fn bar_announces_the_global_menu_name_toolkit_apps_watch() {
+    let bar = read("crates/slopos-topbar/src/main.rs");
+    let toolkit = read("crates/slopos-ui/src/platform/global_menu.rs");
+    let name = "\"org.slopos.GlobalMenu\"";
+    assert!(bar.contains(&format!("GLOBAL_MENU_NAME: &str = {name}")));
+    assert!(toolkit.contains(&format!("SHELL_NAME: &str = {name}")));
+    // Toolkit apps advertise the same window properties the bar reads.
+    let host = read("crates/slopos-ui/src/platform/x11.rs");
+    let windows = read("crates/slopos-topbar/src/windows.rs");
+    for property in [
+        "_GTK_UNIQUE_BUS_NAME",
+        "_GTK_MENUBAR_OBJECT_PATH",
+        "_GTK_APPLICATION_OBJECT_PATH",
+    ] {
+        assert!(host.contains(property), "toolkit host lacks {property}");
+        assert!(windows.contains(property), "top bar lacks {property}");
+    }
+}
+
+#[test]
+fn settings_entry_points_open_native_control_panels_never_gtk() {
+    let bar = read("crates/slopos-topbar/src/main.rs");
+    let pins = read("crates/slopos-dock/src/pins.rs");
+    let desktop_menu = read("assets/config/openbox/menu.xml");
+    for (name, source) in [
+        ("top bar", &bar),
+        ("dock pins", &pins),
+        ("desktop menu", &desktop_menu),
+    ] {
+        for gtk in ["slopos-settings", "slopos-wallpaper", "pcmanfm"] {
+            assert!(!source.contains(gtk), "{name} still launches {gtk}");
+        }
+    }
+    assert!(bar.contains("const CONTROL_PANELS: &str = \"slopos-control-panels\";"));
+    assert!(desktop_menu.contains("slopos-control-panels --desktop"));
+    // The session paints the desktop itself; nothing shells out to feh.
+    let environment = read("crates/slopos-session/src/environment.rs");
+    assert!(environment.contains("set_root_background"));
+    assert!(!environment.contains("\"feh\""));
+}
+
+// ----- no invented state in the native panels -------------------------------
+
+#[test]
+fn control_panels_do_not_invent_devices_connections_or_inert_controls() {
+    let panels = rust_sources("apps/control-panels/src");
+    for fabricated in [
+        // Network.
+        "SLOPOS-Fast-5G",
+        "Home-Network-Guest",
+        "CoffeeShop_Free_WiFi",
+        "192.168.1.100",
+        "1000 Mbps Full Duplex",
+        // Sound, and the old command-line bypasses.
+        "Built-in Analog Stereo Speakers",
+        "Headphones / Line Out",
+        "Digital Output (HDMI / DisplayPort)",
+        "set-sink-volume",
+        "set-sink-mute",
+        "amixer",
+    ] {
+        assert!(
+            !panels.contains(fabricated),
+            "Control Panels fabricate or bypass state: {fabricated}"
+        );
+    }
+}
+
+#[test]
+fn software_never_ships_a_stub_installer() {
+    let software = rust_sources("apps/software/src");
+    assert!(!software.contains("create_stub_appimage"));
+}
+
+// ----- appearances, themes and packaging ------------------------------------
+
+#[test]
+fn gtk_is_configured_for_a_shell_owned_global_menubar() {
+    let settings = read("assets/config/gtk-3.0/settings.ini");
+    assert!(settings.contains("gtk-icon-theme-name = SLOPOS-Platinum"));
+    assert!(settings.contains("gtk-shell-shows-menubar = 1"));
+    assert!(settings.contains("gtk-shell-shows-app-menu = 0"));
+}
+
+#[test]
+fn slopos_freedesktop_icon_theme_covers_core_file_manager_vocabulary() {
+    let theme = root().join("themes/platinum/icon-theme");
+    assert!(theme.join("index.theme").is_file());
+    for relative in [
+        "scalable/places/folder.svg",
+        "scalable/places/user-home.svg",
+        "scalable/places/user-desktop.svg",
+        "scalable/places/computer.svg",
+        "scalable/mimetypes/text-x-generic.svg",
+        "scalable/devices/drive-harddisk.svg",
+        "scalable/status/user-trash.svg",
+        "scalable/actions/go-previous.svg",
+        "scalable/actions/go-next.svg",
+        "scalable/actions/go-up.svg",
+        "scalable/actions/go-home.svg",
+        "scalable/actions/view-refresh.svg",
+        "scalable/actions/edit-find.svg",
+    ] {
+        assert!(
+            theme.join(relative).is_file(),
+            "missing SLOPOS icon {relative}"
+        );
+    }
+    let index = read("themes/platinum/icon-theme/index.theme");
+    assert!(index.contains("Name=SLOPOS Platinum"));
+    assert!(index.contains("Context=Places"));
+    assert!(index.contains("Context=MimeTypes"));
+    assert!(index.contains("Context=Actions"));
+}
+
+#[test]
+fn appearances_are_complete_runtime_themes() {
+    // The GTK themes are for third-party GTK programs a person may run; the
+    // native toolkit reads the session's appearance instead.
+    let css = [
+        read("assets/config/gtk-3.0/gtk.css"),
+        read("assets/config/gtk-3.0/gtk-classic.css"),
+        read("assets/config/gtk-3.0/gtk-graphite.css"),
+        read("assets/config/gtk-3.0/gtk-oled.css"),
+    ];
+    let window_themes = [
+        read("themes/slopos-openbox/openbox-3/themerc"),
+        read("themes/slopos-openbox-classic/openbox-3/themerc"),
+        read("themes/slopos-openbox-graphite/openbox-3/themerc"),
+        read("themes/slopos-openbox-oled/openbox-3/themerc"),
+    ];
+    let classic_rc = read("assets/config/openbox/rc-classic.xml");
+    let dark_rc = read("assets/config/openbox/rc-graphite.xml");
+    let oled_rc = read("assets/config/openbox/rc-oled.xml");
+    let switcher = read("scripts/slopos-appearance");
+
+    for css in &css {
+        for selector in [
+            ".slopos-topbar",
+            "menubar > menuitem",
+            "menu menuitem",
+            "button",
+            "entry",
+            "scrollbar",
+        ] {
+            assert!(
+                css.contains(selector),
+                "appearance misses selector {selector}"
+            );
+        }
+    }
+    for theme in &window_themes {
+        assert!(theme.contains("window.active.title.bg"));
+    }
+    assert!(classic_rc.contains("slopos-openbox-classic"));
+    assert!(dark_rc.contains("slopos-openbox-graphite"));
+    assert!(oled_rc.contains("slopos-openbox-oled"));
+    assert!(switcher.contains("classic|platinum|graphite|oled|status"));
+    assert!(switcher.contains("gtk-theme-name = $gtk_theme"));
+    assert!(switcher.contains("legacy_gtk2"));
+    assert!(switcher.contains("gtkrc-2.0.legacy"));
+    assert!(switcher.contains("cp -f \"$legacy_gtk2\" \"$legacy_copy\""));
+    assert!(switcher.contains("SLOPOS_SESSION_MANAGED"));
+    assert!(switcher.contains("gtk-shell-shows-menubar = 1"));
+    assert!(switcher.contains("pkill -TERM -x slopos-topbar"));
+    assert!(switcher.contains("pkill -TERM -x openbox"));
+}
+
+#[test]
+fn platinum_controls_have_dense_classic_interaction_states() {
+    let css = read("assets/config/gtk-3.0/gtk.css");
+    for required in [
+        "border-radius: 0",
+        "button:active",
+        "button:focus",
+        "button:disabled",
+        "menu menuitem:hover",
+        "menubar > menuitem:hover",
+        "check:checked",
+        "radio:checked",
+        "entry:focus",
+        "row:selected",
+        ".slopos-alert-box",
+        ".slopos-control-panel",
+        "tooltip",
+    ] {
+        assert!(css.contains(required), "Platinum CSS misses {required}");
+    }
+}
+
+/// Whether a selector line styles a bare descendant `label` under a menu-bar
+/// item whose state can stay on while its dropdown is open (`:hover`,
+/// `:active`, `:focus` or `:selected`), such as `menubar > menuitem:hover label,`.
+/// A `:disabled` bar item cannot open its menu, so its rule is not flagged.
+fn ends_in_descendant_label(selector: &str) -> bool {
+    let trimmed = selector.trim_end_matches('{').trim_end_matches(',').trim();
+    let mut parts = trimmed.split_whitespace().rev();
+    let descendant = parts.next() == Some("label") && parts.next() != Some(">");
+    let open_state = ["hover", "active", "focus", "selected"]
+        .iter()
+        .any(|state| selector.contains(&format!("menuitem:{state}")));
+    descendant && open_state
+}
+
+/// A menu-bar rule that ends in a bare `label` (a descendant selector) also
+/// matches the labels of the open dropdown, because the title item stays
+/// `:active` while its menu is open. Each such rule must use `> label`.
+#[test]
+fn menu_bar_label_rules_use_the_child_combinator() {
+    for name in ["gtk.css", "gtk-classic.css"] {
+        let text = read(&format!("assets/config/gtk-3.0/{name}"));
+        for (number, line) in text.lines().enumerate() {
+            let selector = line.trim();
+            let starts_a_menu_bar_rule =
+                selector.starts_with("menubar") || selector.starts_with(".slopos-menu-bar");
+            if starts_a_menu_bar_rule && ends_in_descendant_label(selector) {
+                panic!(
+                    "{name}:{} uses a descendant label selector, which colours the dropdown: {selector}",
+                    number + 1
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_label_rule_check_flags_the_bad_selector_and_passes_the_good_one() {
+    assert!(ends_in_descendant_label("menubar > menuitem:hover label,"));
+    assert!(!ends_in_descendant_label(
+        "menubar > menuitem:hover > label,"
+    ));
+    assert!(!ends_in_descendant_label(
+        "menubar > menuitem:disabled label,"
+    ));
+}
+
+#[test]
+fn shipping_dependency_manifests_include_real_service_backends() {
+    for manifest in [
+        read("packaging/deps/arch.txt"),
+        read("packaging/deps/ubuntu.txt"),
+        read("packaging/iso/packages.x86_64"),
+        read("packaging/vm/arch-install.sh"),
+    ] {
+        // The services the native Control Panels and the bar talk to.
+        for required in ["pipewire-pulse", "bluez", "upower", "xfce4-power-manager"] {
+            assert!(
+                manifest.contains(required),
+                "shipping dependency set misses {required}"
+            );
+        }
+        assert!(manifest.contains("network-manager") || manifest.contains("networkmanager"));
+        // GTK donor apps that duplicate SLOPOS's own apps are not shipped.
+        let packages: Vec<&str> = manifest
+            .split(|c: char| c.is_whitespace() || c == '\\')
+            .collect();
+        for donor in [
+            "pcmanfm",
+            "ristretto",
+            "galculator",
+            "mpv",
+            "pavucontrol",
+            "blueman",
+            "arandr",
+            "lxappearance",
+            "xfce4-settings",
+            "network-manager-gnome",
+            "network-manager-applet",
+        ] {
+            assert!(!packages.contains(&donor), "{donor} is still shipped");
+        }
+    }
+}
+
+#[test]
+fn install_and_native_packages_ship_icons_and_both_appearances() {
+    for manifest in [
+        read("install.sh"),
+        read("packaging/arch/PKGBUILD"),
+        read("packaging/debian/rules"),
+    ] {
+        for required in [
+            "slopos-appearance",
+            "SLOPOS-Platinum",
+            "gtk-graphite.css",
+            "slopos-openbox-graphite",
+            "rc-graphite.xml",
+        ] {
+            assert!(manifest.contains(required), "package misses {required}");
+        }
+    }
+}
+
+#[test]
+fn session_reloads_appearance_without_reintroducing_display_stack_scope() {
+    let main = read("crates/slopos-session/src/main.rs");
+    let environment = read("crates/slopos-session/src/environment.rs");
+    assert!(environment.contains("pub fn appearance()"));
+    assert!(environment.contains("rc-graphite.xml"));
+    assert!(environment.contains("pub fn openbox_config()"));
+    // The session must not write other desktops' configuration files. It does
+    // read ~/.gtkrc-2.0 to include legacy GTK 2 settings in its managed config,
+    // so check that the legacy lookup stays read-only.
+    let legacy = environment
+        .split("fn legacy_gtk2_rc()")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .expect("legacy_gtk2_rc must exist");
+    assert!(legacy.contains(".is_file()"));
+    for writer in [
+        "fs::write",
+        "OpenOptions",
+        "File::create",
+        "create_dir",
+        "set_len",
+    ] {
+        assert!(
+            !legacy.contains(writer),
+            "the session must not write ~/.gtkrc-2.0 ({writer})"
+        );
+    }
+    assert!(!environment.contains("\"openbox\").join(\"rc.xml\")"));
+    for source in [main, environment] {
+        for obsolete in ["wayland", "smithay", "wlroots", "xwayland"] {
+            assert!(!source.to_ascii_lowercase().contains(obsolete));
+        }
+    }
+}
+
+#[test]
+fn browser_and_upstream_apps_remain_integrated_not_forked() {
+    let browser = read("scripts/start-slopos-browser");
+    let mimeapps = read("assets/config/mimeapps.list");
+    assert!(browser.contains("firefox"));
+    assert!(browser.contains("chromium"));
+    assert!(browser.contains("GDK_BACKEND=\"x11\""));
+    assert!(mimeapps.contains("text/html=slopos-browser.desktop"));
+    // Native SLOPOS apps are the only defaults for what they handle; no GTK
+    // donor app is listed as a fallback.
+    assert!(mimeapps.contains("image/png=slopos-image-viewer.desktop\n"));
+    assert!(mimeapps.contains("video/mp4=slopos-media.desktop\n"));
+    assert!(mimeapps.contains("inode/directory=slopos-files.desktop\n"));
+    for donor in ["ristretto", "mpv", "pcmanfm"] {
+        assert!(!mimeapps.contains(donor), "mimeapps still names {donor}");
+    }
+}
+
+#[test]
+fn custom_prefix_installation_forwards_all_desktop_resources() {
+    let installer = read("install.sh");
+    let launcher = read("scripts/start-slopos-i");
+    assert!(installer.contains("XSESSION_DIR"));
+    assert!(installer.contains("must be an absolute path"));
+    assert!(installer.contains("SLOPOS-Platinum"));
+    assert!(launcher.contains("SLOPOS_INSTALL_PREFIX"));
+    assert!(launcher.contains("SLOPOS_SHARE_DIR"));
+    assert!(launcher.contains("XDG_DATA_DIRS"));
+    assert!(launcher.contains("SLOPOS_APPEARANCE"));
+}
+
+// ----- release gates and session scripts ------------------------------------
+
+#[test]
+fn x11_resolution_and_accessibility_acceptance_remain_release_gates() {
+    let resolution = read("scripts/run-resolution-qa.sh");
+    let atspi = read("scripts/run-atspi-qa.sh");
+    assert!(resolution.contains("SLOPOS_RESOLUTION"));
+    assert!(resolution.contains("SLOPOS_SCALE"));
+    assert!(resolution.contains("RESOLUTION_QA_STATUS_0"));
+    assert!(atspi.contains("at-spi-bus-launcher --launch-immediately"));
+    assert!(atspi.contains("python3 scripts/qa-atspi.py --extended"));
+    assert!(atspi.contains("AT_SPI_SCREEN_READER_ORCA_STATUS_0"));
+}
+
+#[test]
+fn qa_gates_launch_native_apps_not_the_retired_gtk_ones() {
+    for script in [
+        "scripts/run-release-qa.sh",
+        "scripts/run-catalogue-qa.sh",
+        "scripts/run-settings-service-qa.sh",
+        "scripts/run-clean-install-qa.sh",
+        "scripts/run-docker-qa.sh",
+        "scripts/run-atspi-qa.sh",
+        "scripts/run-canonical-visual-qa.sh",
+    ] {
+        let text = read(script);
+        for retired in [
+            "target/release/slopos-settings",
+            "target/release/slopos-catalogue",
+            "target/release/slopos-shell",
+            "-p slopos-settings",
+            "-p slopos-catalogue",
+            "-p slopos-shell",
+        ] {
+            assert!(!text.contains(retired), "{script} still uses {retired}");
+        }
+    }
+    assert!(read("scripts/run-catalogue-qa.sh").contains("slopos-software"));
+    assert!(read("scripts/run-settings-service-qa.sh").contains("slopos-control-panels"));
+}
+
+#[test]
+fn openbox_contract_is_floating_x11_with_four_desktops() {
+    let rc = read("assets/config/openbox/rc.xml");
+    assert!(rc.contains("<name>slopos-openbox</name>"));
+    assert!(rc.contains("<number>4</number>"));
+    assert!(rc.contains("<top>26</top>"));
+    assert!(rc.contains("<bottom>0</bottom>"));
+    assert!(!rc.contains("Application Strip"));
+    assert!(rc.contains("ToggleMaximize"));
+}
+
+#[test]
+fn install_script_is_x11_only_and_installs_native_apps() {
+    let installer = read("install.sh");
+    assert!(installer.contains("slopos-session"));
+    assert!(installer.contains("slopos-topbar"));
+    assert!(!installer.contains("slopos-shell"));
+    assert!(installer.contains("slopos-software"));
+    assert!(installer.contains("slopos-control-panels"));
+    assert!(!installer.contains("slopos-catalogue"));
+    assert!(!installer.contains("slopos-settings"));
+    assert!(!installer.contains("slopos-compositor"));
+    assert!(!installer.contains("share/wayland-sessions"));
+}
+
+#[test]
+fn classic_session_has_a_real_desktop_object_manager() {
+    let start = read("scripts/start-slopos-i");
+    // The PCManFM desktop is opt-in; by default the session paints its own.
+    assert!(start.contains("[ \"${SLOPOS_DESKTOP_MANAGER:-native}\" = pcmanfm ]"));
+    assert!(start.contains("if ! legacy_desktop_wanted; then"));
+    assert!(start.contains("pcmanfm --profile=\"$SLOPOS_DESKTOP_PROFILE\" --desktop"));
+    assert!(start.contains("desktop-items-0.conf"));
+    assert!(start.contains("desktop_bg=\u{24}desktop_bg"));
+    assert!(start.contains("desktop_font=Liberation Sans 10"));
+    assert!(start.contains("show_wm_menu=1"));
+    assert!(start.contains("[slopos-home.desktop]"));
+    assert!(start.contains("[slopos-network.desktop]"));
+    assert!(start.contains("[slopos-documents.desktop]"));
+    assert!(start.contains("[slopos-trash.desktop]"));
+    assert!(start.contains("Name=$name"));
+    assert!(start.contains("\"My Home\""));
+    assert!(start.contains("\"Network\""));
+    assert!(start.contains("\"Documents\""));
+    assert!(start.contains("\"Trash\""));
+    assert!(start.contains("x=$right_x"));
+    assert!(start.contains("pcmanfm --profile=\"$SLOPOS_DESKTOP_PROFILE\" --desktop-off"));
+}
+
+#[test]
+fn wallpaper_updates_target_the_visible_desktop_surface() {
+    let wallpaper = read("scripts/slopos-wallpaper");
+    assert!(wallpaper.contains("SLOPOS_DESKTOP_PROFILE"));
+    assert!(wallpaper.contains("--set-wallpaper=\"$image_path\""));
+    assert!(wallpaper.contains("--wallpaper-mode=\"$pcm_mode\""));
+    assert!(wallpaper.contains("pgrep -x pcmanfm"));
+}
+
+#[test]
+fn docker_qa_does_not_ignore_required_screenshots() {
+    let qa = read("scripts/run-docker-qa.sh");
+    assert!(qa.contains("rm -f artifacts/qa/screenshots/*.png"));
+    assert!(qa.contains("capture_screenshot artifacts/qa/screenshots/clean_desktop_1280x800.png"));
+    assert!(!qa.contains("scrot -z artifacts/qa/screenshots/clean_desktop_1280x800.png || true"));
+    assert!(qa.contains("Visual acceptance remains a separate human/vision review gate"));
+}
+
+#[test]
+fn session_shares_one_dbus_session_bus_for_global_menus() {
+    let start = read("scripts/start-slopos-i");
+    let deps = read("packaging/deps/ubuntu.txt");
+    assert!(start.contains("export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\""));
+    assert!(start.contains("exec dbus-run-session -- \"$0\" \"$@\""));
+    assert!(deps.lines().any(|line| line == "dbus-user-session"));
+}

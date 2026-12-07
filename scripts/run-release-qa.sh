@@ -56,9 +56,9 @@ run_gate "Workspace Clippy" bash -c 'cargo clippy --workspace --all-targets --lo
 run_gate "Workspace tests" cargo test --workspace --locked
 
 run_gate "Clean installation and session startup" bash scripts/run-clean-install-qa.sh
-run_gate "Software Catalogue integrity and lifecycle" bash scripts/run-catalogue-qa.sh
+run_gate "Software window and catalogue integrity" bash scripts/run-catalogue-qa.sh
 run_gate "Virtual system-service integration" bash scripts/run-virtual-services-qa.sh
-run_gate "Settings delegated-service integration" bash scripts/run-settings-service-qa.sh
+run_gate "Control Panels" bash scripts/run-settings-service-qa.sh
 run_gate "Multi-monitor geometry" bash scripts/run-multimonitor-qa.sh
 run_gate "Resolution and scale coverage" bash scripts/run-resolution-qa.sh
 run_gate "Configuration recovery" bash scripts/run-recovery-qa.sh
