@@ -28,6 +28,7 @@ members = [
     "apps/screenshot",
     "apps/system-monitor",
     "apps/polkit-agent",
+    "apps/session-agents",
     "apps/system-information",
     "apps/archive-utility",
     "apps/help",
