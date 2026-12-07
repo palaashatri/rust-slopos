@@ -102,7 +102,7 @@ DOCK-AUTOHIDE, VOLUME-MIXER, REVIEW-37 and PR37-REVIEW-THREADS.
    ledger). Not yet verified on a display:
    the popovers, OSDs and bell under Xvfb or the VM, Wi-Fi and Bluetooth on real
    hardware, the volume keys, and Dock/menu/launcher parity. The brightness
-   watch still polls every 2 s (no event source yet).
+   watch waits on inotify for the backlight directory (`slopos-services` brightness watch); it does not poll.
 6. **Dock:** keyboard focus; applying `--autohide` to a running Dock (the CLI
    says it takes effect at the next start); a 4-pixel strip on an odd physical
    height at scale 2 leaves the last device row uncovered (the toolkit's

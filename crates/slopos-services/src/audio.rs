@@ -21,6 +21,16 @@ use tokio::{
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 const MUTATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// First wait before the audio watcher reconnects to a server that went away.
+const WATCH_RETRY_START: Duration = Duration::from_millis(250);
+/// Longest wait between reconnects: while no audio server runs, the watcher
+/// must not wake the shell every few seconds.
+const WATCH_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// The wait after `current` for the next reconnect attempt: doubles, capped.
+fn next_retry_delay(current: Duration) -> Duration {
+    (current * 2).min(WATCH_RETRY_MAX)
+}
 const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -561,7 +571,9 @@ impl AudioClient {
     }
 
     async fn watch_task(&self, sender: mpsc::Sender<Result<AudioSnapshot, AudioError>>) {
-        let mut retry_delay = Duration::from_millis(250);
+        let mut retry_delay = WATCH_RETRY_START;
+        // The shell hears about an outage once, not on every failed retry.
+        let mut reported_down = false;
         loop {
             if sender.is_closed() {
                 return;
@@ -577,15 +589,21 @@ impl AudioClient {
             let mut child = match child_result {
                 Ok(child) => child,
                 Err(error) => {
-                    if sender.send(Err(map_io_error(error))).await.is_err() {
-                        return;
+                    if !reported_down {
+                        reported_down = true;
+                        if sender.send(Err(map_io_error(error))).await.is_err() {
+                            return;
+                        }
                     }
                     tokio::time::sleep(retry_delay).await;
-                    retry_delay = (retry_delay * 2).min(Duration::from_secs(4));
+                    retry_delay = next_retry_delay(retry_delay);
                     continue;
                 }
             };
-            if sender.send(self.snapshot().await).await.is_err() {
+            let first = self.snapshot().await;
+            let report = first.is_ok() || !reported_down;
+            reported_down = first.is_err();
+            if report && sender.send(first).await.is_err() {
                 terminate_child(&mut child).await;
                 return;
             }
@@ -602,7 +620,8 @@ impl AudioClient {
                     }
                     line = lines.next_line() => match line {
                         Ok(Some(_)) => {
-                            retry_delay = Duration::from_millis(250);
+                            retry_delay = WATCH_RETRY_START;
+                            reported_down = false;
                             if sender.send(self.snapshot().await).await.is_err() {
                                 terminate_child(&mut child).await;
                                 return;
@@ -614,11 +633,14 @@ impl AudioClient {
                 }
             }
             terminate_child(&mut child).await;
-            if sender.send(Err(AudioError::Disconnected)).await.is_err() {
-                return;
+            if !reported_down {
+                reported_down = true;
+                if sender.send(Err(AudioError::Disconnected)).await.is_err() {
+                    return;
+                }
             }
             tokio::time::sleep(retry_delay).await;
-            retry_delay = (retry_delay * 2).min(Duration::from_secs(4));
+            retry_delay = next_retry_delay(retry_delay);
         }
     }
 }
@@ -953,6 +975,21 @@ fn parse_millipercent(value: &str) -> Result<u32, AudioError> {
 
 #[cfg(test)]
 mod tests {
+    use super::{next_retry_delay, WATCH_RETRY_MAX, WATCH_RETRY_START};
+
+    #[test]
+    fn reconnect_delay_doubles_then_stops_at_the_cap() {
+        let mut delay = WATCH_RETRY_START;
+        let mut seen = vec![delay];
+        for _ in 0..12 {
+            delay = next_retry_delay(delay);
+            seen.push(delay);
+        }
+        assert!(seen.windows(2).all(|pair| pair[1] >= pair[0]));
+        assert_eq!(delay, WATCH_RETRY_MAX);
+        assert_eq!(next_retry_delay(WATCH_RETRY_MAX), WATCH_RETRY_MAX);
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 

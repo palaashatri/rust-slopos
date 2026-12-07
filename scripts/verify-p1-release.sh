@@ -29,6 +29,11 @@ export CARGO_BUILD_JOBS=2
 export CARGO_INCREMENTAL=0
 export CARGO_PROFILE_DEV_DEBUG=0
 
+# A guest without GStreamer must fail the release gate, not skip the media
+# tests with NOT_RUN. SLOPOS_REQUIRE_WGPU_ADAPTER stays unset: a disposable
+# VM has no GPU, so the GPU path is recorded NOT_RUN there on purpose.
+export SLOPOS_REQUIRE_MEDIA_BACKEND=1
+
 bash scripts/run-release-qa.sh
 python3 scripts/p1_goal.py preflight
 
