@@ -2034,10 +2034,16 @@ pub fn disable_core_screen_saver() -> Result<ScreenSaverGuard, PlatformError> {
     Ok(ScreenSaverGuard { _connection: conn })
 }
 
-/// Whether a DPMS power level means the display is on. Anything else (standby,
-/// suspend, off) is a sleeping display.
-pub fn dpms_level_is_on(level: x11rb::protocol::dpms::DPMSMode) -> bool {
-    level == x11rb::protocol::dpms::DPMSMode::ON
+/// Whether input arriving `gap_ms` after the previous input means the display
+/// has just woken from DPMS sleep: DPMS is enabled and the idle gap reached its
+/// shortest non-zero timeout (standby, suspend or off). `timeouts_s` are the
+/// three DPMS timeouts in seconds; 0 means that level is disabled.
+pub fn display_woke(dpms_enabled: bool, timeouts_s: [u16; 3], gap_ms: u32) -> bool {
+    let shortest = timeouts_s.into_iter().filter(|&t| t > 0).min();
+    match shortest {
+        Some(timeout) if dpms_enabled => u64::from(gap_ms) >= u64::from(timeout) * 1000,
+        _ => false,
+    }
 }
 
 /// Repaint everything on the screen: map a window over the whole root, then
@@ -2066,27 +2072,66 @@ fn refresh_screen(conn: &RustConnection, screen_number: usize) -> Result<(), Pla
     Ok(())
 }
 
-/// Repaint the screen whenever the display wakes from DPMS standby, suspend or
-/// off. A server hands a waking display nothing: on some drivers (and in a VM)
-/// the scanout is blank after the wake, and a desktop that draws its own
-/// surfaces stays black until something damages each window. Blocks on the X
-/// event stream, so it costs nothing while the display sleeps or is on.
-/// Fails when the server has no DPMS extension.
+/// Repaint the screen when input arrives after the display slept in DPMS.
+/// A server hands a waking display nothing: on some drivers (and in a VM) the
+/// scanout is blank after the wake, and a desktop that draws its own surfaces
+/// stays black until something damages each window. The X server has no wake
+/// event (its DPMS has no `SelectInput`; the first version of this used it and
+/// got `BadRequest` in a VM), so this listens for raw XInput2 key, button and
+/// motion events on the root and compares each with the one before it. Only a
+/// gap of a second or more costs a round trip (to read the DPMS state and
+/// timeouts). It blocks on the X event stream, so it costs nothing while idle.
+/// A display forced off after a shorter idle time is not detected. Fails when
+/// the server has no DPMS or XInput2.
 pub fn watch_display_wake() -> Result<std::thread::JoinHandle<()>, PlatformError> {
-    use x11rb::protocol::dpms;
     use x11rb::protocol::dpms::ConnectionExt as _;
+    use x11rb::protocol::xinput::{self, ConnectionExt as _};
     let (conn, screen_number) = x11rb::connect(None)?;
-    conn.dpms_select_input(dpms::EventMask::INFO_NOTIFY)?
-        .check()?;
+    let root = conn.setup().roots[screen_number].root;
+    conn.dpms_get_timeouts()?.reply()?;
+    conn.xinput_xi_query_version(2, 0)?.reply()?;
+    let mask = xinput::XIEventMask::RAW_KEY_PRESS
+        | xinput::XIEventMask::RAW_BUTTON_PRESS
+        | xinput::XIEventMask::RAW_MOTION;
+    // Device 1 is XIAllMasterDevices.
+    conn.xinput_xi_select_events(
+        root,
+        &[xinput::EventMask {
+            deviceid: 1,
+            mask: vec![mask],
+        }],
+    )?
+    .check()?;
     let handle = std::thread::Builder::new()
         .name("slopos-display-wake".into())
         .spawn(move || {
+            let mut previous: Option<u32> = None;
             while let Ok(event) = conn.wait_for_event() {
-                if let XEvent::DpmsInfoNotify(info) = event {
-                    if dpms_level_is_on(info.power_level) {
-                        if let Err(error) = refresh_screen(&conn, screen_number) {
-                            log::warn!("could not repaint after the display woke: {error}");
-                        }
+                let time = match event {
+                    XEvent::XinputRawKeyPress(e) => e.time,
+                    XEvent::XinputRawButtonPress(e) => e.time,
+                    XEvent::XinputRawMotion(e) => e.time,
+                    _ => continue,
+                };
+                let gap = previous.map(|before| time.wrapping_sub(before));
+                previous = Some(time);
+                // Motion floods this; only an idle gap is worth a round trip.
+                let Some(gap) = gap.filter(|&gap| gap >= 1000) else {
+                    continue;
+                };
+                let timeouts = conn.dpms_get_timeouts().ok().and_then(|c| c.reply().ok());
+                let info = conn.dpms_info().ok().and_then(|c| c.reply().ok());
+                let (Some(timeouts), Some(info)) = (timeouts, info) else {
+                    continue;
+                };
+                let timeouts = [
+                    timeouts.standby_timeout,
+                    timeouts.suspend_timeout,
+                    timeouts.off_timeout,
+                ];
+                if display_woke(info.state, timeouts, gap) {
+                    if let Err(error) = refresh_screen(&conn, screen_number) {
+                        log::warn!("could not repaint after the display woke: {error}");
                     }
                 }
             }
@@ -2271,12 +2316,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_on_power_level_counts_as_awake() {
-        use x11rb::protocol::dpms::DPMSMode;
-        assert!(dpms_level_is_on(DPMSMode::ON));
-        assert!(!dpms_level_is_on(DPMSMode::STANDBY));
-        assert!(!dpms_level_is_on(DPMSMode::SUSPEND));
-        assert!(!dpms_level_is_on(DPMSMode::OFF));
+    fn input_after_an_idle_gap_that_reached_a_dpms_timeout_means_the_display_woke() {
+        // Standby, suspend and off all at 600 s, as the live session has them.
+        let t = [600, 600, 600];
+        assert!(display_woke(true, t, 600_000));
+        assert!(display_woke(true, t, 1_800_000));
+        assert!(!display_woke(true, t, 599_999));
+        assert!(!display_woke(true, t, 1_000));
+        // The shortest non-zero timeout counts; zero means that level is off.
+        assert!(display_woke(true, [0, 300, 600], 300_000));
+        assert!(!display_woke(true, [0, 0, 0], 10_000_000));
+        // DPMS disabled: the display never sleeps.
+        assert!(!display_woke(false, t, 10_000_000));
     }
 
     /// Live: the full-screen repaint window can be created, mapped and
