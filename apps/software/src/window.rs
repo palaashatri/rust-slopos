@@ -320,11 +320,11 @@ fn format_for(source: Source, machine: &sources::Machine) -> Option<Format> {
     }
 }
 
-/// The note under a source's results. AUR helpers share pacman's parser, but
-/// only `pacman -Ss` output was captured, so AUR keeps the unverified note.
+/// The note under a source's results. AUR helpers share pacman's parser;
+/// yay's output was captured but paru's was not, so AUR keeps its own note.
 fn results_caveat(source: Source, machine: &sources::Machine) -> Option<&'static str> {
     if source == Source::Aur {
-        return Some(backends::UNVERIFIED_CAVEAT);
+        return Some(backends::AUR_CAVEAT);
     }
     format_for(source, machine).and_then(Format::caveat)
 }
@@ -4024,7 +4024,7 @@ mod tests {
     }
 
     #[test]
-    fn aur_results_keep_the_unverified_note_but_pacman_results_do_not() {
+    fn aur_results_keep_a_yay_only_note_but_pacman_results_do_not() {
         let arch = sources::Machine {
             family: Some(sources::Family::Pacman),
             arch_linux: true,
@@ -4032,7 +4032,7 @@ mod tests {
         assert_eq!(results_caveat(Source::Native, &arch), None);
         assert_eq!(
             results_caveat(Source::Aur, &arch),
-            Some(backends::UNVERIFIED_CAVEAT)
+            Some(backends::AUR_CAVEAT)
         );
         let fedora = sources::Machine {
             family: Some(sources::Family::Dnf),

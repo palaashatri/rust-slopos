@@ -1,0 +1,2 @@
+aur/zen-browser-bin 1.25.1b-1 (+346 7.53) [1d18h] 
+    Official package for Zen, a privacy-focused, feature packed Firefox-based web browser
