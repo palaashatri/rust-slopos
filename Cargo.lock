@@ -3777,6 +3777,7 @@ dependencies = [
  "accesskit",
  "env_logger",
  "image",
+ "moxcms",
  "slopos-ui",
  "tempfile",
  "thiserror 1.0.69",
