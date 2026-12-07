@@ -31,6 +31,11 @@
     <keybind key="W-Right"><action name="DesktopRight"><wrap>yes</wrap></action></keybind>
     <keybind key="Print"><action name="Execute"><command>slopos-screenshot --mode screen --take</command></action></keybind>
     <keybind key="S-Print"><action name="Execute"><command>slopos-screenshot --mode region --take</command></action></keybind>
+    <keybind key="XF86AudioRaiseVolume"><action name="Execute"><command>slopos-topbar --media-key volume-up</command></action></keybind>
+    <keybind key="XF86AudioLowerVolume"><action name="Execute"><command>slopos-topbar --media-key volume-down</command></action></keybind>
+    <keybind key="XF86AudioMute"><action name="Execute"><command>slopos-topbar --media-key mute</command></action></keybind>
+    <keybind key="XF86MonBrightnessUp"><action name="Execute"><command>slopos-topbar --media-key brightness-up</command></action></keybind>
+    <keybind key="XF86MonBrightnessDown"><action name="Execute"><command>slopos-topbar --media-key brightness-down</command></action></keybind>
   </keyboard>
   <mouse>
     <dragThreshold>8</dragThreshold>

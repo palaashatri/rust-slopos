@@ -12,6 +12,7 @@ mod desktop_files;
 mod history;
 mod launcher;
 // Pure AppMenu model and registrar; phase 2 wires them to D-Bus and X11.
+mod media_keys;
 #[allow(dead_code)]
 mod menu_registrar;
 #[allow(dead_code)]
@@ -2215,6 +2216,22 @@ impl App for TopBar {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // `--media-key <action>` is the volume/brightness key helper Openbox runs.
+    // It changes the level and exits; the running bar shows the OSD.
+    match media_keys::parse_args(std::env::args()) {
+        media_keys::Request::None => {}
+        media_keys::Request::Run(action) => match media_keys::run(action) {
+            Ok(()) => return,
+            Err(error) => {
+                eprintln!("slopos-topbar: {error}");
+                std::process::exit(1);
+            }
+        },
+        media_keys::Request::Invalid(message) => {
+            eprintln!("slopos-topbar: {message}");
+            std::process::exit(2);
+        }
+    }
     let screen = platform::x11::screen_size().unwrap_or((1280, 800));
     let slot: WakeSlot = Arc::new(Mutex::new(None));
     if another_bar_is_running() {
