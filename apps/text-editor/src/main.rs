@@ -687,6 +687,19 @@ impl TextEditorApp {
         }
     }
 
+    /// Tell the desktop input method whether the document wants text input and
+    /// where its caret is. A question or the file chooser on top owns the
+    /// keys, so the document asks for none while one is open.
+    fn sync_input_method(&mut self, control: &mut Control) {
+        let covered = self.dialog.is_some() || self.chooser.is_some();
+        let focused = self.area.focused;
+        if covered {
+            self.area.focused = false;
+        }
+        self.area.sync_input_method(self.document.text(), control);
+        self.area.focused = focused;
+    }
+
     fn apply(&mut self, edit: TextEdit, caret_before: usize) {
         if let Err(error) = self.document.apply(&edit, caret_before) {
             // The area's caret moved with its edit: put it back.
@@ -856,6 +869,7 @@ impl App for TextEditorApp {
             _ => changed = self.handle(event, control),
         }
         self.refresh_menus();
+        self.sync_input_method(control);
         if changed {
             control.set_title(&self.window_title());
             control.request_redraw();
@@ -974,6 +988,59 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the worker finishes");
         app.handle_done(done, control);
+    }
+
+    fn ime(event: slopos_ui::input_method::InputMethodEvent) -> Event {
+        Event::InputMethod(event)
+    }
+
+    #[test]
+    fn the_document_asks_for_text_input_and_reports_its_caret() {
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        app.event(&Event::Wake, &mut control);
+        assert_eq!(control.text_input_request(), Some(true));
+        assert!(control.input_cursor_request().is_some());
+    }
+
+    #[test]
+    fn composed_text_reaches_the_document_only_on_commit_and_undoes_as_one_edit() {
+        use slopos_ui::input_method::InputMethodEvent::{Commit, Preedit};
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        type_text(&mut app, &mut control, "ab");
+        app.event(
+            &ime(Preedit {
+                text: "かな".into(),
+                cursor: 3,
+            }),
+            &mut control,
+        );
+        assert_eq!(app.document.text(), "ab");
+        assert_eq!(app.area.preedit(), Some(("かな", 3)));
+        app.event(&ime(Commit("仮名".into())), &mut control);
+        assert_eq!(app.document.text(), "ab仮名");
+        assert_eq!(app.area.preedit(), None);
+        // Undo goes through the document's own history, as for typed text
+        // (which may merge with the typing before it).
+        app.event(&press(Key::Character('z'), ctrl()), &mut control);
+        assert!(!app.document.text().contains("仮名"));
+    }
+
+    #[test]
+    fn a_question_on_top_withdraws_the_text_input_request() {
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        app.event(&Event::Wake, &mut control);
+        assert_eq!(control.text_input_request(), Some(true));
+        app.dialog = Some((
+            Dialog::new(DIALOG_ID, "Question", "Really?", &["OK"]),
+            Ask::Find,
+        ));
+        let mut control = Control::default();
+        app.event(&Event::Wake, &mut control);
+        assert_eq!(control.text_input_request(), Some(false));
+        assert!(app.area.focused, "the document keeps its focus underneath");
     }
 
     #[test]
