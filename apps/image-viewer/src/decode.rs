@@ -25,6 +25,7 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::colour::{to_srgb, Colour};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use slopos_ui::image::Image;
 
@@ -84,6 +85,8 @@ pub struct Decoded {
     pub height: u32,
     /// Whether EXIF orientation changed the stored pixels.
     pub reoriented: bool,
+    /// What was done about an embedded colour profile.
+    pub colour: Colour,
     /// Bytes the decoded pixels occupy (for cache accounting).
     pub bytes: usize,
 }
@@ -205,6 +208,7 @@ fn decode_cow(
             width,
             height,
             reoriented: false,
+            colour: Colour::Untagged,
             bytes: width as usize * height as usize * 4,
         });
     }
@@ -241,10 +245,17 @@ fn decode_cow(
     if cancelled() {
         return Err(DecodeError::Cancelled);
     }
+    // Read before the decoder is consumed. A profile that cannot be read is
+    // the same as none: the picture is shown as stored.
+    let profile = decoder.icc_profile().ok().flatten();
     let mut image =
         DynamicImage::from_decoder(decoder).map_err(|error| classify(error, width, height))?;
     // The decoder is gone; an owned copy of the file is no longer needed.
     drop(data);
+    let colour = match profile {
+        Some(profile) => to_srgb(&mut image, &profile, cancelled).ok_or(DecodeError::Cancelled)?,
+        None => Colour::Untagged,
+    };
     let reoriented = orientation != image::metadata::Orientation::NoTransforms;
     image.apply_orientation(orientation);
     let (width, height) = (image.width(), image.height());
@@ -256,6 +267,7 @@ fn decode_cow(
         width,
         height,
         reoriented,
+        colour,
         bytes: width as usize * height as usize * 4,
     })
 }
@@ -553,6 +565,43 @@ pub(crate) mod tests {
         out.extend(chunk(b"eXIf", &exif));
         out.extend_from_slice(&png[idat..]);
         out
+    }
+
+    /// A 4 x 4 PNG of `pixel`, tagged with `profile` when one is given.
+    fn png_with_profile(pixel: [u8; 3], profile: Option<Vec<u8>>) -> Vec<u8> {
+        use image::ImageEncoder;
+        let rgb = image::RgbImage::from_fn(4, 4, |_, _| image::Rgb(pixel));
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+        if let Some(profile) = profile {
+            encoder
+                .set_icc_profile(profile)
+                .expect("PNG carries a profile");
+        }
+        encoder
+            .write_image(rgb.as_raw(), 4, 4, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn an_embedded_profile_is_applied_and_an_untagged_picture_is_not() {
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let tagged = decode_bytes(&png_with_profile([180, 120, 100], Some(p3))).unwrap();
+        assert_eq!(tagged.colour, Colour::Converted);
+        let pixel = tagged.image.data()[..4].to_vec();
+        assert!(pixel[0] > 180 && pixel[1] < 120, "{pixel:?}");
+        let plain = decode_bytes(&png_with_profile([180, 120, 100], None)).unwrap();
+        assert_eq!(plain.colour, Colour::Untagged);
+        assert_eq!(&plain.image.data()[..4], &[180, 120, 100, 255]);
+    }
+
+    #[test]
+    fn a_broken_embedded_profile_leaves_the_picture_as_stored_and_says_so() {
+        let bytes = png_with_profile([180, 120, 100], Some(b"junk junk junk".to_vec()));
+        let decoded = decode_bytes(&bytes).unwrap();
+        assert!(matches!(decoded.colour, Colour::NotApplied(_)));
+        assert_eq!(&decoded.image.data()[..4], &[180, 120, 100, 255]);
     }
 
     #[test]

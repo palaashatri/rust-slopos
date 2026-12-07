@@ -12,6 +12,7 @@ env_logger = { workspace = true }
 thiserror = { workspace = true }
 # Decoders limited to the formats the viewer advertises (IMAGE-01).
 image = { workspace = true, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff"] }
+moxcms = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

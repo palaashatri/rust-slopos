@@ -6,6 +6,7 @@
 //! images stay in a byte-budgeted cache and the next image in the folder is
 //! decoded ahead of time, so stepping through a folder is quick.
 
+mod colour;
 mod decode;
 
 use std::path::{Path, PathBuf};
@@ -430,7 +431,7 @@ impl ImageViewerApp {
             position.push_str(" — folder listing stopped early, only part of it is listed");
         }
         self.status = format!(
-            "{name} — {} × {} {}{} — {:.0}%{position}",
+            "{name} — {} × {} {}{}{} — {:.0}%{position}",
             image.width,
             image.height,
             image.format,
@@ -439,6 +440,7 @@ impl ImageViewerApp {
             } else {
                 ""
             },
+            colour_note(image.colour),
             self.viewport.zoom() * 100.0
         );
     }
@@ -745,6 +747,16 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// What the status line says about the picture's colour profile. A picture
+/// with no profile, or one converted to sRGB, needs no remark.
+fn colour_note(colour: colour::Colour) -> String {
+    match colour {
+        colour::Colour::Untagged => String::new(),
+        colour::Colour::Converted => " (colour profile applied)".to_owned(),
+        colour::Colour::NotApplied(why) => format!(" (shown as stored: {why})"),
+    }
 }
 
 impl App for ImageViewerApp {
