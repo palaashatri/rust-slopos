@@ -3744,10 +3744,12 @@ dependencies = [
  "ruzstd",
  "slopos-core",
  "slopos-fileops",
+ "slopos-services",
  "slopos-ui",
  "tar",
  "tempfile",
  "thiserror 1.0.69",
+ "tokio",
  "zeroize",
  "zip",
 ]

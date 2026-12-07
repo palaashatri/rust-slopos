@@ -183,7 +183,9 @@ revive the historical compositor during P1.
 `apps/files` (PR #35's model plus the FILES-02 operations, Trash and
 menus on the shared `slopos-ui::controls::list::ListView`) is the Files
 baseline. **Do not start Files from scratch.** Remaining work extends it:
-removable-volume mount and eject, and installed-package VM acceptance. Follow
+real-device VM acceptance of the removable-device mount and eject in
+`apps/files/src/devices.rs` (headless tests only so far), and installed-package
+VM acceptance. Follow
 [docs/p1-files-live-qa.md](docs/p1-files-live-qa.md) for required VM
 interaction and screenshot evidence; do not call Files shipped until those
 and the full P1 file operations pass. Preserve the PCManFM donor until

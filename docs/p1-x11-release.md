@@ -90,7 +90,7 @@ DOCK-AUTOHIDE, VOLUME-MIXER, REVIEW-37 and PR37-REVIEW-THREADS.
 **Pending, by P1 item**
 
 1. **Files:** pagination over 8192 rows, drag and drop, icon view,
-   thumbnails, properties and removable volumes. None is in this PR.
+   thumbnails, properties and removable volumes. None is in this PR. (Removable-device mount, unmount and eject have since landed in `apps/files/src/devices.rs`; see the ledger.)
 2. **Image Viewer:** still the PNG/SVG proof slice (item 3 above).
 3. **Software:** no trusted catalogue or publisher key is shipped
    (`SOFTWARE-SHIPPED-CATALOGUE`, MISSING).

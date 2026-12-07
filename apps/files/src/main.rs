@@ -6,6 +6,7 @@
 //! transactional ones in `ops.rs` and `trash.rs`.
 
 mod archive;
+mod devices;
 mod dnd;
 mod model;
 mod network;
@@ -95,6 +96,9 @@ enum Command {
     Up,
     Home,
     GoTrash,
+    MountVolume,
+    UnmountVolume,
+    EjectVolume,
     Restore,
     EmptyTrash,
     Compress,
@@ -123,6 +127,10 @@ const FILE_MENU: MenuSpec = &[
         Some(Command::DeletePermanently),
     ),
     ("Properties…", Some("Alt+Enter"), Some(Command::Properties)),
+    ("", None, None),
+    ("Mount", None, Some(Command::MountVolume)),
+    ("Unmount", None, Some(Command::UnmountVolume)),
+    ("Eject", None, Some(Command::EjectVolume)),
     ("", None, None),
     ("Close Window", Some("Ctrl+W"), Some(Command::Close)),
 ];
@@ -218,11 +226,21 @@ struct Place {
     path: Option<PathBuf>,
     /// A status row that says removable volumes can't be listed.
     unavailable: bool,
+    /// The removable device this row stands for (it may not be mounted, in
+    /// which case `path` is `None`).
+    device: Option<devices::Device>,
 }
 
 /// Home, the standard folders that exist, the whole computer, the removable
 /// volumes (or a row saying they are unavailable) and the Trash.
-fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Place> {
+///
+/// `devices` is UDisks2's list (mounted or not, with actions); when it is not
+/// available the mounted volumes from the mount table are listed instead.
+fn places(
+    home: Option<&Path>,
+    removable: Option<&[volumes::Volume]>,
+    devices: Option<&[devices::Device]>,
+) -> Vec<Place> {
     let mut places = Vec::new();
     // Places are compared with the (normalized) current folder, so the home
     // place must be normalized the same way.
@@ -232,6 +250,7 @@ fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Pla
             icon: "user-home",
             path: Some(home.to_path_buf()),
             unavailable: false,
+            device: None,
         });
         for (folder, icon) in [
             ("Desktop", "user-desktop"),
@@ -248,6 +267,7 @@ fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Pla
                     icon,
                     path: Some(path),
                     unavailable: false,
+                    device: None,
                 });
             }
         }
@@ -257,8 +277,20 @@ fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Pla
         icon: "computer",
         path: Some(PathBuf::from("/")),
         unavailable: false,
+        device: None,
     });
     match removable {
+        _ if devices.is_some_and(|list| !list.is_empty()) => {
+            for device in devices.unwrap_or_default() {
+                places.push(Place {
+                    name: device.label.clone(),
+                    icon: "drive-removable-media",
+                    path: device.mount.clone(),
+                    unavailable: false,
+                    device: Some(device.clone()),
+                });
+            }
+        }
         Some(volumes) if !volumes.is_empty() => {
             for volume in volumes {
                 places.push(Place {
@@ -266,6 +298,7 @@ fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Pla
                     icon: "drive-removable-media",
                     path: Some(volume.mount.clone()),
                     unavailable: false,
+                    device: None,
                 });
             }
         }
@@ -274,6 +307,7 @@ fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Pla
             icon: "drive-removable-media",
             path: None,
             unavailable: true,
+            device: None,
         }),
     }
     places.push(Place {
@@ -281,6 +315,7 @@ fn places(home: Option<&Path>, removable: Option<&[volumes::Volume]>) -> Vec<Pla
         icon: "user-trash",
         path: None,
         unavailable: false,
+        device: None,
     });
     places
 }
@@ -392,6 +427,11 @@ pub struct FilesApp {
     icon_view: bool,
     drag: Option<Drag>,
     volumes: Option<Vec<volumes::Volume>>,
+    /// UDisks2's removable devices, or `None` when it can't be reached.
+    devices: Option<Vec<devices::Device>>,
+    device_service: Option<devices::Service>,
+    /// The device a sidebar context menu was opened for, while it is open.
+    menu_device: Option<devices::Device>,
     thumbs: thumbs::Cache,
     thumb_worker: Option<thumbs::ThumbWorker>,
     /// Thumbnails requested and not yet back, with the file's modification time.
@@ -555,6 +595,7 @@ impl FilesApp {
         let places = places(
             std::env::var_os("HOME").map(PathBuf::from).as_deref(),
             volumes.as_deref(),
+            None,
         );
         let mut sidebar = ListView::new(PLACES_ID, "Places", 22);
         sidebar.set_len(places.len());
@@ -593,6 +634,14 @@ impl FilesApp {
             icon_view: false,
             drag: None,
             volumes,
+            devices: None,
+            // Tests drive the service by hand; a real one would race them.
+            device_service: if cfg!(test) {
+                None
+            } else {
+                devices::Service::spawn(slot.clone()).ok()
+            },
+            menu_device: None,
             thumbs: thumbs::Cache::new(thumbs::CACHE_ENTRIES, thumbs::CACHE_BYTES),
             thumb_worker: thumbs::ThumbWorker::spawn(slot.clone()).ok(),
             thumb_inflight: HashMap::new(),
@@ -761,6 +810,9 @@ impl FilesApp {
                     | Command::Up
                     | Command::Home
                     | Command::GoTrash
+                    | Command::MountVolume
+                    | Command::UnmountVolume
+                    | Command::EjectVolume
             )
         {
             // A network listing is read-only: no file operations.
@@ -784,6 +836,15 @@ impl FilesApp {
             Command::Back => self.in_trash || self.state.back_target().is_some(),
             Command::Forward => !self.in_trash && self.state.forward_target().is_some(),
             Command::Up => !self.in_trash && self.state.parent().is_some(),
+            Command::MountVolume => self
+                .volume_target()
+                .is_some_and(|device| device.mount.is_none()),
+            Command::UnmountVolume => self
+                .volume_target()
+                .is_some_and(|device| device.mount.is_some() && !busy),
+            Command::EjectVolume => self
+                .volume_target()
+                .is_some_and(|device| device.ejectable && !busy),
             Command::EmptyTrash => !busy,
             Command::SelectAll => !self.rows.is_empty(),
             Command::Compress | Command::CompressTarGz => selected && !self.in_trash && !busy,
@@ -1175,6 +1236,16 @@ impl FilesApp {
 
     /// Open sidebar place `index`.
     fn go_place(&mut self, index: usize) {
+        // An unmounted removable device is mounted; the folder opens when the
+        // mount comes back.
+        if let Some(device) = self
+            .places
+            .get(index)
+            .filter(|place| place.path.is_none())
+            .and_then(|place| place.device.clone())
+        {
+            return self.volume_action(devices::Action::Mount, device);
+        }
         match self.places.get(index).map(|place| place.path.clone()) {
             Some(Some(path)) if self.in_trash || path != self.state.current => {
                 self.request(path, Navigation::New)
@@ -1527,6 +1598,16 @@ impl FilesApp {
                 None => self.set_status("HOME is not set."),
             },
             Command::GoTrash => self.go_trash(),
+            Command::MountVolume | Command::UnmountVolume | Command::EjectVolume => {
+                let action = match command {
+                    Command::MountVolume => devices::Action::Mount,
+                    Command::UnmountVolume => devices::Action::Unmount,
+                    _ => devices::Action::Eject,
+                };
+                if let Some(device) = self.volume_target() {
+                    self.volume_action(action, device);
+                }
+            }
             Command::Restore => {
                 let items = self
                     .selected_rows()
@@ -1632,6 +1713,7 @@ impl FilesApp {
     }
 
     fn open_context_menu(&mut self, x: i32, y: i32) {
+        self.menu_device = None;
         let spec: Vec<(&str, Option<Command>)> = if self.in_trash {
             vec![
                 ("Restore", Some(Command::Restore)),
@@ -1990,10 +2072,108 @@ impl FilesApp {
         }
     }
 
+    /// The device the volume commands act on: the one a context menu was
+    /// opened for, else the one highlighted in the sidebar.
+    fn volume_target(&self) -> Option<devices::Device> {
+        self.menu_device.clone().or_else(|| {
+            let index = self.sidebar.cursor()?;
+            self.sidebar
+                .selection()
+                .contains(&index)
+                .then(|| self.places.get(index)?.device.clone())
+                .flatten()
+        })
+    }
+
+    fn open_volume_menu(&mut self, device: devices::Device, x: i32, y: i32) {
+        self.menu_device = Some(device);
+        let spec = [
+            ("Mount", Command::MountVolume),
+            ("Unmount", Command::UnmountVolume),
+            ("Eject", Command::EjectVolume),
+        ];
+        self.context.items = spec
+            .iter()
+            .map(|(label, command)| MenuItem::new(label).enabled(self.enabled(*command)))
+            .collect();
+        self.context_commands = spec.iter().map(|(_, command)| Some(*command)).collect();
+        self.context.open_at(x, y, self.window);
+    }
+
+    /// Ask the device worker to mount, unmount or eject `device`.
+    fn volume_action(&mut self, action: devices::Action, device: devices::Device) {
+        if action != devices::Action::Mount && self.running.is_some() {
+            return self.set_status(format!(
+                "Wait for the running operation to finish before you {} {}.",
+                action.verb(),
+                device.label
+            ));
+        }
+        // A folder inside the volume would keep it busy: leave first.
+        if action != devices::Action::Mount
+            && device
+                .mount
+                .as_ref()
+                .is_some_and(|mount| !self.in_trash && self.state.current.starts_with(mount))
+        {
+            if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+                self.request(home, Navigation::New);
+            }
+        }
+        let Some(service) = &self.device_service else {
+            return self.set_status("Removable devices are unavailable.");
+        };
+        let verb = match action {
+            devices::Action::Mount => "Mounting",
+            devices::Action::Unmount => "Unmounting",
+            devices::Action::Eject => "Ejecting",
+        };
+        let label = device.label.clone();
+        if service.request(action, device) {
+            self.set_status(format!("{verb} {label}…"));
+        } else {
+            self.set_status("Removable devices are unavailable.");
+        }
+    }
+
+    fn apply_device_answer(&mut self, answer: devices::Answer) {
+        match answer {
+            devices::Answer::Devices(list) => {
+                self.devices = list.ok();
+                self.reload_volumes();
+            }
+            devices::Answer::Done {
+                action,
+                label,
+                result: Ok(path),
+            } => match action {
+                devices::Action::Mount => {
+                    if let Some(path) = path {
+                        self.request(path, Navigation::New);
+                    }
+                    self.set_status(format!("Mounted {label}."));
+                }
+                devices::Action::Unmount => self.set_status(format!("Unmounted {label}.")),
+                devices::Action::Eject => {
+                    self.set_status(format!("{label} can be removed safely."))
+                }
+            },
+            devices::Answer::Done {
+                action,
+                label,
+                result: Err(error),
+            } => self.message(&format!("Can't {} {label}", action.verb()), &error),
+        }
+    }
+
     fn reload_volumes(&mut self) {
         self.volumes = volumes::current();
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        self.places = places(home.as_deref(), self.volumes.as_deref());
+        self.places = places(
+            home.as_deref(),
+            self.volumes.as_deref(),
+            self.devices.as_deref(),
+        );
         self.sidebar.set_len(self.places.len());
     }
 
@@ -2056,6 +2236,15 @@ impl FilesApp {
                 }
                 changed = true;
             }
+        }
+        let device_answers: Vec<devices::Answer> = self
+            .device_service
+            .as_ref()
+            .map(|service| service.results.try_iter().collect())
+            .unwrap_or_default();
+        for answer in device_answers {
+            self.apply_device_answer(answer);
+            changed = true;
         }
         while let Ok(answer) = self.lister.results.try_recv() {
             self.apply_network(answer);
@@ -2163,6 +2352,9 @@ impl FilesApp {
                 if let Some(Some(command)) = self.context_commands.get(index).copied() {
                     self.run(command, control);
                 }
+            }
+            if !self.context.is_open() {
+                self.menu_device = None;
             }
             return;
         }
@@ -2289,6 +2481,15 @@ impl FilesApp {
             ListOutcome::SelectionChanged | ListOutcome::Activated(_) => {
                 if let Some(index) = self.sidebar.cursor() {
                     self.go_place(index);
+                }
+                return;
+            }
+            ListOutcome::ContextMenu { index, x, y } => {
+                if let Some(device) = index
+                    .and_then(|index| self.places.get(index))
+                    .and_then(|place| place.device.clone())
+                {
+                    self.open_volume_menu(device, x, y);
                 }
                 return;
             }
@@ -2956,7 +3157,7 @@ mod tests {
         app.initial_snapshot().unwrap();
         // No volume is mounted: the unavailable row and Trash both have no path.
         app.volumes = None;
-        app.places = places(None, None);
+        app.places = places(None, None, None);
         app.sidebar.set_len(app.places.len());
         app.in_trash = true;
         app.refresh_controls();
@@ -3365,21 +3566,222 @@ mod tests {
 
     #[test]
     fn removable_volumes_are_listed_or_shown_as_unavailable() {
-        let none = places(None, None);
+        let none = places(None, None, None);
         let row = none.iter().find(|place| place.unavailable).unwrap();
         assert_eq!(row.name, "Removable: unavailable");
         assert!(row.path.is_none());
-        let empty = places(None, Some(&[]));
+        let empty = places(None, Some(&[]), None);
         assert!(empty.iter().any(|place| place.unavailable));
         let volume = volumes::Volume {
             mount: PathBuf::from("/media/alice/USB"),
             label: "USB".into(),
             fs_type: "vfat".into(),
         };
-        let mounted = places(None, Some(std::slice::from_ref(&volume)));
+        let mounted = places(None, Some(std::slice::from_ref(&volume)), None);
         assert!(mounted.iter().any(|place| place.name == "USB"
             && place.path.as_deref() == Some(Path::new("/media/alice/USB"))));
         assert!(!mounted.iter().any(|place| place.unavailable));
+    }
+
+    fn usb(mount: Option<&str>, ejectable: bool) -> devices::Device {
+        devices::Device {
+            block: slopos_core::ipc::IpcObjectPath::new(
+                "/org/freedesktop/UDisks2/block_devices/sdb1",
+            )
+            .unwrap(),
+            drive: Some(
+                slopos_core::ipc::IpcObjectPath::new("/org/freedesktop/UDisks2/drives/usb")
+                    .unwrap(),
+            ),
+            label: "Photos".into(),
+            fs_type: "vfat".into(),
+            mount: mount.map(PathBuf::from),
+            ejectable,
+        }
+    }
+
+    /// An app whose device worker is replaced by one the test drives.
+    fn app_with_devices(
+        list: Vec<devices::Device>,
+    ) -> (
+        FilesApp,
+        std::sync::mpsc::Sender<devices::Answer>,
+        tokio::sync::mpsc::UnboundedReceiver<(devices::Action, devices::Device)>,
+        tempfile::TempDir,
+    ) {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let (service, answers, queued) = devices::Service::for_test();
+        app.device_service = Some(service);
+        answers.send(devices::Answer::Devices(Ok(list))).unwrap();
+        assert!(app.poll_workers());
+        (app, answers, queued, dir)
+    }
+
+    fn device_place(app: &FilesApp) -> usize {
+        app.places
+            .iter()
+            .position(|place| place.device.is_some())
+            .expect("the device is listed")
+    }
+
+    #[test]
+    fn removable_devices_are_listed_mounted_or_not() {
+        let unmounted = usb(None, true);
+        let list = places(None, None, Some(std::slice::from_ref(&unmounted)));
+        let row = list.iter().find(|place| place.name == "Photos").unwrap();
+        assert!(row.path.is_none() && !row.unavailable);
+        assert_eq!(row.device.as_ref(), Some(&unmounted));
+        assert!(
+            !list.iter().any(|place| place.unavailable),
+            "a device is not 'unavailable'"
+        );
+        let mounted = usb(Some("/run/media/u/Photos"), true);
+        let list = places(None, None, Some(std::slice::from_ref(&mounted)));
+        let row = list.iter().find(|place| place.name == "Photos").unwrap();
+        assert_eq!(row.path.as_deref(), Some(Path::new("/run/media/u/Photos")));
+    }
+
+    #[test]
+    fn udisks_devices_replace_the_mount_table_and_losing_them_restores_it() {
+        let (mut app, answers, _queued, _dir) = app_with_devices(vec![usb(None, true)]);
+        assert!(app.places.iter().any(|place| place.name == "Photos"));
+        answers
+            .send(devices::Answer::Devices(Err("no UDisks2".into())))
+            .unwrap();
+        assert!(app.poll_workers());
+        assert!(app.devices.is_none());
+        assert!(!app.places.iter().any(|place| place.name == "Photos"));
+    }
+
+    #[test]
+    fn choosing_an_unmounted_device_asks_to_mount_it() {
+        let (mut app, _answers, mut queued, _dir) = app_with_devices(vec![usb(None, true)]);
+        let index = device_place(&app);
+        app.go_place(index);
+        let (action, device) = queued.try_recv().expect("a mount is queued");
+        assert_eq!(action, devices::Action::Mount);
+        assert_eq!(device.label, "Photos");
+        assert_eq!(app.status, "Mounting Photos…");
+    }
+
+    #[test]
+    fn volume_commands_follow_the_device_state() {
+        let mut control = Control::default();
+        let (mut app, _answers, mut queued, _dir) =
+            app_with_devices(vec![usb(Some("/run/media/u/Photos"), true)]);
+        app.menu_device = Some(usb(Some("/run/media/u/Photos"), true));
+        assert!(!app.enabled(Command::MountVolume), "already mounted");
+        assert!(app.enabled(Command::UnmountVolume));
+        assert!(app.enabled(Command::EjectVolume));
+        app.run(Command::EjectVolume, &mut control);
+        assert_eq!(queued.try_recv().unwrap().0, devices::Action::Eject);
+        app.run(Command::UnmountVolume, &mut control);
+        assert_eq!(queued.try_recv().unwrap().0, devices::Action::Unmount);
+        app.run(Command::MountVolume, &mut control);
+        assert!(
+            queued.try_recv().is_err(),
+            "a mounted device is not mounted again"
+        );
+        // A drive that can't be ejected offers no Eject.
+        app.menu_device = Some(usb(Some("/run/media/u/Photos"), false));
+        assert!(!app.enabled(Command::EjectVolume));
+        // An unmounted device can only be mounted.
+        app.menu_device = Some(usb(None, true));
+        assert!(app.enabled(Command::MountVolume));
+        assert!(!app.enabled(Command::UnmountVolume));
+        // With nothing targeted, none of the three is offered.
+        app.menu_device = None;
+        app.sidebar.clear_selection();
+        for command in [
+            Command::MountVolume,
+            Command::UnmountVolume,
+            Command::EjectVolume,
+        ] {
+            assert!(!app.enabled(command));
+        }
+    }
+
+    #[test]
+    fn the_sidebar_context_menu_opens_for_a_device_only() {
+        let (mut app, _answers, _queued, _dir) =
+            app_with_devices(vec![usb(Some("/run/media/u/Photos"), true)]);
+        let index = device_place(&app);
+        let rect = app.sidebar.row_rect(index);
+        let mut control = Control::default();
+        app.event(
+            &Event::PointerPressed {
+                x: rect.x + 4,
+                y: rect.y + 4,
+                button: PointerButton::Secondary,
+            },
+            &mut control,
+        );
+        assert!(app.context.is_open());
+        let labels: Vec<&str> = app.context.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Mount", "Unmount", "Eject"]);
+        assert!(
+            !app.context.items[0].enabled,
+            "Mount is off for a mounted device"
+        );
+        assert!(app.context.items[1].enabled && app.context.items[2].enabled);
+        assert_eq!(
+            app.menu_device.as_ref().map(|d| d.label.as_str()),
+            Some("Photos")
+        );
+    }
+
+    #[test]
+    fn finished_actions_are_reported_and_failures_open_a_message() {
+        let (mut app, answers, _queued, _dir) = app_with_devices(vec![usb(None, true)]);
+        answers
+            .send(devices::Answer::Done {
+                action: devices::Action::Eject,
+                label: "Photos".into(),
+                result: Ok(None),
+            })
+            .unwrap();
+        assert!(app.poll_workers());
+        assert_eq!(app.status, "Photos can be removed safely.");
+        assert!(app.dialog.is_none());
+        answers
+            .send(devices::Answer::Done {
+                action: devices::Action::Unmount,
+                label: "Photos".into(),
+                result: Err("target is busy".into()),
+            })
+            .unwrap();
+        assert!(app.poll_workers());
+        let (dialog, _) = app.dialog.as_ref().expect("the failure is shown");
+        assert!(dialog.title.contains("Can't unmount Photos"));
+        assert!(dialog.message.contains("target is busy"));
+    }
+
+    #[test]
+    fn a_finished_mount_opens_the_mounted_folder() {
+        let (mut app, answers, _queued, dir) = app_with_devices(vec![usb(None, true)]);
+        let mount = dir.path().join("sub");
+        std::fs::create_dir(&mount).unwrap();
+        answers
+            .send(devices::Answer::Done {
+                action: devices::Action::Mount,
+                label: "Photos".into(),
+                result: Ok(Some(mount.clone())),
+            })
+            .unwrap();
+        assert!(app.poll_workers());
+        assert_eq!(app.status, "Mounted Photos.");
+        settle(&mut app);
+        assert_eq!(app.state.current, mount);
+    }
+
+    #[test]
+    fn without_a_device_service_the_actions_say_so() {
+        let (mut app, _answers, _queued, _dir) = app_with_devices(vec![usb(None, true)]);
+        app.device_service = None;
+        app.volume_action(devices::Action::Mount, usb(None, true));
+        assert_eq!(app.status, "Removable devices are unavailable.");
     }
 
     #[test]
@@ -3655,7 +4057,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir(home.path().join("Documents")).unwrap();
         std::fs::create_dir(home.path().join("Pictures")).unwrap();
-        let names: Vec<String> = places(Some(home.path()), None)
+        let names: Vec<String> = places(Some(home.path()), None, None)
             .into_iter()
             .map(|place| place.name)
             .collect();
@@ -3670,7 +4072,7 @@ mod tests {
                 "Trash"
             ]
         );
-        assert_eq!(places(None, None).len(), 3);
+        assert_eq!(places(None, None, None).len(), 3);
         assert_eq!(
             folder_icons(&home.path().join("Pictures"), Some(home.path())),
             ["folder-pictures", "folder"]
