@@ -85,6 +85,11 @@ fn main() -> ExitCode {
         }
     };
 
+    // A display that wakes from DPMS sleep can come back blank: repaint it.
+    if let Err(error) = slopos_ui::platform::x11::watch_display_wake() {
+        log::warn!("not repainting after the display wakes: {error}");
+    }
+
     let mut wm = Child::new("Openbox", Policy::Required, spawn_openbox);
     let mut compositor = Child::new("X11 compositor", Policy::Optional, spawn_compositor);
     // The polkit agent answers authorization prompts for the session, such as

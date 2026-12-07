@@ -2034,6 +2034,133 @@ pub fn disable_core_screen_saver() -> Result<ScreenSaverGuard, PlatformError> {
     Ok(ScreenSaverGuard { _connection: conn })
 }
 
+/// Whether input arriving `gap_ms` after the previous input means the display
+/// has just woken from DPMS sleep: DPMS is enabled and the idle gap reached its
+/// shortest non-zero timeout (standby, suspend or off). `timeouts_s` are the
+/// three DPMS timeouts in seconds; 0 means that level is disabled.
+pub fn display_woke(dpms_enabled: bool, timeouts_s: [u16; 3], gap_ms: u32) -> bool {
+    let shortest = timeouts_s.into_iter().filter(|&t| t > 0).min();
+    match shortest {
+        Some(timeout) if dpms_enabled => u64::from(gap_ms) >= u64::from(timeout) * 1000,
+        _ => false,
+    }
+}
+
+/// The idle time before an input event at `time` (server milliseconds). The
+/// first event of the session has no earlier one; it counts as an unbounded
+/// gap, so a display that slept before any input is still repainted (at the
+/// cost of one repaint if it did not).
+fn idle_gap_ms(previous: Option<u32>, time: u32) -> u32 {
+    previous.map_or(u32::MAX, |before| time.wrapping_sub(before))
+}
+
+/// Repaint everything on the screen: map a window over the whole root, then
+/// destroy it, so the server sends Expose to every window and repaints the root
+/// background. This is what `xrefresh` does.
+fn refresh_screen(conn: &RustConnection, screen_number: usize) -> Result<(), PlatformError> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+    // The root's size now, not the one in the connection setup: that record
+    // does not follow a RandR resize.
+    let root = conn.setup().roots[screen_number].root;
+    let geometry = conn.get_geometry(root)?.reply()?;
+    let window = conn.generate_id()?;
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        root,
+        0,
+        0,
+        geometry.width,
+        geometry.height,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().override_redirect(1),
+    )?;
+    conn.map_window(window)?;
+    conn.destroy_window(window)?;
+    conn.get_input_focus()?.reply()?;
+    Ok(())
+}
+
+/// Repaint the screen when input arrives after the display slept in DPMS.
+/// A server hands a waking display nothing: on some drivers (and in a VM) the
+/// scanout is blank after the wake, and a desktop that draws its own surfaces
+/// stays black until something damages each window. The X server has no wake
+/// event (its DPMS has no `SelectInput`; the first version of this used it and
+/// got `BadRequest` in a VM), so this listens for raw XInput2 key, button and
+/// motion events on the root and compares each with the one before it. Only a
+/// gap of a second or more costs a round trip (to read the DPMS state and
+/// timeouts). It blocks on the X event stream, so it costs nothing while idle.
+/// A display forced off after a shorter idle time is not detected. Fails when
+/// the server has no DPMS or XInput2.
+pub fn watch_display_wake() -> Result<std::thread::JoinHandle<()>, PlatformError> {
+    use x11rb::protocol::dpms::ConnectionExt as _;
+    use x11rb::protocol::xinput::{self, ConnectionExt as _};
+    let (conn, screen_number) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen_number].root;
+    conn.dpms_get_timeouts()?.reply()?;
+    // XI 2.1: a 2.0 client gets no raw events while another client holds a
+    // grab, and the lock screen holds core grabs (XI2proto, "RawEvents").
+    let xi = conn.xinput_xi_query_version(2, 1)?.reply()?;
+    if (xi.major_version, xi.minor_version) < (2, 1) {
+        // Still useful while unlocked; only a wake during the lock is missed.
+        log::warn!(
+            "XInput {}.{} only: a wake while the screen is locked will not be repainted until unlock",
+            xi.major_version,
+            xi.minor_version
+        );
+    }
+    let mask = xinput::XIEventMask::RAW_KEY_PRESS
+        | xinput::XIEventMask::RAW_BUTTON_PRESS
+        | xinput::XIEventMask::RAW_MOTION;
+    // Device 1 is XIAllMasterDevices.
+    conn.xinput_xi_select_events(
+        root,
+        &[xinput::EventMask {
+            deviceid: 1,
+            mask: vec![mask],
+        }],
+    )?
+    .check()?;
+    let handle = std::thread::Builder::new()
+        .name("slopos-display-wake".into())
+        .spawn(move || {
+            let mut previous: Option<u32> = None;
+            while let Ok(event) = conn.wait_for_event() {
+                let time = match event {
+                    XEvent::XinputRawKeyPress(e) => e.time,
+                    XEvent::XinputRawButtonPress(e) => e.time,
+                    XEvent::XinputRawMotion(e) => e.time,
+                    _ => continue,
+                };
+                let gap = idle_gap_ms(previous, time);
+                previous = Some(time);
+                // Motion floods this; only an idle gap is worth a round trip.
+                if gap < 1000 {
+                    continue;
+                }
+                let timeouts = conn.dpms_get_timeouts().ok().and_then(|c| c.reply().ok());
+                let info = conn.dpms_info().ok().and_then(|c| c.reply().ok());
+                let (Some(timeouts), Some(info)) = (timeouts, info) else {
+                    continue;
+                };
+                let timeouts = [
+                    timeouts.standby_timeout,
+                    timeouts.suspend_timeout,
+                    timeouts.off_timeout,
+                ];
+                if display_woke(info.state, timeouts, gap) {
+                    if let Err(error) = refresh_screen(&conn, screen_number) {
+                        log::warn!("could not repaint after the display woke: {error}");
+                    }
+                }
+            }
+        })
+        .map_err(PlatformError::from)?;
+    Ok(handle)
+}
+
 /// Make `image` the X root window's background, the way `xsetroot`/`feh`
 /// do it: a pixmap the server keeps after this connection closes, announced
 /// in `_XROOTPMAP_ID`/`ESETROOT_PMAP_ID` so the previous one is freed and
@@ -2207,6 +2334,49 @@ mod tests {
         assert_eq!(saver.timeout, 0);
         assert_eq!(saver.prefer_blanking, Blanking::NOT_PREFERRED);
         assert_eq!(saver.allow_exposures, Exposures::NOT_ALLOWED);
+    }
+
+    #[test]
+    fn the_first_input_of_a_session_counts_as_a_long_idle_gap() {
+        assert_eq!(idle_gap_ms(None, 5), u32::MAX);
+        assert_eq!(idle_gap_ms(Some(1_000), 1_250), 250);
+        // The server clock wraps after about 49 days.
+        assert_eq!(idle_gap_ms(Some(u32::MAX - 99), 100), 200);
+        assert!(display_woke(true, [600, 600, 600], idle_gap_ms(None, 5)));
+    }
+
+    #[test]
+    fn input_after_an_idle_gap_that_reached_a_dpms_timeout_means_the_display_woke() {
+        // Standby, suspend and off all at 600 s, as the live session has them.
+        let t = [600, 600, 600];
+        assert!(display_woke(true, t, 600_000));
+        assert!(display_woke(true, t, 1_800_000));
+        assert!(!display_woke(true, t, 599_999));
+        assert!(!display_woke(true, t, 1_000));
+        // The shortest non-zero timeout counts; zero means that level is off.
+        assert!(display_woke(true, [0, 300, 600], 300_000));
+        assert!(!display_woke(true, [0, 0, 0], 10_000_000));
+        // DPMS disabled: the display never sleeps.
+        assert!(!display_woke(false, t, 10_000_000));
+    }
+
+    /// Live: the full-screen repaint window can be created, mapped and
+    /// destroyed, and the connection still answers afterwards. Prints
+    /// `NOT_RUN` with no display. Whether the server then sends Expose is
+    /// checked in the VM (a sleeping display needs a DPMS-capable server;
+    /// Xvfb has none, and `watch_display_wake` then reports an error).
+    #[test]
+    fn the_repaint_window_maps_and_goes_away_cleanly() {
+        let Ok((conn, screen)) = x11rb::connect(None) else {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"NOT_RUN: no X server\n");
+            assert!(
+                std::env::var_os("SLOPOS_REQUIRE_X11").is_none(),
+                "SLOPOS_REQUIRE_X11 is set and no X server answered"
+            );
+            return;
+        };
+        refresh_screen(&conn, screen).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
     }
 
     #[test]
