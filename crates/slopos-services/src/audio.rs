@@ -40,6 +40,12 @@ fn next_retry_delay(current: Duration) -> Duration {
 fn should_report(reported_down: bool, retry_delay: Duration) -> bool {
     !reported_down || retry_delay >= WATCH_RETRY_MAX
 }
+
+/// [`should_report`], but never twice in one attempt: a failed read after an
+/// event and the end of the subscription are the same outage.
+fn report_failure(reported_down: bool, retry_delay: Duration, sent_this_attempt: bool) -> bool {
+    !sent_this_attempt && should_report(reported_down, retry_delay)
+}
 const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,8 +617,11 @@ impl AudioClient {
                     continue;
                 }
             };
+            // Whether this attempt has already told the shell about a failure.
+            let mut sent_failure = false;
             let first = self.snapshot().await;
-            let report = first.is_ok() || should_report(reported_down, retry_delay);
+            let report = first.is_ok() || report_failure(reported_down, retry_delay, sent_failure);
+            sent_failure |= report && first.is_err();
             reported_down = first.is_err();
             if report && sender.send(first).await.is_err() {
                 terminate_child(&mut child).await;
@@ -634,9 +643,12 @@ impl AudioClient {
                             let snapshot = self.snapshot().await;
                             // An event followed by a failed read is the start of
                             // an outage: say so once, and keep the retry delay.
-                            let report = snapshot.is_ok() || should_report(reported_down, retry_delay);
+                            let report = snapshot.is_ok()
+                                || report_failure(reported_down, retry_delay, sent_failure);
+                            sent_failure |= report && snapshot.is_err();
                             if snapshot.is_ok() {
                                 retry_delay = WATCH_RETRY_START;
+                                sent_failure = false;
                             }
                             reported_down = snapshot.is_err();
                             if report && sender.send(snapshot).await.is_err() {
@@ -650,7 +662,7 @@ impl AudioClient {
                 }
             }
             terminate_child(&mut child).await;
-            if should_report(reported_down, retry_delay) {
+            if report_failure(reported_down, retry_delay, sent_failure) {
                 reported_down = true;
                 if sender.send(Err(AudioError::Disconnected)).await.is_err() {
                     return;
@@ -1003,7 +1015,9 @@ fn parse_millipercent(value: &str) -> Result<u32, AudioError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_retry_delay, should_report, WATCH_RETRY_MAX, WATCH_RETRY_START};
+    use super::{
+        next_retry_delay, report_failure, should_report, WATCH_RETRY_MAX, WATCH_RETRY_START,
+    };
 
     #[test]
     fn an_outage_is_reported_once_and_then_again_only_at_the_longest_rest() {
@@ -1011,6 +1025,21 @@ mod tests {
         assert!(!should_report(true, WATCH_RETRY_START));
         assert!(!should_report(true, WATCH_RETRY_MAX / 2));
         assert!(should_report(true, WATCH_RETRY_MAX));
+    }
+
+    #[test]
+    fn a_failed_read_and_the_end_of_the_subscription_report_one_failure_per_attempt() {
+        for delay in [WATCH_RETRY_START, WATCH_RETRY_MAX] {
+            // First failure of an attempt: reported (at the start because
+            // nothing was reported yet, at the cap because it is the periodic
+            // report).
+            assert!(report_failure(delay == WATCH_RETRY_MAX, delay, false));
+            // Same attempt, second failure: never.
+            assert!(!report_failure(true, delay, true));
+            assert!(!report_failure(false, delay, true));
+        }
+        // Below the cap a repeat in a later attempt stays silent.
+        assert!(!report_failure(true, WATCH_RETRY_START, false));
     }
 
     #[tokio::test]
