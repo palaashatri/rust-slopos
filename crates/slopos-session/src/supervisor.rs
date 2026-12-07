@@ -6,8 +6,14 @@ use std::time::{Duration, Instant};
 /// A process that ran at least this long counts as healthy, which resets its
 /// failure count.
 const HEALTHY_RUNTIME: Duration = Duration::from_secs(30);
-/// Consecutive quick failures after which supervision gives up.
+/// Consecutive quick failures after which a child is left alone for a while.
 const MAX_FAST_FAILURES: u32 = 5;
+/// How long an Important or Optional child that keeps crashing is left alone
+/// before it gets a fresh set of attempts. The shell, Dock and desktop are
+/// worth another try once a memory shortage or a bad moment has passed; the
+/// wait is a single wake-up, not a polling timer. A Required child is not
+/// retried: its loss ends the session.
+const COOLDOWN: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -99,10 +105,20 @@ impl Child {
         }
         self.fast_failures += 1;
         if self.fast_failures >= MAX_FAST_FAILURES {
-            self.given_up = true;
+            let failures = self.fast_failures;
+            if self.policy == Policy::Required {
+                self.given_up = true;
+                return Err(format!(
+                    "{} {reason}; it failed {failures} times in quick succession, so it will not be restarted",
+                    self.name
+                ));
+            }
+            self.fast_failures = 0;
+            self.restart_after = Instant::now() + COOLDOWN;
             return Err(format!(
-                "{} {reason}; it failed {} times in quick succession, so it will not be restarted",
-                self.name, self.fast_failures
+                "{} {reason}; it failed {failures} times in quick succession, so it is left alone for {} minutes before the next try",
+                self.name,
+                COOLDOWN.as_secs() / 60
             ));
         }
         let delay = Duration::from_millis(250 << self.fast_failures.min(4));
@@ -188,8 +204,33 @@ mod tests {
     }
 
     #[test]
-    fn crash_loops_back_off_and_then_give_up_once() {
+    fn crash_loops_back_off_then_rest_for_the_cooldown_and_try_again() {
         let mut child = Child::new("shell", Policy::Important, exits_at_once);
+        let mut errors = 0;
+        for _ in 0..400 {
+            child.restart_after = Instant::now();
+            std::thread::sleep(Duration::from_millis(5));
+            if child.supervise().is_err() {
+                errors += 1;
+                break;
+            }
+        }
+        assert_eq!(errors, 1, "the rest is reported once");
+        assert!(!child.given_up, "an Important child is not abandoned");
+        let due = child.next_wakeup().expect("a retry is scheduled");
+        assert!(due > Instant::now() + COOLDOWN - Duration::from_secs(5));
+        // Until the cooldown ends, supervising neither errors nor restarts it.
+        assert!(child.supervise().is_ok());
+        assert!(child.process.is_none());
+        // When it ends, the child is started again with a fresh failure count.
+        child.restart_after = Instant::now();
+        assert!(child.supervise().is_ok());
+        assert!(child.process.is_some() || child.fast_failures > 0);
+    }
+
+    #[test]
+    fn a_required_child_that_keeps_crashing_is_given_up_once() {
+        let mut child = Child::new("Openbox", Policy::Required, exits_at_once);
         let mut errors = 0;
         for _ in 0..400 {
             child.restart_after = Instant::now();
