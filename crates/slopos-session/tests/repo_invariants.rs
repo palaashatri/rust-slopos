@@ -82,24 +82,34 @@ fn workspace_has_no_gtk_crates_and_no_obsolete_scope() {
                 continue;
             };
             let linked = text.lines().any(|line| {
-                let key = line
-                    .trim_start()
-                    .split(['=', ' ', '.', '\t'])
-                    .next()
-                    .unwrap_or("");
+                let line = line.trim();
+                // `gtk = ...` or a table header such as `[dependencies.gtk]`.
+                let key = if let Some(header) = line.strip_prefix('[') {
+                    header
+                        .trim_end_matches(']')
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or("")
+                } else {
+                    line.split(['=', ' ', '.', '\t']).next().unwrap_or("")
+                };
                 let key = key.trim_matches('"');
                 [
                     "gtk",
                     "gtk4",
+                    "gtk-sys",
                     "gdk",
                     "gdk4",
                     "gdk-pixbuf",
+                    "pango",
+                    "pango-sys",
+                    "atk",
                     "libadwaita",
-                    "gtk-sys",
                 ]
                 .contains(&key)
                     || key.starts_with("gtk-")
                     || key.starts_with("gdk-")
+                    || key.starts_with("pango-")
             });
             assert!(!linked, "{} depends on GTK", manifest.display());
         }
