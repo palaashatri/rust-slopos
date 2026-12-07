@@ -82,8 +82,12 @@ impl Format {
 }
 
 /// The results-line note for output whose layout has not been checked on a
-/// live system. AUR helpers use it too: only `pacman -Ss` was captured.
+/// live system.
 pub const UNVERIFIED_CAVEAT: &str = "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.";
+
+/// The results-line note for AUR results: the layout was captured from yay
+/// only, so paru's output is still unchecked.
+pub const AUR_CAVEAT: &str = "The list is read from the AUR helper's text output. Its layout was checked against yay, not paru; entries may be missing or wrong.";
 
 /// A search ready to run: the program name (looked up on `PATH`) and its
 /// arguments. The query is one argument, never passed through a shell.
@@ -247,10 +251,10 @@ pub fn parse_dnf(text: &str) -> Vec<Package> {
 
 /// `repo/name version [installed]` with the description on the next,
 /// indented line (`pacman -Ss`), captured from pacman 7.1.0 (see
-/// `tests/fixtures/pacman-ss-zstd.txt`). AUR helpers print the same layout
-/// with `aur/` as the repository, plus votes and popularity and an age tag
-/// after the version (captured from yay 13.1.0, see
-/// `tests/fixtures/yay-ss-zen-browser-bin.txt`).
+/// `tests/fixtures/pacman-ss-zstd.txt`). yay 13.1.0 prints the same layout
+/// with `aur/` as the repository, plus votes, popularity and an age tag after
+/// the version (see `tests/fixtures/yay-ss-zen-browser-bin.txt`). paru's output
+/// has not been captured.
 pub fn parse_pacman(text: &str) -> Vec<Package> {
     let mut packages: Vec<Package> = Vec::new();
     for line in text.lines() {
