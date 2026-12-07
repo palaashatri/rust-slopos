@@ -248,7 +248,9 @@ pub fn parse_dnf(text: &str) -> Vec<Package> {
 /// `repo/name version [installed]` with the description on the next,
 /// indented line (`pacman -Ss`), captured from pacman 7.1.0 (see
 /// `tests/fixtures/pacman-ss-zstd.txt`). AUR helpers print the same layout
-/// with `aur/` as the repository; that part is from documentation.
+/// with `aur/` as the repository, plus votes and popularity and an age tag
+/// after the version (captured from yay 13.1.0, see
+/// `tests/fixtures/yay-ss-zen-browser-bin.txt`).
 pub fn parse_pacman(text: &str) -> Vec<Package> {
     let mut packages: Vec<Package> = Vec::new();
     for line in text.lines() {
@@ -378,7 +380,8 @@ extra/firefox-i18n-de 131.0-1
     German language pack for Firefox
 ";
 
-    /// Unverified: AUR helper output as documented: same layout, `aur/` repository.
+    /// AUR helper output as documented (invented versions); the real capture is
+    /// `real_yay_output_parses`.
     const AUR: &str = "\
 aur/zen-browser-bin 1.0.1b-1 (+12 0.84)
     Experience calm and beauty while browsing the web
@@ -543,6 +546,17 @@ vlc        3.0.21      videolan✓      -      Media player
             .iter()
             .any(|p| p.name == "python3-httpx2+zstd" && p.summary.contains("zstd extras")));
         assert!(packages.len() > 10);
+    }
+
+    #[test]
+    fn real_yay_output_parses() {
+        let text = include_str!("../tests/fixtures/yay-ss-zen-browser-bin.txt");
+        let packages = parse(Format::Pacman, text);
+        assert_eq!(packages.len(), 1);
+        assert_eq!(packages[0].origin, "aur");
+        assert_eq!(packages[0].name, "zen-browser-bin");
+        assert_eq!(packages[0].version, "1.25.1b-1");
+        assert!(packages[0].summary.starts_with("Official package for Zen"));
     }
 
     #[test]
