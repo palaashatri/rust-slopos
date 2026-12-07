@@ -2034,6 +2034,67 @@ pub fn disable_core_screen_saver() -> Result<ScreenSaverGuard, PlatformError> {
     Ok(ScreenSaverGuard { _connection: conn })
 }
 
+/// Whether a DPMS power level means the display is on. Anything else (standby,
+/// suspend, off) is a sleeping display.
+pub fn dpms_level_is_on(level: x11rb::protocol::dpms::DPMSMode) -> bool {
+    level == x11rb::protocol::dpms::DPMSMode::ON
+}
+
+/// Repaint everything on the screen: map a window over the whole root, then
+/// destroy it, so the server sends Expose to every window and repaints the root
+/// background. This is what `xrefresh` does.
+fn refresh_screen(conn: &RustConnection, screen_number: usize) -> Result<(), PlatformError> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
+    let screen = &conn.setup().roots[screen_number];
+    let window = conn.generate_id()?;
+    conn.create_window(
+        x11rb::COPY_DEPTH_FROM_PARENT,
+        window,
+        screen.root,
+        0,
+        0,
+        screen.width_in_pixels,
+        screen.height_in_pixels,
+        0,
+        WindowClass::INPUT_OUTPUT,
+        x11rb::COPY_FROM_PARENT,
+        &CreateWindowAux::new().override_redirect(1),
+    )?;
+    conn.map_window(window)?;
+    conn.destroy_window(window)?;
+    conn.get_input_focus()?.reply()?;
+    Ok(())
+}
+
+/// Repaint the screen whenever the display wakes from DPMS standby, suspend or
+/// off. A server hands a waking display nothing: on some drivers (and in a VM)
+/// the scanout is blank after the wake, and a desktop that draws its own
+/// surfaces stays black until something damages each window. Blocks on the X
+/// event stream, so it costs nothing while the display sleeps or is on.
+/// Fails when the server has no DPMS extension.
+pub fn watch_display_wake() -> Result<std::thread::JoinHandle<()>, PlatformError> {
+    use x11rb::protocol::dpms;
+    use x11rb::protocol::dpms::ConnectionExt as _;
+    let (conn, screen_number) = x11rb::connect(None)?;
+    conn.dpms_select_input(dpms::EventMask::INFO_NOTIFY)?
+        .check()?;
+    let handle = std::thread::Builder::new()
+        .name("slopos-display-wake".into())
+        .spawn(move || {
+            while let Ok(event) = conn.wait_for_event() {
+                if let XEvent::DpmsInfoNotify(info) = event {
+                    if dpms_level_is_on(info.power_level) {
+                        if let Err(error) = refresh_screen(&conn, screen_number) {
+                            log::warn!("could not repaint after the display woke: {error}");
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(PlatformError::from)?;
+    Ok(handle)
+}
+
 /// Make `image` the X root window's background, the way `xsetroot`/`feh`
 /// do it: a pixmap the server keeps after this connection closes, announced
 /// in `_XROOTPMAP_ID`/`ESETROOT_PMAP_ID` so the previous one is freed and
@@ -2207,6 +2268,34 @@ mod tests {
         assert_eq!(saver.timeout, 0);
         assert_eq!(saver.prefer_blanking, Blanking::NOT_PREFERRED);
         assert_eq!(saver.allow_exposures, Exposures::NOT_ALLOWED);
+    }
+
+    #[test]
+    fn only_the_on_power_level_counts_as_awake() {
+        use x11rb::protocol::dpms::DPMSMode;
+        assert!(dpms_level_is_on(DPMSMode::ON));
+        assert!(!dpms_level_is_on(DPMSMode::STANDBY));
+        assert!(!dpms_level_is_on(DPMSMode::SUSPEND));
+        assert!(!dpms_level_is_on(DPMSMode::OFF));
+    }
+
+    /// Live: the full-screen repaint window can be created, mapped and
+    /// destroyed, and the connection still answers afterwards. Prints
+    /// `NOT_RUN` with no display. Whether the server then sends Expose is
+    /// checked in the VM (a sleeping display needs a DPMS-capable server;
+    /// Xvfb has none, and `watch_display_wake` then reports an error).
+    #[test]
+    fn the_repaint_window_maps_and_goes_away_cleanly() {
+        let Ok((conn, screen)) = x11rb::connect(None) else {
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"NOT_RUN: no X server\n");
+            assert!(
+                std::env::var_os("SLOPOS_REQUIRE_X11").is_none(),
+                "SLOPOS_REQUIRE_X11 is set and no X server answered"
+            );
+            return;
+        };
+        refresh_screen(&conn, screen).unwrap();
+        conn.get_input_focus().unwrap().reply().unwrap();
     }
 
     #[test]
