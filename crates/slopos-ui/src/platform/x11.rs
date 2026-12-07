@@ -2046,21 +2046,32 @@ pub fn display_woke(dpms_enabled: bool, timeouts_s: [u16; 3], gap_ms: u32) -> bo
     }
 }
 
+/// The idle time before an input event at `time` (server milliseconds). The
+/// first event of the session has no earlier one; it counts as an unbounded
+/// gap, so a display that slept before any input is still repainted (at the
+/// cost of one repaint if it did not).
+fn idle_gap_ms(previous: Option<u32>, time: u32) -> u32 {
+    previous.map_or(u32::MAX, |before| time.wrapping_sub(before))
+}
+
 /// Repaint everything on the screen: map a window over the whole root, then
 /// destroy it, so the server sends Expose to every window and repaints the root
 /// background. This is what `xrefresh` does.
 fn refresh_screen(conn: &RustConnection, screen_number: usize) -> Result<(), PlatformError> {
     use x11rb::protocol::xproto::{ConnectionExt as _, CreateWindowAux, WindowClass};
-    let screen = &conn.setup().roots[screen_number];
+    // The root's size now, not the one in the connection setup: that record
+    // does not follow a RandR resize.
+    let root = conn.setup().roots[screen_number].root;
+    let geometry = conn.get_geometry(root)?.reply()?;
     let window = conn.generate_id()?;
     conn.create_window(
         x11rb::COPY_DEPTH_FROM_PARENT,
         window,
-        screen.root,
+        root,
         0,
         0,
-        screen.width_in_pixels,
-        screen.height_in_pixels,
+        geometry.width,
+        geometry.height,
         0,
         WindowClass::INPUT_OUTPUT,
         x11rb::COPY_FROM_PARENT,
@@ -2113,12 +2124,12 @@ pub fn watch_display_wake() -> Result<std::thread::JoinHandle<()>, PlatformError
                     XEvent::XinputRawMotion(e) => e.time,
                     _ => continue,
                 };
-                let gap = previous.map(|before| time.wrapping_sub(before));
+                let gap = idle_gap_ms(previous, time);
                 previous = Some(time);
                 // Motion floods this; only an idle gap is worth a round trip.
-                let Some(gap) = gap.filter(|&gap| gap >= 1000) else {
+                if gap < 1000 {
                     continue;
-                };
+                }
                 let timeouts = conn.dpms_get_timeouts().ok().and_then(|c| c.reply().ok());
                 let info = conn.dpms_info().ok().and_then(|c| c.reply().ok());
                 let (Some(timeouts), Some(info)) = (timeouts, info) else {
@@ -2313,6 +2324,15 @@ mod tests {
         assert_eq!(saver.timeout, 0);
         assert_eq!(saver.prefer_blanking, Blanking::NOT_PREFERRED);
         assert_eq!(saver.allow_exposures, Exposures::NOT_ALLOWED);
+    }
+
+    #[test]
+    fn the_first_input_of_a_session_counts_as_a_long_idle_gap() {
+        assert_eq!(idle_gap_ms(None, 5), u32::MAX);
+        assert_eq!(idle_gap_ms(Some(1_000), 1_250), 250);
+        // The server clock wraps after about 49 days.
+        assert_eq!(idle_gap_ms(Some(u32::MAX - 99), 100), 200);
+        assert!(display_woke(true, [600, 600, 600], idle_gap_ms(None, 5)));
     }
 
     #[test]
