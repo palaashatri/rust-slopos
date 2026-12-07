@@ -16,6 +16,8 @@
 use crate::controls::scroll::{ScrollOutcome, ScrollState};
 use crate::event::{Event, Key, Modifiers, PointerButton};
 use crate::foundation::geometry::Rect;
+use crate::input_method::{InputMethodEvent, InputMethodStatus};
+use crate::platform::Control;
 use crate::render::{RasterSurface, RenderError};
 use crate::text::{caret_stops, hit_test, measure, Font};
 use crate::theme::palette;
@@ -101,6 +103,14 @@ pub struct TextArea {
     /// returns, so the view is scrolled to the caret on the next call that
     /// sees the committed text, not against the text from before the edit.
     reveal_pending: bool,
+    /// The input method's composition at the caret: its text and the byte
+    /// offset of the insertion point inside it. It is not part of the
+    /// caller's text until the input method commits it.
+    preedit: Option<(String, usize)>,
+    /// True from the first preedit until the input method commits or hides it.
+    ime_composing: bool,
+    /// Whether the window's input method was last told this area wants text.
+    ime_requested: bool,
 }
 
 impl TextArea {
@@ -127,6 +137,9 @@ impl TextArea {
             dragging: false,
             caret_layout: None,
             reveal_pending: false,
+            preedit: None,
+            ime_composing: false,
+            ime_requested: false,
         }
     }
 
@@ -199,6 +212,9 @@ impl TextArea {
                 y,
                 button: PointerButton::Primary,
             } if self.text_rect().contains(*x, *y) => {
+                // A click moves the caret away from the composition: drop it
+                // here; `sync_input_method` then resets the daemon.
+                self.preedit = None;
                 let line = self.line_for_y(text, *y);
                 let index = self.index_at(text, line, *x as f32 - self.text_left());
                 self.caret = index;
@@ -231,11 +247,157 @@ impl TextArea {
             }
             Event::KeyPressed { key, modifiers } if self.focused => self.key(text, key, *modifiers),
             Event::Paste(pasted) if self.focused => self.insert(text, pasted),
+            Event::InputMethod(InputMethodEvent::Preedit {
+                text: composed,
+                cursor,
+            }) if self.focused => {
+                let outcome = self.set_preedit(composed, *cursor);
+                self.ime_composing = self.preedit.is_some();
+                outcome
+            }
+            Event::InputMethod(InputMethodEvent::Commit(committed)) if self.focused => {
+                // The daemon ends its composition with the commit.
+                self.ime_composing = false;
+                let composing = self.preedit.take().is_some();
+                match self.insert(text, committed) {
+                    TextAreaOutcome::Ignored if composing => TextAreaOutcome::Changed,
+                    outcome => outcome,
+                }
+            }
+            Event::InputMethod(InputMethodEvent::PreeditHidden) if self.focused => {
+                self.ime_composing = false;
+                self.cancel_preedit()
+            }
+            // The input method is gone, so an unfinished composition can no
+            // longer be committed: drop it and let keys reach the area.
+            Event::InputMethodStatus(InputMethodStatus::Unavailable(_)) => {
+                self.ime_composing = false;
+                self.cancel_preedit()
+            }
             _ => TextAreaOutcome::Ignored,
         }
     }
 
+    /// The composition in progress and the byte offset of the insertion point
+    /// inside it, if an input method is composing.
+    pub fn preedit(&self) -> Option<(&str, usize)> {
+        self.preedit
+            .as_ref()
+            .map(|(composed, cursor)| (composed.as_str(), *cursor))
+    }
+
+    /// Show `composed` as the composition at the caret. Empty text, or an
+    /// area that cannot be edited, ends the composition without committing.
+    /// Line breaks are not composed text and are removed.
+    fn set_preedit(&mut self, composed: &str, cursor: usize) -> TextAreaOutcome {
+        if !self.enabled || self.read_only {
+            return TextAreaOutcome::Ignored;
+        }
+        let mut at = cursor.min(composed.len());
+        while !composed.is_char_boundary(at) {
+            at -= 1;
+        }
+        let clean = composed.replace(['\r', '\n'], "");
+        if clean.is_empty() {
+            return self.cancel_preedit();
+        }
+        let cursor = composed[..at]
+            .replace(['\r', '\n'], "")
+            .len()
+            .min(clean.len());
+        self.preedit = Some((clean, cursor));
+        TextAreaOutcome::Changed
+    }
+
+    /// End the composition without committing it.
+    fn cancel_preedit(&mut self) -> TextAreaOutcome {
+        match self.preedit.take() {
+            Some(_) => TextAreaOutcome::Changed,
+            None => TextAreaOutcome::Ignored,
+        }
+    }
+
+    /// Whether this area needs the desktop's input method: it is enabled,
+    /// focused and editable.
+    pub fn wants_text_input(&self) -> bool {
+        self.enabled && self.focused && !self.read_only
+    }
+
+    /// Tell the window's input method what this area needs, as requests on
+    /// `control` for the host to apply after the event: text input while the
+    /// area is focused, and the caret's place for the candidate window. When
+    /// it stops needing input it says so once, and if a composition ended
+    /// here without the input method, the daemon is reset first. Call it
+    /// after the event that may have changed the area, with the current text.
+    pub fn sync_input_method(&mut self, text: &str, control: &mut Control) {
+        if !self.wants_text_input() {
+            self.preedit = None;
+        }
+        if self.ime_composing && self.preedit.is_none() {
+            self.ime_composing = false;
+            control.reset_input_method();
+        }
+        if self.wants_text_input() {
+            control.set_text_input(true);
+            control.set_input_cursor(self.caret_bounds(text));
+            self.ime_requested = true;
+        } else if self.ime_requested {
+            control.set_text_input(false);
+            self.ime_requested = false;
+        }
+    }
+
+    /// [`Self::handle`], then [`Self::sync_input_method`] on `control`. The
+    /// text passed is the text before the event; an edit's outcome changes it,
+    /// so the caller applies the edit and calls [`Self::sync_input_method`]
+    /// again with the new text when it needs the caret bounds to follow.
+    pub fn handle_with_input(
+        &mut self,
+        text: &str,
+        event: &Event,
+        control: &mut Control,
+    ) -> TextAreaOutcome {
+        let outcome = self.handle(text, event);
+        self.sync_input_method(text, control);
+        outcome
+    }
+
+    /// The caret as a 1-pixel-wide rectangle in logical pixels, for the input
+    /// method's candidate window. The composition is included, and the
+    /// vertical scroll of the last paint applies.
+    pub fn caret_bounds(&self, text: &str) -> Rect {
+        let lh = self.line_height();
+        let (line, start) = line_of(text, self.caret);
+        let end = line_end(text, start);
+        let content = &text[start..end];
+        let offset = self.caret - start;
+        let x = match &self.preedit {
+            None => self.x_in_line(content, offset),
+            Some((composed, cursor)) => {
+                let mut shown = String::with_capacity(content.len() + composed.len());
+                shown.push_str(&content[..offset.min(content.len())]);
+                shown.push_str(composed);
+                shown.push_str(&content[offset.min(content.len())..]);
+                self.x_in_line(&shown, offset + cursor)
+            }
+        };
+        Rect {
+            x: (self.text_left() + x).round() as i32,
+            y: self.text_rect().y + PADDING - self.scroll.offset() as i32 + line as i32 * lh,
+            width: 1,
+            height: lh as u32,
+        }
+    }
+
     fn key(&mut self, text: &str, key: &Key, modifiers: Modifiers) -> TextAreaOutcome {
+        // While composing, the input method owns the keys. Escape is the one
+        // the area handles itself: it cancels the composition.
+        if self.preedit.is_some() {
+            return match key {
+                Key::Escape => self.cancel_preedit(),
+                _ => TextAreaOutcome::Ignored,
+            };
+        }
         let Modifiers {
             shift,
             control,
@@ -556,7 +718,9 @@ impl TextArea {
         let visible = area.height as usize / lh as usize + 2;
         let left = self.text_left();
         let top = area.y + PADDING - self.scroll.offset() as i32;
-        let selection = self.selection();
+        // A composition shifts the caret line's text, so no selection is shown
+        // while one is in progress; the commit replaces the selection.
+        let selection = self.selection().filter(|_| self.preedit.is_none());
         let ink = if self.enabled {
             colors.ink
         } else {
@@ -600,10 +764,49 @@ impl TextArea {
                         }
                     }
                 }
-                if !line.is_empty() {
+                let composing = line_no == caret_line && self.preedit.is_some();
+                if composing {
+                    // The composition sits at the caret, underlined, and the
+                    // rest of the line follows it. It is drawn, not stored.
+                    let (composed, cursor) = self.preedit.clone().unwrap_or_default();
+                    let at = (self.caret - start).min(line.len());
+                    let mut shown = String::with_capacity(line.len() + composed.len());
+                    shown.push_str(&line[..at]);
+                    shown.push_str(&composed);
+                    shown.push_str(&line[at..]);
+                    surface.draw_text(&shown, left.round() as i32, y, &self.font, ink)?;
+                    let from = self.x_in_line(&shown, at);
+                    let to = self.x_in_line(&shown, at + composed.len());
+                    surface.fill_rect(
+                        Rect {
+                            x: (left + from).round() as i32,
+                            y: y + lh - 1,
+                            width: (to - from).round().max(1.0) as u32,
+                            height: 1,
+                        },
+                        ink,
+                    )?;
+                    if self.focused && self.enabled {
+                        let caret_at = self.x_in_line(&shown, at + cursor);
+                        surface.fill_rect(
+                            Rect {
+                                x: (left + caret_at).round() as i32,
+                                y,
+                                width: 1,
+                                height: lh as u32,
+                            },
+                            ink,
+                        )?;
+                    }
+                } else if !line.is_empty() {
                     surface.draw_text(line, left.round() as i32, y, &self.font, ink)?;
                 }
-                if self.focused && self.enabled && selection.is_none() && line_no == caret_line {
+                if !composing
+                    && self.focused
+                    && self.enabled
+                    && selection.is_none()
+                    && line_no == caret_line
+                {
                     surface.fill_rect(
                         Rect {
                             x: (left + caret_x).round() as i32,
@@ -1648,5 +1851,176 @@ mod tests {
             let y = self.text_rect().y + 10;
             self.handle(text, &Event::PointerMoved { x, y });
         }
+    }
+    fn preedit(text: &str, cursor: usize) -> Event {
+        Event::InputMethod(InputMethodEvent::Preedit {
+            text: text.into(),
+            cursor,
+        })
+    }
+
+    #[test]
+    fn a_preedit_is_shown_but_changes_no_text_until_it_commits() {
+        let mut area = focused("ab", 1);
+        assert_eq!(
+            area.handle("ab", &preedit("かな", 3)),
+            TextAreaOutcome::Changed
+        );
+        assert_eq!(area.preedit(), Some(("かな", 3)));
+        assert_eq!(area.caret(), 1);
+        let result = edit(area.handle(
+            "ab",
+            &Event::InputMethod(InputMethodEvent::Commit("仮名".into())),
+        ));
+        assert_eq!(
+            result,
+            TextEdit {
+                start: 1,
+                end: 1,
+                inserted: "仮名".into()
+            }
+        );
+        assert_eq!(area.preedit(), None);
+    }
+
+    #[test]
+    fn keys_belong_to_the_input_method_while_composing_except_escape() {
+        let mut area = focused("ab", 1);
+        area.handle("ab", &preedit("x", 1));
+        assert_eq!(
+            area.handle("ab", &key(Key::Character('q'))),
+            TextAreaOutcome::Ignored
+        );
+        assert_eq!(area.handle("ab", &key(Key::Left)), TextAreaOutcome::Ignored);
+        assert_eq!(area.caret(), 1);
+        assert_eq!(
+            area.handle("ab", &key(Key::Escape)),
+            TextAreaOutcome::Changed
+        );
+        assert_eq!(area.preedit(), None);
+        assert_eq!(area.handle("ab", &key(Key::Left)), TextAreaOutcome::Changed);
+    }
+
+    #[test]
+    fn a_read_only_or_unfocused_area_does_not_compose() {
+        let mut area = focused("ab", 1);
+        area.read_only = true;
+        assert_eq!(
+            area.handle("ab", &preedit("x", 1)),
+            TextAreaOutcome::Ignored
+        );
+        assert_eq!(area.preedit(), None);
+        let mut area = focused("ab", 1);
+        area.focused = false;
+        assert_eq!(
+            area.handle("ab", &preedit("x", 1)),
+            TextAreaOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn composed_text_has_no_line_breaks_and_empty_preedit_ends_the_composition() {
+        let mut area = focused("ab", 1);
+        area.handle("ab", &preedit("a\r\nb", 3));
+        assert_eq!(area.preedit(), Some(("ab", 1)));
+        assert_eq!(area.handle("ab", &preedit("", 0)), TextAreaOutcome::Changed);
+        assert_eq!(area.preedit(), None);
+    }
+
+    #[test]
+    fn a_hidden_preedit_or_a_lost_input_method_drops_the_composition() {
+        let mut area = focused("ab", 1);
+        area.handle("ab", &preedit("x", 1));
+        assert_eq!(
+            area.handle("ab", &Event::InputMethod(InputMethodEvent::PreeditHidden)),
+            TextAreaOutcome::Changed
+        );
+        area.handle("ab", &preedit("x", 1));
+        assert_eq!(
+            area.handle(
+                "ab",
+                &Event::InputMethodStatus(InputMethodStatus::Unavailable("gone".into()))
+            ),
+            TextAreaOutcome::Changed
+        );
+        assert_eq!(area.preedit(), None);
+    }
+
+    #[test]
+    fn a_click_during_a_composition_resets_the_input_method() {
+        let mut area = focused("ab", 1);
+        let mut control = Control::default();
+        area.handle_with_input("ab", &preedit("x", 1), &mut control);
+        assert!(!control.input_reset_requested());
+        let mut control = Control::default();
+        area.handle_with_input(
+            "ab",
+            &Event::PointerPressed {
+                x: area.bounds.x + 20,
+                y: area.bounds.y + 8,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert_eq!(area.preedit(), None);
+        assert!(control.input_reset_requested());
+    }
+
+    #[test]
+    fn a_focused_editable_area_asks_for_text_input_and_reports_its_caret() {
+        let mut area = focused("ab\ncd", 4);
+        let mut control = Control::default();
+        area.sync_input_method("ab\ncd", &mut control);
+        assert_eq!(control.text_input_request(), Some(true));
+        let caret = control.input_cursor_request().expect("caret rectangle");
+        let first_line = area.caret_bounds("ab\ncd");
+        assert_eq!(caret, first_line);
+        // Caret on the second line is below the top of the text.
+        let mut top = focused("ab\ncd", 0);
+        top.sync_input_method("ab\ncd", &mut Control::default());
+        assert!(caret.y > top.caret_bounds("ab\ncd").y);
+        // Losing focus withdraws the request once.
+        area.focused = false;
+        let mut control = Control::default();
+        area.sync_input_method("ab\ncd", &mut control);
+        assert_eq!(control.text_input_request(), Some(false));
+        let mut control = Control::default();
+        area.sync_input_method("ab\ncd", &mut control);
+        assert_eq!(control.text_input_request(), None);
+    }
+
+    #[test]
+    fn a_read_only_area_never_asks_for_text_input() {
+        let mut area = focused("ab", 1);
+        area.read_only = true;
+        let mut control = Control::default();
+        area.sync_input_method("ab", &mut control);
+        assert_eq!(control.text_input_request(), None);
+    }
+
+    #[test]
+    fn the_caret_rectangle_follows_the_composition() {
+        let mut area = focused("ab", 1);
+        let before = area.caret_bounds("ab");
+        area.handle("ab", &preedit("wide", 4));
+        assert!(area.caret_bounds("ab").x > before.x);
+    }
+
+    #[test]
+    fn a_composition_paints_an_underline_and_leaves_the_text_alone() {
+        let mut area = focused("ab", 1);
+        let surface = RasterSurface::new(320, 200, Scale::new(1).unwrap()).unwrap();
+        area.paint(&surface, "ab").unwrap();
+        area.handle("ab", &preedit("wide", 4));
+        area.paint(&surface, "ab").unwrap();
+        let lh = area.line_height();
+        let row = (area.text_rect().y + PADDING + lh - 1) as u32;
+        let x = (area.text_left() + area.x_in_line("abwide", 3)).round() as u32;
+        assert_ne!(
+            surface.pixel(x, row),
+            surface.pixel(x, row.saturating_sub(lh as u32 / 2)),
+            "underline row differs from the glyph row above it"
+        );
+        assert_eq!(area.selected_text("ab"), None);
     }
 }
