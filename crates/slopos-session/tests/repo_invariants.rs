@@ -74,18 +74,34 @@ fn workspace_has_no_gtk_crates_and_no_obsolete_scope() {
             "obsolete scope returned: {obsolete}"
         );
     }
-    // No first-party crate links GTK.
-    for entry in fs::read_dir(root().join("crates")).unwrap().flatten() {
-        let manifest = entry.path().join("Cargo.toml");
-        if let Ok(text) = fs::read_to_string(&manifest) {
-            assert!(
-                !text.lines().any(|line| {
-                    let line = line.trim_start();
-                    line.starts_with("gtk ") || line.starts_with("gtk=") || line.starts_with("gdk")
-                }),
-                "{} depends on GTK",
-                manifest.display()
-            );
+    // No first-party crate, app or tool links GTK.
+    for dir in ["crates", "apps", "tools"] {
+        for entry in fs::read_dir(root().join(dir)).unwrap().flatten() {
+            let manifest = entry.path().join("Cargo.toml");
+            let Ok(text) = fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let linked = text.lines().any(|line| {
+                let key = line
+                    .trim_start()
+                    .split(['=', ' ', '.', '\t'])
+                    .next()
+                    .unwrap_or("");
+                let key = key.trim_matches('"');
+                [
+                    "gtk",
+                    "gtk4",
+                    "gdk",
+                    "gdk4",
+                    "gdk-pixbuf",
+                    "libadwaita",
+                    "gtk-sys",
+                ]
+                .contains(&key)
+                    || key.starts_with("gtk-")
+                    || key.starts_with("gdk-")
+            });
+            assert!(!linked, "{} depends on GTK", manifest.display());
         }
     }
 }
