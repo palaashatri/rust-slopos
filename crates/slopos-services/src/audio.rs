@@ -31,6 +31,15 @@ const WATCH_RETRY_MAX: Duration = Duration::from_secs(30);
 fn next_retry_delay(current: Duration) -> Duration {
     (current * 2).min(WATCH_RETRY_MAX)
 }
+
+/// Whether a failure is sent to the shell. An outage is reported once, then
+/// again each time the retry delay is at its cap, so the shell is told at most
+/// every [`WATCH_RETRY_MAX`] while the server stays away. That also bounds how
+/// long the shell can believe a stale healthy state if something else (a
+/// volume change) published a snapshot in between.
+fn should_report(reported_down: bool, retry_delay: Duration) -> bool {
+    !reported_down || retry_delay >= WATCH_RETRY_MAX
+}
 const MAX_COMMAND_OUTPUT: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -589,19 +598,21 @@ impl AudioClient {
             let mut child = match child_result {
                 Ok(child) => child,
                 Err(error) => {
-                    if !reported_down {
+                    if should_report(reported_down, retry_delay) {
                         reported_down = true;
                         if sender.send(Err(map_io_error(error))).await.is_err() {
                             return;
                         }
                     }
-                    tokio::time::sleep(retry_delay).await;
+                    if rest(&sender, retry_delay).await {
+                        return;
+                    }
                     retry_delay = next_retry_delay(retry_delay);
                     continue;
                 }
             };
             let first = self.snapshot().await;
-            let report = first.is_ok() || !reported_down;
+            let report = first.is_ok() || should_report(reported_down, retry_delay);
             reported_down = first.is_err();
             if report && sender.send(first).await.is_err() {
                 terminate_child(&mut child).await;
@@ -620,9 +631,15 @@ impl AudioClient {
                     }
                     line = lines.next_line() => match line {
                         Ok(Some(_)) => {
-                            retry_delay = WATCH_RETRY_START;
-                            reported_down = false;
-                            if sender.send(self.snapshot().await).await.is_err() {
+                            let snapshot = self.snapshot().await;
+                            // An event followed by a failed read is the start of
+                            // an outage: say so once, and keep the retry delay.
+                            let report = snapshot.is_ok() || should_report(reported_down, retry_delay);
+                            if snapshot.is_ok() {
+                                retry_delay = WATCH_RETRY_START;
+                            }
+                            reported_down = snapshot.is_err();
+                            if report && sender.send(snapshot).await.is_err() {
                                 terminate_child(&mut child).await;
                                 return;
                             }
@@ -633,15 +650,26 @@ impl AudioClient {
                 }
             }
             terminate_child(&mut child).await;
-            if !reported_down {
+            if should_report(reported_down, retry_delay) {
                 reported_down = true;
                 if sender.send(Err(AudioError::Disconnected)).await.is_err() {
                     return;
                 }
             }
-            tokio::time::sleep(retry_delay).await;
+            if rest(&sender, retry_delay).await {
+                return;
+            }
             retry_delay = next_retry_delay(retry_delay);
         }
+    }
+}
+
+/// Wait `delay` before the next reconnect. True if the stream was closed
+/// meanwhile, so a shutdown does not wait out a 30-second rest.
+async fn rest(sender: &mpsc::Sender<Result<AudioSnapshot, AudioError>>, delay: Duration) -> bool {
+    tokio::select! {
+        _ = sender.closed() => true,
+        _ = tokio::time::sleep(delay) => false,
     }
 }
 
@@ -975,7 +1003,56 @@ fn parse_millipercent(value: &str) -> Result<u32, AudioError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_retry_delay, WATCH_RETRY_MAX, WATCH_RETRY_START};
+    use super::{next_retry_delay, should_report, WATCH_RETRY_MAX, WATCH_RETRY_START};
+
+    #[test]
+    fn an_outage_is_reported_once_and_then_again_only_at_the_longest_rest() {
+        assert!(should_report(false, WATCH_RETRY_START));
+        assert!(!should_report(true, WATCH_RETRY_START));
+        assert!(!should_report(true, WATCH_RETRY_MAX / 2));
+        assert!(should_report(true, WATCH_RETRY_MAX));
+    }
+
+    #[tokio::test]
+    async fn several_failed_retries_report_one_outage_and_a_later_outage_reports_again() {
+        let (client, directory) = fixture_client();
+        let down = directory.path().join("server_down");
+        std::fs::write(&down, "1").unwrap();
+        let mut events = client.watch();
+        assert!(matches!(
+            next_event(&mut events).await,
+            Err(AudioError::Disconnected)
+        ));
+        // 250 ms, 500 ms and 1 s retries all fail: nothing more is reported.
+        assert!(
+            timeout(Duration::from_millis(1_700), events.next())
+                .await
+                .is_err(),
+            "a failed retry was reported again"
+        );
+        std::fs::remove_file(&down).unwrap();
+        let recovered = timeout(Duration::from_secs(10), async {
+            loop {
+                if let Ok(snapshot) = next_event(&mut events).await {
+                    return snapshot;
+                }
+            }
+        })
+        .await
+        .expect("the watcher resumes once the server answers");
+        assert_eq!(recovered.availability, Availability::Available);
+        // Back up, then down again: a new outage is reported.
+        std::fs::write(&down, "1").unwrap();
+        timeout(Duration::from_secs(10), async {
+            loop {
+                if next_event(&mut events).await.is_err() {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("a second outage is reported");
+    }
 
     #[test]
     fn reconnect_delay_doubles_then_stops_at_the_cap() {
