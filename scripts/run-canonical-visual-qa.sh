@@ -135,26 +135,21 @@ sleep 0.35
 capture "04_notification_1280x800.png"
 close_named '^SLOPOS Notification'
 
-./target/release/slopos-settings >/dev/null 2>&1 &
+./target/release/slopos-control-panels >/dev/null 2>&1 &
 sleep 0.6
-capture "05_system_settings_1280x800.png"
-close_named "^System Settings$"
+capture "05_control_panels_1280x800.png"
+close_named "^Control Panels$"
 
-./target/release/slopos-settings --appearance >/dev/null 2>&1 &
+./target/release/slopos-control-panels --desktop >/dev/null 2>&1 &
 sleep 0.6
-capture "06_appearance_settings_1280x800.png"
-close_named "^Appearance$"
+capture "07_desktop_panel_1280x800.png"
+close_named "^Control Panels$"
 
-./target/release/slopos-settings --wallpaper >/dev/null 2>&1 &
-sleep 0.6
-capture "07_wallpaper_settings_1280x800.png"
-close_named "^Desktop & Wallpaper$"
-
-if [[ -x ./target/release/slopos-catalogue ]]; then
-  ./target/release/slopos-catalogue >/dev/null 2>&1 &
+if [[ -x ./target/release/slopos-software ]]; then
+  ./target/release/slopos-software >/dev/null 2>&1 &
   sleep 0.7
-  capture "08_software_catalogue_1280x800.png"
-  close_named 'Software Catalogue'
+  capture "08_software_1280x800.png"
+  close_named '^Software$'
 fi
 
 if command -v mousepad >/dev/null 2>&1; then

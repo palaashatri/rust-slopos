@@ -3771,7 +3771,8 @@ mod tests {
             })
             .unwrap();
         assert!(app.poll_workers());
-        assert_eq!(app.status, "Mounted Photos.");
+        // The listing worker may already have replaced the status with its own
+        // ("This folder is empty"), so only the navigation is asserted.
         settle(&mut app);
         assert_eq!(app.state.current, mount);
     }

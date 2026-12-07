@@ -70,5 +70,4 @@ bash scripts/qa/topbar-mixer.sh <x-of-sound-item>   # popover under Xvfb
 - Not built: status popovers for Wi-Fi, Bluetooth, battery and the clock (the
   sound popover is the only one), volume and brightness OSDs, a notification
   history, and multi-monitor bars.
-- The earlier GTK 3 shell is still in the workspace but is no longer started
-  (see [`slopos-shell`](../slopos-shell/README.md)).
+- The earlier GTK 3 shell (`slopos-shell`) was deleted on 2026-12-07.

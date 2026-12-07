@@ -33,7 +33,7 @@ PREFIX="$CLEAN_PREFIX" \
 
 echo "=== [3/4] Validating installed artifacts and permissions ==="
 binaries=(
-  slopos-session slopos-shell slopos-catalogue slopos-settings
+  slopos-session slopos-topbar slopos-software slopos-control-panels
   start-slopos-i start-slopos-browser slopos-appearance slopos-recovery
 )
 for bin in "${binaries[@]}"; do
@@ -118,7 +118,7 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 pgrep -x openbox >/dev/null || { echo "Openbox did not start from clean root" >&2; exit 1; }
-pgrep -x slopos-topbar >/dev/null || { echo "slopos-shell did not start from clean root" >&2; exit 1; }
+pgrep -x slopos-topbar >/dev/null || { echo "slopos-topbar did not start from clean root" >&2; exit 1; }
 
 # Verify the top bar exists and the retired Application Strip does not
 for _ in $(seq 1 40); do

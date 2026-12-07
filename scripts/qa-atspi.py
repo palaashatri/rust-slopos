@@ -15,8 +15,8 @@ EXPECTED_NAMES = {
     "SLOPOS top menu bar",
     "SLOPOS application search",
     "Application search field",
-    "SLOPOS system settings",
-    "SLOPOS software catalogue",
+    "Control Panels",
+    "Software",
 }
 
 

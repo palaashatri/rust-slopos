@@ -182,19 +182,19 @@ dbus-run-session -- bash -c '
   xdotool key --clearmodifiers Escape
   echo "SLOPOS_SYSTEM_MENU_KEYBOARD_STATUS_0"
 
-  env GTK_MODULES=gail:atk-bridge GDK_BACKEND=x11 ./target/release/slopos-settings >/tmp/slopos-atspi-settings.log 2>&1 &
+  ./target/release/slopos-control-panels >/tmp/slopos-atspi-settings.log 2>&1 &
   SETTINGS_PID=$!
-  env GTK_MODULES=gail:atk-bridge GDK_BACKEND=x11 ./target/release/slopos-catalogue >/tmp/slopos-atspi-catalogue.log 2>&1 &
+  ./target/release/slopos-software >/tmp/slopos-atspi-catalogue.log 2>&1 &
   CATALOGUE_PID=$!
   for _ in $(seq 1 30); do
-    if xdotool search --onlyvisible --name "^System Settings$" >/dev/null 2>&1 && \
-       xdotool search --onlyvisible --name "^Software Catalogue$" >/dev/null 2>&1; then
+    if xdotool search --onlyvisible --pid "$SETTINGS_PID" >/dev/null 2>&1 && \
+       xdotool search --onlyvisible --pid "$CATALOGUE_PID" >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  xdotool search --onlyvisible --name "^System Settings$" >/dev/null
-  xdotool search --onlyvisible --name "^Software Catalogue$" >/dev/null
+  xdotool search --onlyvisible --pid "$SETTINGS_PID" >/dev/null
+  xdotool search --onlyvisible --pid "$CATALOGUE_PID" >/dev/null
   shell_pid="$(pgrep -n -x slopos-topbar || true)"
   if [[ -n "$shell_pid" ]]; then
     echo "AT_SPI_SHELL_ENV_BEGIN"
