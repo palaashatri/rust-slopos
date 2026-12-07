@@ -2100,7 +2100,9 @@ pub fn watch_display_wake() -> Result<std::thread::JoinHandle<()>, PlatformError
     let (conn, screen_number) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen_number].root;
     conn.dpms_get_timeouts()?.reply()?;
-    conn.xinput_xi_query_version(2, 0)?.reply()?;
+    // XI 2.1: a 2.0 client gets no raw events while another client holds a
+    // grab, and the lock screen holds core grabs (XI2proto, "RawEvents").
+    conn.xinput_xi_query_version(2, 1)?.reply()?;
     let mask = xinput::XIEventMask::RAW_KEY_PRESS
         | xinput::XIEventMask::RAW_BUTTON_PRESS
         | xinput::XIEventMask::RAW_MOTION;
