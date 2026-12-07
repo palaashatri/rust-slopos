@@ -2102,7 +2102,15 @@ pub fn watch_display_wake() -> Result<std::thread::JoinHandle<()>, PlatformError
     conn.dpms_get_timeouts()?.reply()?;
     // XI 2.1: a 2.0 client gets no raw events while another client holds a
     // grab, and the lock screen holds core grabs (XI2proto, "RawEvents").
-    conn.xinput_xi_query_version(2, 1)?.reply()?;
+    let xi = conn.xinput_xi_query_version(2, 1)?.reply()?;
+    if (xi.major_version, xi.minor_version) < (2, 1) {
+        // Still useful while unlocked; only a wake during the lock is missed.
+        log::warn!(
+            "XInput {}.{} only: a wake while the screen is locked will not be repainted until unlock",
+            xi.major_version,
+            xi.minor_version
+        );
+    }
     let mask = xinput::XIEventMask::RAW_KEY_PRESS
         | xinput::XIEventMask::RAW_BUTTON_PRESS
         | xinput::XIEventMask::RAW_MOTION;
