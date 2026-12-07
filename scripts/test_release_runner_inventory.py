@@ -31,7 +31,7 @@ EXPECTED_REQUIRED_RUNNER_SCRIPTS = (
     (
         "settings-services",
         "scripts/run-settings-service-qa.sh",
-        "1812965c1b997c0eef1784683c202438e615f0c25791954aa57cae0107a69ac6",
+        "0649eb34278d83560f6b8dfa2faead832b44290ca4c49c8f9249003e349591c7",
     ),
     (
         "multimonitor",

@@ -20,7 +20,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 # stale processes and every generated capture so a failed run cannot satisfy
 # a later run with an old window or a scrot-generated `_000` image.
 for process in slopos-session slopos-topbar slopos-control-panels slopos-software openbox; do
-  pkill -TERM -x "$process" 2>/dev/null || true
+  pkill -TERM -x "${process:0:15}" 2>/dev/null || true
 done
 rm -f artifacts/qa/screenshots/*.png
 rm -f artifacts/qa/screenshots/evidence-manifest.txt

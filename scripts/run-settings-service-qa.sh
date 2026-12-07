@@ -7,6 +7,7 @@ set -euo pipefail
 
 export SLOPOS_QA_NO_WELCOME=1
 TMP="$(mktemp -d /tmp/slopos-control-panels-qa.XXXXXX)"
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export HOME="$TMP/home"
 mkdir -p "$HOME"
 
@@ -28,7 +29,7 @@ echo "[1/3] Control Panels crate tests"
 cargo test -p slopos-control-panels --locked
 
 echo "[2/3] Building the Control Panels binary"
-test -x target/release/slopos-control-panels || cargo build --release --locked -p slopos-control-panels
+cargo build --release --locked -p slopos-control-panels
 
 echo "[3/3] Opening Control Panels in Xvfb"
 export DISPLAY=:99
