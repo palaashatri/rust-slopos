@@ -205,11 +205,30 @@
     "large": 32
   },
   "notRead": [
-    "Menu row 8-bit hover colours",
-    "title bar and window frame fills",
-    "scroll bar thumb and arrow fills",
-    "dialog fills",
-    "balloon help",
-    "desktop patterns"
+    "Menu hover row fill (menu item node uses only black, white and #A5A5A5, so hover is the inverted black/white row)",
+    "Scroll bar token list (68:2020), dialog (177:8513), example screens (73:5016) and the first kit's status bar (7:7036): the Figma tool call limit on the Starter plan was reached on 2026-12-09",
+    "balloon help, desktop patterns, exact fills of scroll thumb and arrow in this kit"
+  ],
+  "tokensRead": {
+    "menuItem(3:5926)": {
+      "Neutral/Black": "#000000",
+      "Neutral/White": "#FFFFFF",
+      "Neutral/Grey 6": "#A5A5A5"
+    },
+    "windowAndTitleBar(68:1778)": {
+      "Grey 1": "#F3F3F3",
+      "Grey 5": "#C0C0C0",
+      "Grey 6": "#A5A5A5",
+      "Grey 8": "#777777",
+      "Accent 1": "#DADAFF",
+      "Accent 2": "#B3B3DA",
+      "Accent 4": "#545487",
+      "Black": "#000000",
+      "White": "#FFFFFF"
+    }
+  },
+  "inferences": [
+    "Menu rows use only black, white and #A5A5A5, matching the first kit: selected is black with white text, disabled is #A5A5A5.",
+    "Title bar and window chrome use the lavender accent family: #DADAFF/#DADAFC (accent 1), #B3B3DA/#B3B3F9 (accent 2), #545487/#545483 (accent 4), the two kits differing by a few units; the greys #F3F3F3, #C0C0C0, #A5A5A5, #777777 and the first kit's #EFEFEF, #E7E7E7, #969696 are the neutral ramp."
   ]
 }
