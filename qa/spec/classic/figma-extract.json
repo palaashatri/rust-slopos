@@ -220,7 +220,146 @@
   ],
   "openQuestions": [
     "The kit's fonts (Squada One, VT323, Press Start 2P, EB Garamond) are stylised pixel/display faces, not System 7's Chicago or Geneva. Whether SLOPOS Classic uses them is a design decision; their licenses are not yet verified.",
-    "The kit's selected menu row is black with white text; PLATINUM uses #333399 with white text.",
-    "Button geometry is not in this extract: the window page has no button component. Locate it on the Examples page (7:6644) in a follow-up."
-  ]
+    "The kit's selected menu row is black with white text; PLATINUM uses #333399 with white text."
+  ],
+  "components": {
+    "titleBar": {
+      "nodeId": "1:10264",
+      "heightPx": 17,
+      "border": "1px #000000",
+      "padding": 1,
+      "focus": {
+        "outerFill": "#DADAFC",
+        "bodyFill": "#EFEFEF",
+        "bodyHeightPx": 15,
+        "stripes": {
+          "colour": "#868686",
+          "rows": 6,
+          "rowHeightPx": 1,
+          "gapPx": 1,
+          "heightPx": 11
+        },
+        "titleInk": "#000000",
+        "titleLetterSpacingPx": 0.525
+      },
+      "onblur": {
+        "fill": "#FFFFFF",
+        "titleInk": "#A5A5A5",
+        "stripes": false
+      },
+      "layout": "stripes, close box, stripes, title, stripes, zoom box, stripes"
+    },
+    "windowAction": {
+      "sizePx": 11,
+      "padding": 2,
+      "outerFill": "#DADAFC",
+      "box": {
+        "sizePx": 7,
+        "fill": "#A5A5A5",
+        "dropShadow": "1px 1px #00000099",
+        "innerHighlight": "inset 1px 1px #FFFFFF99"
+      },
+      "innerShadow": "inset 1px 1px #00000099",
+      "zoomInnerBoxPx": 4.375
+    },
+    "resizeGrip": {
+      "sizePx": 10,
+      "fills": [
+        "#DADAFC",
+        "#C0C0C0",
+        "#CDCDCD"
+      ],
+      "stroke": "#545483 bottom and right 1px",
+      "nodeId": "29:1401"
+    },
+    "windowContent": {
+      "nodeId": "7:7075",
+      "fill": "#FFFFFF",
+      "border": "1px #000000",
+      "dropShadow": "1px 1px #000000 hard"
+    },
+    "statusbar": {
+      "nodeId": "7:7036",
+      "heightPx": 24,
+      "colours": "not read"
+    },
+    "scrollBar": {
+      "thicknessPx": 16,
+      "fill": "#EFEFEF",
+      "border": "1px #000000",
+      "arrowBoxPx": 14,
+      "arrowEnabled": {
+        "fill": "#E7E7E7",
+        "bevel": "inset -1px -1px #969696, inset 1px 1px #FFFFFF",
+        "separator": "1px #000000 toward the track"
+      },
+      "arrowDisabled": "outlined glyph on the track fill",
+      "trackOnDisabled": "halftone pattern at 35% opacity",
+      "resizeCornerPx": 16,
+      "thumbTrack": {
+        "fill": "#C0C0C0",
+        "outer": "#DADAFC",
+        "inset": "1px",
+        "bevel": "inset 0 1px #777777, inset -1px -1px #545483",
+        "ticks": [
+          "#B3B3D7",
+          "#8787B0"
+        ]
+      }
+    },
+    "progressBar": {
+      "nodeId": "119:1748",
+      "heightPx": 11,
+      "widthExample": 183
+    },
+    "menuRow": {
+      "heightPx": 16,
+      "paddingLeft": 14,
+      "paddingRight": 4,
+      "selectedFill": "#000000",
+      "selectedInk": "#FFFFFF",
+      "disabledInk": "#A5A5A5",
+      "fontPx": 9,
+      "separatorHeightPx": 14
+    },
+    "contextMenuContainer": {
+      "nodeId": "201:2324",
+      "widthPx": 157,
+      "heightPx": 269
+    }
+  },
+  "moreColours": [
+    {
+      "id": "gray/e7",
+      "hex": "#E7E7E7"
+    },
+    {
+      "id": "gray/96",
+      "hex": "#969696"
+    },
+    {
+      "id": "gray/c0",
+      "hex": "#C0C0C0"
+    },
+    {
+      "id": "gray/cd",
+      "hex": "#CDCDCD"
+    },
+    {
+      "id": "gray/77",
+      "hex": "#777777"
+    },
+    {
+      "id": "lavender/b3b3d7",
+      "hex": "#B3B3D7"
+    },
+    {
+      "id": "lavender/8787b0",
+      "hex": "#8787B0"
+    }
+  ],
+  "notInKit": {
+    "statement": "The kit defines only windows (title bar, window actions, content, status bar), scroll bars, slider track, progress bar, contextual menu rows and separator, icons, cursor arrow and text styles. It has NO button, text field, checkbox, radio, tab, popup, dialog or list component.",
+    "decision": "Those controls are SLOPOS-authored in the Classic style using the extracted colours, 1 px black borders and hard 1 px bevels from the effect styles, and are marked AUTHORED, not EXTRACTED, in the dataset."
+  }
 }
