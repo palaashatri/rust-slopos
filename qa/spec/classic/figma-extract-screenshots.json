@@ -1,0 +1,106 @@
+{
+  "source": "Owner-supplied screenshots of the Classic Macintosh UI Kit (Community) pages: Welcome, Windows, Dialogs, Menus, Controls, Icons & symbols, Patterns, Misc., Example screens (8-bit and 1-bit), Fonts",
+  "date": "2026-12-09",
+  "method": "Pixel sampling of the supplied PNG and WebP files (most frequent colours per region). Not a Figma read. The screenshots are scaled and WebP-compressed, so flat fills are reliable to about 1 level and dithered fills are only averages.",
+  "status": "PARTIAL_FROM_SCREENSHOTS",
+  "licence": {
+    "kitCopyrightNotice": "Welcome page: (c) 2024 Brian Levy. All UI and icon design is copyright Apple Inc. and Susan Kare.",
+    "consequence": "Geometry and colour are used as a behaviour reference only. No icon, bitmap or pattern from the kit is shipped (AGENTS.md rule 9)."
+  },
+  "colours": {
+    "flatFillsReliable": {
+      "windowTitleBarStripeLight": "#F3F3F3",
+      "windowTitleBarStripeMid": "#A5A5A5",
+      "windowTitleBarStripeDark": "#777777",
+      "inactiveTitleText": "#A5A5A5",
+      "scrollArrowFill": "#B3B3D7",
+      "scrollArrowOutline": "#545483",
+      "progressBarFilled8bit": "#666666",
+      "progressBarTrack8bit": "#DADAFF",
+      "progressBar1bitFilled": "#000000",
+      "progressBar1bitTrack": "#FFFFFF",
+      "stickyYellow": "#FFFFB4",
+      "stickyCyan": "#B1FFFE",
+      "stickyGreen": "#DAFFDA",
+      "stickyPink": "#FFDADB",
+      "stickyLilac": "#DADBFF",
+      "stickyGrey": "#F3F3F3",
+      "stickyMono": "#FFFFFF",
+      "balloonFill": "#FFFFFF"
+    },
+    "ditheredAveragesApproximate": {
+      "scrollTrack8bitAverage": "#DDDDDD",
+      "desktopTealAverage": "#53B2B4",
+      "patternTeal": "#53B3B2",
+      "patternLavender": "#ADB6DE",
+      "patternSlate": "#8787B2",
+      "patternGrey": "#9A9A9A",
+      "patternRose": "#D68889",
+      "patternGreyStar": "#969698",
+      "patternDots": "#9A9A9A",
+      "patternTealGrid": "#53B2B4",
+      "patternBrownGrey": "#8B8786",
+      "patternTan": "#CFB08F",
+      "patternMagenta": "#FF4EE0",
+      "patternPinkGrey": "#D1B6B4"
+    },
+    "notes": [
+      "Dithered patterns are 1-pixel checkerboards of two colours, so the averages are not the source colours. They are enough to pick a Classic wallpaper hue but not to recreate a pattern. Pattern pixel pairs still need the Figma read.",
+      "The scroll track in the 8-bit window is a dither of #F3F3F3 and #A5A5A5-ish pixels; the sampled mean is #DDDDDD.",
+      "Neither kit has a menu bar fill sample beyond white (#FFFFFF) with black text. The 1-bit desktop is a black/white dither with a mean near #808080."
+    ]
+  },
+  "structure": {
+    "window": {
+      "titleBar": "Horizontal stripes either side of a centred bold title; close box at left, zoom box at right; stripes disappear when the window is inactive and the title text turns grey (#A5A5A5)",
+      "infoBar": "Folder windows have a header row below the title: item count left, disk used centre, space available right, separated from the content by a 1px line",
+      "scrollBars": "Vertical bar at right, horizontal at bottom, grow box in the corner; inactive windows keep the bar outlines but draw no arrows or thumb",
+      "variants": "8-bit (greys plus periwinkle accents) and 1-bit (black and white only)"
+    },
+    "dialogs": [
+      "Modal dialog: thick double border (black outer line, grey inner line in 8-bit) with a title text at the top and no title stripes",
+      "Movable dialog: title stripes without a close box",
+      "Document-style dialog: title stripes with close box (and zoom box)",
+      "Alert: icon at left, wrapped message text, Cancel button plus a ring-outlined default button (Confirm) at bottom right",
+      "Form dialog (Photoshop-style New): text fields, pop-up menus with a black caret, group boxes with the label cut into the border, radio list, default OK button with a thick ring"
+    ],
+    "menus": [
+      "Menu bar: Apple glyph, then File Edit View Label Special, with the Help and application icons at the far right",
+      "Menu item states: normal, active (black fill, white text), disabled (grey text; dithered in 1-bit), checkmark column, submenu arrow, key shortcut right-aligned (command glyph then letter)",
+      "Menu separators are a 1px grey line; one variant is a dotted line",
+      "Label items and menu titles use the same black fill for the pressed state"
+    ],
+    "controls": [
+      "Push button: rounded rectangle, 1px black border; pressed is black with white text; disabled is grey text and border",
+      "Default button: the same with an extra outer ring",
+      "Small button variant with a smaller font",
+      "Radio and checkbox: unchecked, checked (dot or X), pressed (thicker border), disabled",
+      "Text field: 1px border; the labelled-above and labelled-left layouts both appear",
+      "Pop-up menu: 1px border with a hard drop shadow right and below, black triangle at the right edge",
+      "Progress bar: 8-bit uses #666666 fill on #DADAFF; 1-bit uses black on white",
+      "Fieldset: border with the legend cut into the top edge",
+      "Disclosure triangles: right-pointing (closed) and down-pointing (open), outline style",
+      "Small stepper control with up and down arrows"
+    ],
+    "patternsAndMisc": [
+      "Twelve desktop patterns (teal, lavender, slate, grey, rose, grey star, dots, teal grid, brown-grey, tan, magenta, pink-grey)",
+      "Stickies in seven colours (yellow, cyan, green, pink, lilac, grey, mono) with a small corner grip",
+      "Balloon help: rounded rectangle with a pointer in one of eight corner positions",
+      "Starburst graphic and an empty rounded rectangle (tooltip candidate)"
+    ],
+    "icons": "Folder (large and small), disk, document, trash (full and empty), clock, battery, calculator and others, each in an 8-bit and a 1-bit form and a selected state. Apple and Susan Kare copyright: not shipped.",
+    "fonts": "Fonts page shows FindersKeepers and ChiKareGo2, both credited to Giles Booth. Licence is unverified; they are not shipped as defaults."
+  },
+  "decisionsSupported": {
+    "menuHighlight": "Black fill with white text (matches the earlier decision).",
+    "disabledText": "Grey (#A5A5A5 measured on the inactive title text); 1-bit disabled uses a dither.",
+    "inactiveWindow": "No title stripes, grey title text, scroll arrows and thumb hidden."
+  },
+  "stillNotMeasured": [
+    "Exact pixel sizes: the screenshots are scaled, so no dimensions are recorded here. The sizes in figma-extract*.json stay the authority.",
+    "Exact two-colour pixel pairs for each desktop pattern",
+    "Dialog border exact colours beyond #A5A5A5 / #777777 / #F3F3F3 stripes",
+    "Menu bar fill, balloon border and shadow colours"
+  ],
+  "conformance": "NOT_RUN"
+}
