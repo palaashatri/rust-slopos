@@ -165,7 +165,11 @@
   },
   "dialog": {
     "nodeId": "177:8513",
-    "borderSizePx": [
+    "borderVariantSizePx": [
+      347,
+      123
+    ],
+    "groupBoundsPx": [
       387,
       295
     ],
@@ -193,7 +197,8 @@
     "sparkle": "9x9"
   },
   "iconSizesPx": {
-    "small": 42,
+    "small": 16,
+    "smallFrameGroupPx": 42,
     "finderLarge": [
       71,
       44
