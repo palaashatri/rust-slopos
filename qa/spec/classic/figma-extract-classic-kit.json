@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 1,
+  "category": "figma-extract",
+  "status": "EXTRACTED_NOT_CONFORMANCE",
+  "source": {
+    "fileKey": "LGMlwNCoVdakZxDBvPKg1W",
+    "name": "Classic Macintosh UI Kit (Community)",
+    "retrievedUtc": "2026-12-09",
+    "note": "This is the kit AGENTS.md names as the geometry and behaviour reference. Its node ids (73:3378 button, 73:3745 text field, ...) match the cached source ids in qa/spec/classic/source-nodes.json. It has 1-bit and 8-bit variants of most parts."
+  },
+  "neutralTokens": {
+    "neutral/black": "#000000",
+    "neutral/white": "#FFFFFF",
+    "neutral/grey-5": "#C0C0C0 (disabled text and edges)"
+  },
+  "fonts": {
+    "ui": "ChiKareGo2 Medium 16px (Chicago-style, used for buttons, labels, text fields, menus)",
+    "secondary": "FindersKeepers Medium 16px (Geneva-style, secondary buttons)",
+    "licenseStatus": "UNVERIFIED",
+    "decision": "Fonts are not shipped by default; see the font decision on #164."
+  },
+  "button": {
+    "nodeId": "73:3378",
+    "styles": {
+      "Regular": {
+        "nodeId": "73:3498",
+        "sizePx": [
+          80,
+          20
+        ],
+        "outline": "1px black, 3px rounded corners (corner glyphs 3x3)",
+        "fill": "#FFFFFF",
+        "pressed": "black fill, white text",
+        "disabled": "black outline, #C0C0C0 text"
+      },
+      "Default": {
+        "nodeId": "73:3379",
+        "sizePx": [
+          88,
+          28
+        ],
+        "outline": "3px thick black ring with 6x6 corner glyphs, then a 1px inner outline 4px in (inset 4)",
+        "fill": "#FFFFFF inset 5px",
+        "pressed": "black fill, white text",
+        "disabled": "ring #C0C0C0 (dithered mask in 1-bit), text #C0C0C0"
+      },
+      "Secondary": {
+        "nodeId": "73:3521",
+        "sizePx": [
+          80,
+          16
+        ],
+        "outline": "1px black, 3px corners",
+        "font": "FindersKeepers"
+      }
+    },
+    "states": [
+      "Rest",
+      "Pressed",
+      "Disabled"
+    ],
+    "textFontPx": 16,
+    "labelCentred": true
+  },
+  "textField": {
+    "nodeId": "73:3745",
+    "widthPx": 170,
+    "border": "1px black",
+    "fill": "#FFFFFF",
+    "padding": 3,
+    "textBoxHeightPx": 16,
+    "textInsetLeftPx": 2,
+    "lineHeightPx": 14,
+    "textInput": {
+      "nodeId": "73:3748",
+      "labelPositions": [
+        "Left",
+        "Top"
+      ]
+    }
+  },
+  "checkbox": {
+    "nodeId": "73:3697",
+    "boxPx": 12,
+    "gapToLabelPx": 4,
+    "labelFontPx": 16,
+    "labelLineHeightPx": 12,
+    "glyphNodeId": "1:4107 (Check 9x9)"
+  },
+  "radio": {
+    "nodeId": "73:3700",
+    "outlinePx": 12,
+    "dotPx": 6,
+    "dotInsetPx": 3,
+    "gapToLabelPx": 4
+  },
+  "popUpMenu": {
+    "nodeId": "73:3703",
+    "heightPx": 19,
+    "widthExamplePx": 157,
+    "border": "1px black",
+    "fill": "#FFFFFF",
+    "dropShadow": "offset 1,1 in black (3px inset on top-left)",
+    "caret": {
+      "glyph": "Caret Down",
+      "sizePx": [
+        11,
+        6
+      ],
+      "rightInsetPx": 5
+    },
+    "labelLeftPx": 15
+  },
+  "menu": {
+    "itemNodeId": "3:5926",
+    "rowSizePx": [
+      163,
+      16
+    ],
+    "types": [
+      "Action",
+      "Hierarchical"
+    ],
+    "states": [
+      "Active",
+      "Hover",
+      "Disabled",
+      "Disabled (1-bit)"
+    ],
+    "containerNodeId": "3:5921",
+    "menuBarHeightPx": 19,
+    "hoverRow": "inverted (see 8-bit nodes for colours, not yet read)"
+  },
+  "scrollBar": {
+    "nodeId": "68:2020",
+    "thicknessPx": 15,
+    "variants": [
+      "Enabled",
+      "Disabled",
+      "Inactive"
+    ],
+    "colours": [
+      "8-bit",
+      "1-bit"
+    ],
+    "verticalExampleLengthPx": 158
+  },
+  "progressBar": {
+    "nodeId": "142:4586",
+    "heightPx": 11,
+    "widthExamplePx": 161,
+    "colours": [
+      "8-bit",
+      "1-bit"
+    ]
+  },
+  "listRow": {
+    "nodeId": "147:4746",
+    "rowHeightPx": 16,
+    "levels": [
+      "L1",
+      "L2",
+      "L3"
+    ]
+  },
+  "dialog": {
+    "nodeId": "177:8513",
+    "borderSizePx": [
+      387,
+      295
+    ],
+    "alertExample": "68:2059 (366x111)",
+    "modalBorderThicknessPx": 3
+  },
+  "window": {
+    "titleBarNodeId": "68:1778",
+    "closeZoomBoxExamplePx": [
+      46,
+      50
+    ],
+    "stickyControlsPx": {
+      "zoom": 7,
+      "close": 7,
+      "resize": 8
+    }
+  },
+  "symbols": {
+    "check": "9x9",
+    "dash": "9x9",
+    "command": "9x9",
+    "caretDown": "11x6",
+    "caretRight": "6x11",
+    "sparkle": "9x9"
+  },
+  "iconSizesPx": {
+    "small": 42,
+    "finderLarge": [
+      71,
+      44
+    ],
+    "finderSmall": [
+      87,
+      16
+    ],
+    "large": 32
+  },
+  "notRead": [
+    "Menu row 8-bit hover colours",
+    "title bar and window frame fills",
+    "scroll bar thumb and arrow fills",
+    "dialog fills",
+    "balloon help",
+    "desktop patterns"
+  ]
+}

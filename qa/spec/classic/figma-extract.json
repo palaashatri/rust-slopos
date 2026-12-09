@@ -360,6 +360,7 @@
   ],
   "notInKit": {
     "statement": "The kit defines only windows (title bar, window actions, content, status bar), scroll bars, slider track, progress bar, contextual menu rows and separator, icons, cursor arrow and text styles. It has NO button, text field, checkbox, radio, tab, popup, dialog or list component.",
-    "decision": "Those controls are SLOPOS-authored in the Classic style using the extracted colours, 1 px black borders and hard 1 px bevels from the effect styles, and are marked AUTHORED, not EXTRACTED, in the dataset."
+    "decision": "Those controls are SLOPOS-authored in the Classic style using the extracted colours, 1 px black borders and hard 1 px bevels from the effect styles, and are marked AUTHORED, not EXTRACTED, in the dataset.",
+    "superseded": "The Classic Macintosh UI Kit (LGMlwNCoVdakZxDBvPKg1W) does define button, text field, checkbox, radio, pop-up menu, list row and dialog; see figma-extract-classic-kit.json. Controls it covers are EXTRACTED from it; only controls neither kit defines are AUTHORED."
   }
 }
