@@ -1,0 +1,226 @@
+{
+  "schemaVersion": 1,
+  "category": "figma-extract",
+  "status": "EXTRACTED_NOT_CONFORMANCE",
+  "source": {
+    "fileKey": "eMYdjtpdUDDqvKZhoZRrM6",
+    "retrievedUtc": "2026-12-09",
+    "note": "Owner's copy of the community System 7 kit. Node ids differ from the older cached XML (73:xxxx ids do not exist in this copy)."
+  },
+  "measurementsPx": [
+    {
+      "id": "window.title_bar.height",
+      "valuePx": 17,
+      "nodeId": "1:10264",
+      "states": [
+        "focus",
+        "onblur"
+      ],
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "window.title_bar.width_example",
+      "valuePx": 392,
+      "nodeId": "1:10264",
+      "authority": "EXAMPLE"
+    },
+    {
+      "id": "window.action.close_size",
+      "valuePx": 11,
+      "nodeId": "1:10173",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "window.action.maximise_size",
+      "valuePx": 11,
+      "nodeId": "1:10189",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "window.action.resize_size",
+      "valuePx": 10,
+      "nodeId": "29:1401",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "window.statusbar.height",
+      "valuePx": 24,
+      "nodeId": "7:7036",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "scrollbar.thickness",
+      "valuePx": 16,
+      "nodeId": "29:1126",
+      "states": [
+        "enabled",
+        "disabled"
+      ],
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "scrollbar.arrow_size",
+      "valuePx": 14,
+      "nodeId": "29:1125",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "slider.track.thickness",
+      "valuePx": 14,
+      "nodeId": "105:618",
+      "authority": "EXTRACTED",
+      "note": "horizontal 16x14, vertical 14x16"
+    },
+    {
+      "id": "progress_bar.height",
+      "valuePx": 11,
+      "nodeId": "119:1748",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "menu.row.height",
+      "valuePx": 16,
+      "nodeId": "201:2273",
+      "states": [
+        "default",
+        "disabled",
+        "selected"
+      ],
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "menu.row.padding_left",
+      "valuePx": 14,
+      "nodeId": "201:2273",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "menu.row.padding_right",
+      "valuePx": 4,
+      "nodeId": "201:2273",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "menu.row.shortcut_gap",
+      "valuePx": 3,
+      "nodeId": "201:2273",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "menu.separator.height",
+      "valuePx": 14,
+      "nodeId": "201:2260",
+      "authority": "EXTRACTED"
+    },
+    {
+      "id": "icon.folder.size",
+      "widthPx": 31,
+      "heightPx": 25,
+      "nodeId": "7:7458",
+      "authority": "EXTRACTED"
+    }
+  ],
+  "menuRowColors": {
+    "default": {
+      "fill": "transparent",
+      "ink": "#000000"
+    },
+    "disabled": {
+      "ink": "#A5A5A5"
+    },
+    "selected": {
+      "fill": "#000000",
+      "ink": "#FFFFFF"
+    },
+    "nodeId": "201:2273"
+  },
+  "effects": [
+    {
+      "id": "strong-drop-shadow",
+      "type": "DROP_SHADOW",
+      "color": "#000000",
+      "offsetPx": [
+        1,
+        1
+      ],
+      "blurPx": 0,
+      "spreadPx": 0
+    },
+    {
+      "id": "bevel-button",
+      "effects": [
+        {
+          "type": "DROP_SHADOW",
+          "color": "#00000099",
+          "offsetPx": [
+            1,
+            1
+          ],
+          "blurPx": 0
+        },
+        {
+          "type": "INNER_SHADOW",
+          "color": "#FFFFFF99",
+          "offsetPx": [
+            1,
+            1
+          ],
+          "blurPx": 0
+        }
+      ]
+    },
+    {
+      "id": "inner-button",
+      "type": "INNER_SHADOW",
+      "color": "#00000099",
+      "offsetPx": [
+        1,
+        1
+      ],
+      "blurPx": 0
+    }
+  ],
+  "textStyles": [
+    {
+      "id": "headline",
+      "family": "Squada One",
+      "sizePx": 15,
+      "weight": 400,
+      "lineHeight": 1.2,
+      "letterSpacingPx": 3.5
+    },
+    {
+      "id": "body/wide",
+      "family": "VT323",
+      "sizePx": 13,
+      "weight": 400,
+      "lineHeight": 1.2,
+      "letterSpacingPx": 5
+    },
+    {
+      "id": "body/narrow",
+      "family": "VT323",
+      "sizePx": 13,
+      "note": "letter spacing not read"
+    },
+    {
+      "id": "display",
+      "family": "EB Garamond",
+      "sizePt": 72
+    },
+    {
+      "id": "body/bold list item",
+      "family": "Press Start 2P",
+      "sizePx": 9,
+      "weight": 400,
+      "lineHeightPx": 16,
+      "letterSpacingPx": -0.36,
+      "note": "the variable definition reports -4, the node reports -0.36px; treat as unresolved"
+    }
+  ],
+  "openQuestions": [
+    "The kit's fonts (Squada One, VT323, Press Start 2P, EB Garamond) are stylised pixel/display faces, not System 7's Chicago or Geneva. Whether SLOPOS Classic uses them is a design decision; their licenses are not yet verified.",
+    "The kit's selected menu row is black with white text; PLATINUM uses #333399 with white text.",
+    "Button geometry is not in this extract: the window page has no button component. Locate it on the Examples page (7:6644) in a follow-up."
+  ]
+}

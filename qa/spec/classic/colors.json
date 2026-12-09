@@ -1,24 +1,82 @@
 {
   "schemaVersion": 1,
   "category": "colors",
-  "status": "SOURCE_PENDING",
-  "sourceNodeIds": [],
-  "palette": [],
+  "status": "PARTIAL_EXTRACTED_FROM_COMMUNITY_KIT_COPY",
+  "sourceNodeIds": [
+    "7:6645"
+  ],
+  "palette": [
+    {
+      "id": "gray/white",
+      "hex": "#FFFFFF",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "gray/100",
+      "hex": "#EFEFEF",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "gray/300",
+      "hex": "#A5A5A5",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "gray/400",
+      "hex": "#868686",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "gray/500",
+      "hex": "#666666",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "gray/black",
+      "hex": "#000000",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "lavender/100",
+      "hex": "#DADAFC",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "lavender/200",
+      "hex": "#B3B3F9",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    },
+    {
+      "id": "lavender/500",
+      "hex": "#545483",
+      "status": "EXTRACTED",
+      "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the community System 7 kit), get_variable_defs on node 7:6645, retrieved 2026-12-09"
+    }
+  ],
   "variantsObservedInContract": [
     {
       "id": "reference.one_bit",
       "classification": "OPTIONAL_VARIANT",
       "values": null,
-      "provenance": "AGENTS.md §5; applicability and colors not freshly extracted."
+      "provenance": "AGENTS.md \u00a75; applicability and colors not freshly extracted."
     },
     {
       "id": "reference.eight_bit",
       "classification": "OPTIONAL_VARIANT",
       "values": null,
-      "provenance": "AGENTS.md §5; applicability and colors not freshly extracted."
+      "provenance": "AGENTS.md \u00a75; applicability and colors not freshly extracted."
     }
   ],
   "notes": [
-    "No color values, token names, or exact Figma source nodes have been extracted."
+    "Values are the named styles the kit's window page uses. Roles (which colour is the menu highlight, window frame, and so on) are not yet mapped to SLOPOS palette roles. The kit's selected menu row is black with white text, which differs from the provisional PLATINUM menu_highlight (#333399).",
+    "This is a community kit and not Apple's artwork; contract conformance is still NOT_RUN."
   ]
 }
