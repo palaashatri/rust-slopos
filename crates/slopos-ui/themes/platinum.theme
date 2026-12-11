@@ -1,0 +1,47 @@
+# SLOPOS Platinum: the provisional default appearance (Design Bible 5.2).
+# One `role = #rrggbb` or `role = #rrggbbaa` per line. Every role is required.
+name = "Platinum"
+
+surface = #dddddd
+content = #ffffff
+ink = #000000
+ink_disabled = #808080
+ink_secondary = #555555
+border = #000000
+bevel_light = #ffffff
+bevel_shadow = #888888
+selection = #ccccff
+selection_ink = #000000
+selection_inactive = #dddddd
+focus = #000000
+menu_highlight = #333399
+menu_highlight_ink = #ffffff
+danger = #bb0000
+track = #eeeeee
+thumb = #bbbbdd
+scrim = #00000055
+
+# Roles a Modern style needs. Platinum maps them onto its existing colours, so
+# adding them changes no pixel.
+card = #ffffff
+popover = #ffffff
+primary = #333399
+primary_ink = #ffffff
+secondary = #dddddd
+secondary_ink = #000000
+muted = #eeeeee
+muted_ink = #555555
+accent = #ccccff
+accent_ink = #000000
+input = #ffffff
+ring = #000000
+titlebar = #dddddd
+titlebar_ink = #000000
+sidebar = #dddddd
+sidebar_ink = #000000
+success = #006600
+warning = #996600
+code_keyword = #333399
+code_string = #006600
+code_number = #996600
+code_comment = #555555
