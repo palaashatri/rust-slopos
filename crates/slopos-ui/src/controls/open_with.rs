@@ -12,10 +12,10 @@ use crate::event::{AccessibilityRequest, Event, Key, Modifiers};
 use crate::foundation::geometry::Rect;
 use crate::primitives::button_plate::ButtonPlateVariant;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::Font;
 use crate::theme::palette;
 
-const ROW_HEIGHT: u32 = 18;
 const ID_LIST: u64 = 1;
 const ID_CANCEL: u64 = 2;
 const ID_OPEN: u64 = 3;
@@ -63,7 +63,7 @@ impl OpenWithChooser {
             title: title.to_owned(),
             font: Font::system(12.0),
             subject: file_name.to_owned(),
-            list: ListView::new(id + ID_LIST, "Applications", ROW_HEIGHT),
+            list: ListView::new(id + ID_LIST, "Applications", style().row_height),
             cancel: Button::new(id + ID_CANCEL, "Cancel", ButtonPlateVariant::Regular),
             open: Button::new(id + ID_OPEN, "Open", ButtonPlateVariant::Default),
             focus: FocusChain::new(vec![id + ID_LIST, id + ID_CANCEL, id + ID_OPEN]),
@@ -145,7 +145,7 @@ impl OpenWithChooser {
             x: inner_x + 1,
             y: list_top,
             width: inner_width - 2,
-            height: (buttons_y - 18 - list_top).max(ROW_HEIGHT as i32) as u32,
+            height: (buttons_y - 18 - list_top).max(style().row_height as i32) as u32,
         });
         self.open.bounds = Rect {
             x: x + width as i32 - 12 - 80,

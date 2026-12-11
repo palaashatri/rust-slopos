@@ -14,13 +14,10 @@ use super::list::{ListOutcome, ListView};
 use crate::event::{Event, Modifiers, PointerButton};
 use crate::foundation::geometry::Rect;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
-/// Height of the header row, in logical pixels.
-const HEADER_HEIGHT: u32 = 20;
-/// Horizontal text inset from a cell's left edge.
-const PADDING: i32 = 4;
 /// The most columns a table keeps; extra columns are dropped.
 pub const MAX_COLUMNS: usize = 256;
 /// At most this many body rows are exposed to assistive technology at once.
@@ -95,9 +92,9 @@ impl TableView {
         self.bounds = bounds;
         self.list.set_bounds(Rect {
             x: bounds.x,
-            y: bounds.y.saturating_add(HEADER_HEIGHT as i32),
+            y: bounds.y.saturating_add(style().table_header_height as i32),
             width: bounds.width,
-            height: bounds.height.saturating_sub(HEADER_HEIGHT),
+            height: bounds.height.saturating_sub(style().table_header_height),
         });
     }
 
@@ -171,7 +168,7 @@ impl TableView {
             x: clamp_i32(start),
             y: self.bounds.y,
             width,
-            height: HEADER_HEIGHT,
+            height: style().table_header_height,
         })
     }
 
@@ -181,7 +178,7 @@ impl TableView {
             x: self.bounds.x,
             y: self.bounds.y,
             width: self.bounds.width,
-            height: HEADER_HEIGHT,
+            height: style().table_header_height,
         };
         if !header.contains(x, y) {
             return None;
@@ -248,7 +245,7 @@ impl TableView {
                 x: self.bounds.x,
                 y: self.bounds.y,
                 width: self.bounds.width,
-                height: HEADER_HEIGHT.min(self.bounds.height),
+                height: style().table_header_height.min(self.bounds.height),
             },
             colors.surface,
         )?;
@@ -260,7 +257,13 @@ impl TableView {
                 surface.stroke_rect(rect, colors.bevel_shadow)?;
                 let extent = measure(&spec.title, font);
                 let y = rect.y + (rect.height as i32 - extent.height as i32) / 2;
-                surface.draw_text(&spec.title, rect.x + PADDING, y, font, colors.ink)
+                surface.draw_text(
+                    &spec.title,
+                    rect.x + style().table_padding,
+                    y,
+                    font,
+                    colors.ink,
+                )
             })?;
         }
 
@@ -291,7 +294,7 @@ impl TableView {
                     let extent = measure(text, font);
                     let y = cell.y + (cell.height as i32 - extent.height as i32) / 2;
                     surface.with_clip(cell, || {
-                        surface.draw_text(text, cell.x + PADDING, y, font, ink)
+                        surface.draw_text(text, cell.x + style().table_padding, y, font, ink)
                     })?;
                 }
                 Ok(())
