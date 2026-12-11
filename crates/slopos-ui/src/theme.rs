@@ -150,7 +150,8 @@ pub enum ThemeError {
 
 fn parse_colour(value: &str) -> Option<Color> {
     let hex = value.strip_prefix('#')?;
-    if !hex.is_ascii() || !(hex.len() == 6 || hex.len() == 8) {
+    // `from_str_radix` accepts a leading `+`, so require real hex digits.
+    if !(hex.len() == 6 || hex.len() == 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let byte = |index: usize| u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).ok();
@@ -194,7 +195,17 @@ pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
             continue;
         }
         // The colour is the first word; anything after whitespace is a comment.
-        let colour_text = value.split_whitespace().next().unwrap_or("").to_string();
+        let value = value.trim();
+        let (colour_text, rest) = match value.split_once(char::is_whitespace) {
+            Some((colour, rest)) => (colour.to_string(), rest.trim()),
+            None => (value.to_string(), ""),
+        };
+        if !rest.is_empty() && !rest.starts_with('#') {
+            return Err(ThemeError::BadColour {
+                line,
+                value: value.to_string(),
+            });
+        }
         let colour = parse_colour(&colour_text).ok_or_else(|| ThemeError::BadColour {
             line,
             value: colour_text.clone(),
@@ -346,7 +357,17 @@ mod tests {
             parse_theme(&text),
             Err(ThemeError::UnknownRole { role, .. }) if role == "sparkle"
         ));
-        for bad in ["#12345", "123456", "#gggggg", "#1234567", "#12345é", ""] {
+        for bad in [
+            "#12345",
+            "123456",
+            "#gggggg",
+            "#1234567",
+            "#12345é",
+            "",
+            "#+1+2+3",
+            "#102030 garbage",
+            "#102030 = #ffffff",
+        ] {
             let text = full_dataset().replacen("surface = #102030", &format!("surface = {bad}"), 1);
             assert!(
                 matches!(
