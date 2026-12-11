@@ -12,6 +12,7 @@
 //!   also exposes each app's AccessKit tree over AT-SPI (feature `atspi`).
 pub mod accessibility;
 pub mod animation;
+pub mod contrast;
 pub mod controls;
 pub mod event;
 pub mod foundation;

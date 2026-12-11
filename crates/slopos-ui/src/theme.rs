@@ -248,6 +248,12 @@ pub fn platinum() -> &'static Theme {
     })
 }
 
+/// Every theme dataset compiled into the toolkit. The contrast tests walk this
+/// list, so a theme registered here is checked automatically.
+pub fn builtin_themes() -> Vec<&'static Theme> {
+    vec![platinum()]
+}
+
 /// The palette for the current process. Only Platinum exists until the
 /// appearance setting lands.
 pub fn palette() -> &'static Palette {
