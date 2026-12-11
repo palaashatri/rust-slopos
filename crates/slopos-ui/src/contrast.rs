@@ -1,0 +1,217 @@
+//! WCAG 2.x contrast maths and the role-pair checks every theme must pass.
+//! Portable: no X11, GTK or D-Bus (AGENTS.md toolkit rule 1).
+//!
+//! The checks are headless tests over [`crate::theme::builtin_themes`], so a
+//! new theme dataset is covered as soon as it is registered there. Failures
+//! name the theme, the role pair and the measured ratio.
+
+use crate::foundation::color::Color;
+
+/// Linearised sRGB channel in `0.0..=1.0`.
+fn linear(channel: u8) -> f64 {
+    let value = f64::from(channel) / 255.0;
+    if value <= 0.03928 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG relative luminance of an opaque colour.
+pub fn relative_luminance(color: Color) -> f64 {
+    0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+}
+
+/// WCAG contrast ratio, from 1.0 (identical) to 21.0 (black on white). Alpha
+/// is ignored: callers pass the opaque colours that are actually composited.
+pub fn contrast_ratio(a: Color, b: Color) -> f64 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{builtin_themes, Palette};
+
+    /// What a pair is, which sets the bar it must meet.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Kind {
+        /// Text at normal size.
+        Text,
+        /// Large text and non-text UI components (boundaries, thumbs, focus).
+        Component,
+    }
+
+    struct Pair {
+        label: &'static str,
+        kind: Kind,
+        pick: fn(&Palette) -> (Color, Color),
+    }
+
+    const PAIRS: &[Pair] = &[
+        Pair {
+            label: "ink on surface",
+            kind: Kind::Text,
+            pick: |p| (p.ink, p.surface),
+        },
+        Pair {
+            label: "ink on content",
+            kind: Kind::Text,
+            pick: |p| (p.ink, p.content),
+        },
+        Pair {
+            label: "ink_secondary on surface",
+            kind: Kind::Text,
+            pick: |p| (p.ink_secondary, p.surface),
+        },
+        Pair {
+            label: "ink_secondary on content",
+            kind: Kind::Text,
+            pick: |p| (p.ink_secondary, p.content),
+        },
+        Pair {
+            label: "selection_ink on selection",
+            kind: Kind::Text,
+            pick: |p| (p.selection_ink, p.selection),
+        },
+        Pair {
+            label: "menu_highlight_ink on menu_highlight",
+            kind: Kind::Text,
+            pick: |p| (p.menu_highlight_ink, p.menu_highlight),
+        },
+        Pair {
+            label: "ink_disabled on surface",
+            kind: Kind::Component,
+            pick: |p| (p.ink_disabled, p.surface),
+        },
+        Pair {
+            label: "focus on surface",
+            kind: Kind::Component,
+            pick: |p| (p.focus, p.surface),
+        },
+        Pair {
+            label: "danger on surface",
+            kind: Kind::Text,
+            pick: |p| (p.danger, p.surface),
+        },
+        Pair {
+            label: "thumb on track",
+            kind: Kind::Component,
+            pick: |p| (p.thumb, p.track),
+        },
+    ];
+
+    fn bar(kind: Kind, high_contrast: bool) -> f64 {
+        match (kind, high_contrast) {
+            (Kind::Text, false) => 4.5,
+            (Kind::Component, false) => 3.0,
+            (Kind::Text, true) => 7.0,
+            (Kind::Component, true) => 4.5,
+        }
+    }
+
+    /// Pairs the provisional Platinum palette does not meet. Each entry pins
+    /// the measured ratio to two decimals, so the list can neither grow nor go
+    /// stale unnoticed: a changed ratio, or a pair that now passes, fails the
+    /// test until the entry is updated or removed. The Classic themes (#160)
+    /// must clear every bar, so none of these may be copied into their rows.
+    const KNOWN_BELOW_BAR: &[(&str, &str, f64)] = &[
+        // Disabled text is exempt under WCAG 1.4.3, but the programme checks
+        // it at the component bar; Platinum misses it by a hair.
+        ("Platinum", "ink_disabled on surface", 2.91),
+        // The scroll thumb is a flat fill distinguished from the track by a
+        // light tint only.
+        ("Platinum", "thumb on track", 1.61),
+    ];
+
+    fn is_high_contrast(name: &str) -> bool {
+        name.to_ascii_lowercase().contains("high contrast")
+    }
+
+    #[test]
+    fn ratio_matches_published_wcag_values() {
+        let black = Color::BLACK;
+        let white = Color::WHITE;
+        assert!((contrast_ratio(black, white) - 21.0).abs() < 1e-9);
+        assert!((contrast_ratio(white, white) - 1.0).abs() < 1e-9);
+        // #767676 on white is the well-known smallest grey that passes 4.5:1.
+        let grey = Color {
+            red: 0x76,
+            green: 0x76,
+            blue: 0x76,
+            alpha: 0xff,
+        };
+        let ratio = contrast_ratio(grey, white);
+        assert!((4.5..4.6).contains(&ratio), "{ratio}");
+        // Order does not matter.
+        assert_eq!(contrast_ratio(grey, white), contrast_ratio(white, grey));
+    }
+
+    #[test]
+    fn every_theme_meets_its_bars_except_the_pinned_known_gaps() {
+        let mut failures = Vec::new();
+        for theme in builtin_themes() {
+            let high = is_high_contrast(&theme.name);
+            for pair in PAIRS {
+                let (a, b) = (pair.pick)(&theme.palette);
+                let ratio = contrast_ratio(a, b);
+                let needed = bar(pair.kind, high);
+                let known = KNOWN_BELOW_BAR
+                    .iter()
+                    .find(|(name, label, _)| *name == theme.name && *label == pair.label);
+                match (ratio >= needed, known) {
+                    (true, None) => {}
+                    (true, Some(_)) => failures.push(format!(
+                        "{} / {}: now {ratio:.2}:1 meets the {needed}:1 bar; remove it from KNOWN_BELOW_BAR",
+                        theme.name, pair.label
+                    )),
+                    (false, Some((_, _, pinned))) => {
+                        if (ratio - pinned).abs() >= 0.005 {
+                            failures.push(format!(
+                                "{} / {}: measured {ratio:.2}:1 but pinned {pinned:.2}:1; update the pin deliberately",
+                                theme.name, pair.label
+                            ));
+                        }
+                    }
+                    (false, None) => failures.push(format!(
+                        "{} / {}: {ratio:.2}:1 is below the {needed}:1 bar",
+                        theme.name, pair.label
+                    )),
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "contrast failures:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn known_gaps_name_real_themes_and_pairs() {
+        let themes = builtin_themes();
+        for (name, label, _) in KNOWN_BELOW_BAR {
+            assert!(
+                themes.iter().any(|theme| theme.name == *name),
+                "unknown theme {name}"
+            );
+            assert!(
+                PAIRS.iter().any(|pair| pair.label == *label),
+                "unknown pair {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn high_contrast_names_get_the_stricter_bars() {
+        assert!(is_high_contrast("Classic High Contrast"));
+        assert!(is_high_contrast("Modern high contrast"));
+        assert!(!is_high_contrast("Platinum"));
+        assert_eq!(bar(Kind::Text, true), 7.0);
+        assert_eq!(bar(Kind::Component, true), 4.5);
+        assert_eq!(bar(Kind::Text, false), 4.5);
+        assert_eq!(bar(Kind::Component, false), 3.0);
+    }
+}
