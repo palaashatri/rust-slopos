@@ -17,6 +17,10 @@
 //!   geometry: rounded corners are the spans from [`rounded_spans`], and
 //!   outlines are the four edges from [`stroke_edge_rects`]. Each quad is
 //!   drawn as a solid premultiplied colour.
+//! - `SmoothRoundedRect` and `Shadow` (the Modern style) are not implemented
+//!   here and fail with [`ListError::Unsupported`], so the frame falls back to
+//!   the CPU reference. They need anti-aliased coverage, which the Phase-A
+//!   quads do not have.
 //! - `TextRun` is **rasterised on the CPU**. The glyphs come from the existing
 //!   [`crate::text`] code, are composited into a premultiplied layer with the
 //!   reference's straight-over blend, and then the layer is uploaded as an
@@ -371,6 +375,10 @@ impl Recorder {
                     self.solid(span, *color);
                 }
             }
+            DrawCommand::SmoothRoundedRect { .. } => {
+                return Err(ListError::Unsupported("SmoothRoundedRect"));
+            }
+            DrawCommand::Shadow { .. } => return Err(ListError::Unsupported("Shadow")),
             DrawCommand::StrokeRect { rect, color } => {
                 for edge in stroke_edge_rects(*rect)? {
                     let device = to_device(edge, self.scale)?;
