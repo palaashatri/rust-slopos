@@ -639,6 +639,16 @@ mod tests {
                 "061c2e51489635a9",
                 "7497beff89ece810",
             ]),
+            // Arch ttf-liberation as installed in the installed-VM build
+            // container (workflow run 48993368002 and run 48980430262).
+            "856227d3d647f657" => Some([
+                "0d502205e9f2e95b",
+                "9d6599cf8cb51a05",
+                "bbbecec8585fe7ed",
+                "9c403057606dbb71",
+                "78630e42c4b22c4f",
+                "83d94130183bb3ab",
+            ]),
             _ => None,
         }
     }
