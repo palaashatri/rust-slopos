@@ -41,6 +41,34 @@ typography, events, theme and accessibility primitives. No app-specific
 reverse dependencies in the portable toolkit. Native platform adapters
 may depend on the toolkit, never the reverse.
 
+## Decision record: immediate-mode and GPU toolkits considered, not adopted
+
+Recorded 2026-12-12 (issue #165). SLOPOS keeps its own toolkit (above). Three
+existing toolkits were considered; none was benchmarked, and none is ruled out
+for a narrow use.
+
+**What was checked.** On 2026-12-12 the current documentation for each library
+was queried (Context7) for rendering model, repaint behaviour and accessibility.
+**What was not checked:** nothing was built or measured; no Raspberry Pi Zero 2 W
+was used; no licence or dependency audit was done; behaviour of versions other
+than the documentation indexed that day is unknown.
+
+| Toolkit | Findings from its documentation | Why not adopted |
+| --- | --- | --- |
+| Dear ImGui | The UI is issued every frame (`NewFrame` ... `Render`). Its wiki has a recipe for idling outside ImGui, so a power-saving loop is possible but is the application's job. The documentation retrieved says nothing about accessibility. | An idle-friendly loop must be built and kept correct (AGENTS.md rule 4, no polling, and idle CPU on the Pi Zero 2 W). No accessibility tree is documented, and SLOPOS requires one for every control. Classic's pixel-exact geometry is not what it draws. It would also replace every app. Reasonable for a debug overlay or tool. |
+| egui | AccessKit support is on by default in native `eframe` apps (`Context::enable_accesskit()` for other integrations). `request_repaint` and `request_repaint_after` let an integration sleep until a repaint is requested; each request runs two passes. | The closest fit, but it is still immediate-mode: the whole UI runs again on each repaint, and the Classic System 7 look is pixel-exact bitmaps and 1 px bevels that SLOPOS already reproduces. Adopting it means rewriting every app and giving up a toolkit the project owns. |
+| GPUI | A GPU-accelerated "hybrid immediate and retained" framework. Its source shows X11 and Wayland platform code on Linux and a GPU renderer (Metal on macOS). No accessibility documentation was found in the results. | It needs a GPU API. The VideoCore IV of the Pi Zero 2 W is believed not to offer Vulkan; that was not verified and must be checked on the hardware before any GPU path is approved. Accessibility could not be confirmed. It is developed alongside Zed, and adopting it would reopen the settled decision that SLOPOS owns its toolkit. |
+
+**Consequences.** Keep `slopos-ui` and the software `RasterSurface` as the
+reference. The optional GPU executor (`render::gpu`, behind the `gpu` feature)
+stays the only GPU work, and only after parity tests. For the Modern style,
+design ideas may be borrowed (the gpui-kit look is a reference, not a
+dependency); no code or palette is copied without a licence record (issue #163).
+
+**Revisit when:** a GPU backend is approved and measured on target hardware, or
+a candidate gains a documented accessibility tree and an idle-friendly loop
+that a prototype shows meets the idle-CPU goal.
+
 ## Current milestone M0 (implemented as an initial experiment)
 
 - Existing `slopos-ui` keeps `RasterSurface` and Classic bitmap fidelity.
