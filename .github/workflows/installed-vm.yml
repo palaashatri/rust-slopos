@@ -96,7 +96,7 @@ jobs:
           REPO_COMMIT="$SOURCE_SHA" \
           SSH_KEY_PATH="$GITHUB_WORKSPACE/artifacts/vm-qa/keys/qa_key" \
           SSH_PORT=2222 \
-          WAIT_SEC=7200 \
+          WAIT_SEC=3600 \
           DISK_SIZE=20G \
           VM_MEMORY_MB=4096 \
           VM_CPUS=4 \

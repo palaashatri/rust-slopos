@@ -83,6 +83,15 @@ echo "[2/6] Clone maintained Arch releng profile"
 rsync -a "$RELENG/" "$PROFILE/"
 ROOTFS="$PROFILE/airootfs"
 
+# The stock profile boots with no serial console, so a hung guest leaves an empty serial log.
+# Mirror the kernel and systemd console to ttyS0 so the QA run can show where boot stopped.
+for entry in "$PROFILE"/efiboot/loader/entries/*.conf; do
+  [[ -f "$entry" ]] && sed -i '/^options /s/$/ console=tty0 console=ttyS0,115200/' "$entry"
+done
+for cfg in "$PROFILE"/syslinux/*.cfg; do
+  [[ -f "$cfg" ]] && sed -i '/^[[:space:]]*APPEND /s/$/ console=tty0 console=ttyS0,115200/' "$cfg"
+done
+
 PREBUILT="$ROOTFS/usr/local/lib/slopos-prebuilt"
 install -d "$PREBUILT"
 for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do

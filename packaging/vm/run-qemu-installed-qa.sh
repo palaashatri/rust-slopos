@@ -71,6 +71,7 @@ DISK_INFO="$OUTPUT_DIR/disk-info.json"
 DISK_IMAGE="$WORK_DIR/slopos-installed.qcow2"
 VARS_COPY="$WORK_DIR/OVMF_VARS.fd"
 QEMU_PID=""
+MONITOR_SOCK="$WORK_DIR/qemu-monitor.sock"
 
 find_ovmf_pair() {
   local code vars
@@ -122,6 +123,15 @@ cleanup() {
     wait "$QEMU_PID" 2>/dev/null || true
   fi
   if [[ "$status" -ne 0 ]]; then
+    # Capture what the guest screen shows, so a guest that never reaches SSH is not a black box.
+    if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null && [[ -S "$MONITOR_SOCK" ]]; then
+      python3 - "$MONITOR_SOCK" "$OUTPUT_DIR/guest-screen.ppm" <<'PY' || echo "screendump: could not capture the guest screen" >&2
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(sys.argv[1])
+time.sleep(0.5); s.recv(65536)
+s.sendall(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(2)
+PY
+    fi
     echo "===== QEMU host log =====" >&2
     tail -n 120 "$QEMU_LOG" 2>/dev/null >&2 || true
     echo "===== QEMU serial log =====" >&2
@@ -163,6 +173,7 @@ qemu-system-x86_64 \
   -vga std \
   -display none \
   -serial "file:$SERIAL_LOG" \
+  -monitor "unix:$MONITOR_SOCK,server,nowait" \
   >"$QEMU_LOG" 2>&1 &
 QEMU_PID=$!
 
