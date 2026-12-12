@@ -202,10 +202,22 @@ pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
         }
         if key == "style" {
             let value = value.trim();
-            let named = value
+            // A trailing `# comment` is allowed, as after a colour: the value
+            // is the first word and the rest must be empty or a comment.
+            let (word, rest) = match value.split_once(char::is_whitespace) {
+                Some((word, rest)) => (word, rest.trim()),
+                None => (value, ""),
+            };
+            if !rest.is_empty() && !rest.starts_with('#') {
+                return Err(ThemeError::BadStyle {
+                    line,
+                    value: value.to_string(),
+                });
+            }
+            let named = word
                 .strip_prefix('"')
                 .and_then(|rest| rest.strip_suffix('"'))
-                .unwrap_or(value);
+                .unwrap_or(word);
             let chosen = match named {
                 "classic" => &CLASSIC,
                 "modern" => &MODERN,
@@ -532,6 +544,21 @@ mod tests {
         );
         assert!(matches!(
             parse_theme(&with("style = \"glass\"")),
+            Err(ThemeError::BadStyle { .. })
+        ));
+        // The documented trailing comment is accepted; other trailing text is not.
+        assert_eq!(
+            parse_theme(&with("style = \"modern\"   # rounded corners"))
+                .unwrap()
+                .style,
+            &MODERN
+        );
+        assert!(matches!(
+            parse_theme(&with("style = modern garbage")),
+            Err(ThemeError::BadStyle { .. })
+        ));
+        assert!(matches!(
+            parse_theme(&with("style = modern = classic")),
             Err(ThemeError::BadStyle { .. })
         ));
         let twice = format!("{}style = modern\nstyle = classic\n", full_dataset());
