@@ -74,6 +74,26 @@ pub enum DrawCommand {
         radius: u32,
         color: Color,
     },
+    /// Like [`DrawCommand::RoundedRect`] but with anti-aliased corners, for the
+    /// Modern style. The Classic command is unchanged, so its goldens hold.
+    SmoothRoundedRect {
+        rect: Rect,
+        radius: u32,
+        color: Color,
+    },
+    /// A drop shadow of a rounded `rect`, moved by (`offset_x`, `offset_y`)
+    /// and blurred by `blur` logical pixels (clamped to
+    /// [`crate::render::MAX_SHADOW_BLUR`]). A shadow too large to blur within
+    /// [`crate::render::MAX_SHADOW_MASK_PIXELS`] is drawn hard-edged at half
+    /// the colour's alpha. Record it before the shape it belongs to.
+    Shadow {
+        rect: Rect,
+        radius: u32,
+        blur: u32,
+        offset_x: i32,
+        offset_y: i32,
+        color: Color,
+    },
     /// A one-logical-pixel outline just inside `rect`.
     StrokeRect {
         rect: Rect,
@@ -117,6 +137,10 @@ pub enum ListError {
     UnbalancedClip,
     #[error("command refers to an image that this list does not own")]
     UnknownImage,
+    /// The executor has no implementation of this command. The CPU reference
+    /// has them all, so the caller falls back to it.
+    #[error("{0} is not supported by this backend")]
+    Unsupported(&'static str),
     #[error(transparent)]
     Render(#[from] RenderError),
 }
@@ -267,6 +291,19 @@ impl DrawList {
                     radius,
                     color,
                 } => fill_rounded(surface, *rect, *radius, *color)?,
+                DrawCommand::SmoothRoundedRect {
+                    rect,
+                    radius,
+                    color,
+                } => surface.fill_smooth_rounded_rect(*rect, *radius, *color)?,
+                DrawCommand::Shadow {
+                    rect,
+                    radius,
+                    blur,
+                    offset_x,
+                    offset_y,
+                    color,
+                } => surface.draw_shadow(*rect, *radius, *blur, *offset_x, *offset_y, *color)?,
                 DrawCommand::StrokeRect { rect, color } => stroke_edges(surface, *rect, *color)?,
                 DrawCommand::TextRun {
                     x,

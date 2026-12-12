@@ -24,9 +24,12 @@ pub mod adapter;
 pub mod gpu;
 /// Backend-neutral draw lists, executed onto this surface as the CPU reference.
 pub mod list;
+/// Anti-aliased rounded rectangles and drop shadows for the Modern style.
+mod modern;
 /// The recording mode of [`RasterSurface`]: paint is captured as a [`DrawList`].
 mod recording;
 
+pub use modern::{MAX_SHADOW_BLUR, MAX_SHADOW_MASK_PIXELS};
 use recording::Recorder;
 
 #[derive(Debug, thiserror::Error)]
