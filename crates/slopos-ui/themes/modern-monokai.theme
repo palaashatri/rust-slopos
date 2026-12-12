@@ -1,0 +1,51 @@
+# SLOPOS Modern Monokai. The base values are the conventional Monokai palette
+# (#272822 background, #f8f8f2 foreground, #f92672 pink, #a6e22e green, #e6db74
+# yellow, #ae81ff purple, #49483e selection) as widely published for editors.
+# Colour values only. The licence of the Monokai colour scheme itself is NOT
+# verified; this is an open item for the provenance audit (issue #163). Ink,
+# disabled ink, comment and danger are lightened here to meet the contrast
+# bars, and the menu highlight ink is black on the pink.
+name = "Modern Monokai"
+style = "modern"
+
+surface = #272822
+content = #1e1f1c
+ink = #f8f8f2
+ink_disabled = #8f8f7a
+ink_secondary = #b8b8a8
+border = #49483e
+bevel_light = #3e3d32
+bevel_shadow = #141510
+selection = #49483e
+selection_ink = #f8f8f2
+selection_inactive = #3e3d32
+focus = #a6e22e
+menu_highlight = #f92672
+menu_highlight_ink = #000000
+danger = #ff5c8a
+track = #3e3d32
+thumb = #8f8f7a
+scrim = #000000aa
+
+card = #2f302a
+popover = #2f302a
+primary = #f92672
+primary_ink = #000000
+secondary = #3e3d32
+secondary_ink = #f8f8f2
+muted = #34352e
+muted_ink = #b8b8a8
+accent = #49483e
+accent_ink = #f8f8f2
+input = #49483e
+ring = #a6e22e
+titlebar = #2f302a
+titlebar_ink = #f8f8f2
+sidebar = #22231e
+sidebar_ink = #f8f8f2
+success = #a6e22e
+warning = #e6db74
+code_keyword = #f92672
+code_string = #e6db74
+code_number = #ae81ff
+code_comment = #b8b8a8

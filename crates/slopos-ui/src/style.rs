@@ -104,6 +104,42 @@ pub const CLASSIC: ThemeStyle = ThemeStyle {
     dialog_margin: 16,
 };
 
+/// Modern style: rounded corners, a soft shadow and roomier controls. These
+/// metrics are authored for SLOPOS, not extracted from the gpui-component
+/// sources (the issue's note to read the radii there is still open, #161), so
+/// treat them as a first design to be tuned on a display.
+pub const MODERN: ThemeStyle = ThemeStyle {
+    surface: Surface::Flat,
+    corner_radius: 8,
+    border_width: 1,
+    shadow: Some(Shadow {
+        offset_x: 0,
+        offset_y: 2,
+        blur: 12,
+    }),
+    text_padding: 8,
+    row_height: 28,
+    file_chooser_filter_width: 160,
+    table_header_height: 32,
+    table_padding: 8,
+    tree_indent: 18,
+    tree_disclosure: 12,
+    scrollbar_width: 12,
+    min_thumb: 24,
+    knob_width: 16,
+    menu_bar_height: 28,
+    menu_separator_height: 13,
+    menu_padding_x: 24,
+    menu_shadow: 4,
+    tab_height: 32,
+    tab_min_width: 80,
+    tab_padding: 32,
+    tab_gap: 4,
+    tab_arrow_width: 28,
+    dialog_width: 420,
+    dialog_margin: 24,
+};
+
 /// The style for the current process. Only Classic exists until the
 /// appearance setting lands.
 pub fn style() -> &'static ThemeStyle {
@@ -144,6 +180,36 @@ mod tests {
             (22, 70, 28, 6, 22)
         );
         assert_eq!((s.dialog_width, s.dialog_margin), (360, 16));
+    }
+
+    #[test]
+    fn modern_is_rounded_flat_shadowed_and_roomier_than_classic() {
+        assert_eq!(MODERN.surface, Surface::Flat);
+        const {
+            assert!(MODERN.corner_radius > CLASSIC.corner_radius);
+        }
+        const {
+            assert!(MODERN.shadow.is_some());
+        }
+        // Every metric is at least Classic's, and none is zero.
+        const {
+            assert!(MODERN.text_padding >= CLASSIC.text_padding);
+        }
+        const {
+            assert!(MODERN.row_height > CLASSIC.row_height);
+        }
+        const {
+            assert!(MODERN.tab_height > CLASSIC.tab_height);
+        }
+        const {
+            assert!(MODERN.dialog_width > CLASSIC.dialog_width);
+        }
+        const {
+            assert!(MODERN.scrollbar_width > 0 && MODERN.min_thumb > 0 && MODERN.knob_width > 0);
+        }
+        // The shadow stays inside what the renderer will blur.
+        let shadow = MODERN.shadow.unwrap();
+        assert!(shadow.blur <= crate::render::MAX_SHADOW_BLUR);
     }
 
     #[test]

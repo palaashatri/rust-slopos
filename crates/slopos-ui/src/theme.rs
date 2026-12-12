@@ -8,6 +8,7 @@
 //! ```text
 //! # comment
 //! name = "Platinum"
+//! style = "classic"      # optional: "classic" (default) or "modern"
 //! surface = #dddddd      # #rrggbb, opaque
 //! scrim = #00000055      # #rrggbbaa
 //! ```
@@ -17,6 +18,7 @@
 //! silently fall back to another colour.
 
 use crate::foundation::color::Color;
+use crate::style::{ThemeStyle, CLASSIC, MODERN};
 use std::sync::OnceLock;
 
 /// Declares [`Palette`] and its role table from one list so the struct, the
@@ -122,11 +124,12 @@ palette_roles!(
     code_comment,
 );
 
-/// A named palette loaded from a dataset.
+/// A named palette and the geometry style it is drawn with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
     pub name: String,
     pub palette: Palette,
+    pub style: &'static ThemeStyle,
 }
 
 /// Why a theme dataset was rejected. Line numbers start at 1.
@@ -142,6 +145,8 @@ pub enum ThemeError {
     DuplicateRole { line: usize, role: String },
     #[error("line {line}: the theme name must be a non-empty quoted string")]
     BadName { line: usize },
+    #[error("line {line}: unknown style `{value}` (use \"classic\" or \"modern\")")]
+    BadStyle { line: usize, value: String },
     #[error("theme has no `name = \"...\"` line")]
     MissingName,
     #[error("theme is missing roles: {}", .0.join(", "))]
@@ -167,6 +172,7 @@ fn parse_colour(value: &str) -> Option<Color> {
 pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
     let mut builder = PaletteBuilder::default();
     let mut name: Option<String> = None;
+    let mut style: Option<&'static ThemeStyle> = None;
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
         let trimmed = raw.trim();
@@ -192,6 +198,42 @@ pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
                 return Err(ThemeError::BadName { line });
             };
             name = Some(inner.to_string());
+            continue;
+        }
+        if key == "style" {
+            let value = value.trim();
+            // A trailing `# comment` is allowed, as after a colour: the value
+            // is the first word and the rest must be empty or a comment.
+            let (word, rest) = match value.split_once(char::is_whitespace) {
+                Some((word, rest)) => (word, rest.trim()),
+                None => (value, ""),
+            };
+            if !rest.is_empty() && !rest.starts_with('#') {
+                return Err(ThemeError::BadStyle {
+                    line,
+                    value: value.to_string(),
+                });
+            }
+            let named = word
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or(word);
+            let chosen = match named {
+                "classic" => &CLASSIC,
+                "modern" => &MODERN,
+                _ => {
+                    return Err(ThemeError::BadStyle {
+                        line,
+                        value: value.to_string(),
+                    })
+                }
+            };
+            if style.replace(chosen).is_some() {
+                return Err(ThemeError::DuplicateRole {
+                    line,
+                    role: "style".to_string(),
+                });
+            }
             continue;
         }
         // The colour is the first word; anything after whitespace is a comment.
@@ -234,13 +276,22 @@ pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
     let palette = builder
         .build()
         .expect("a palette with no missing roles builds");
-    Ok(Theme { name, palette })
+    Ok(Theme {
+        name,
+        palette,
+        style: style.unwrap_or(&CLASSIC),
+    })
 }
 
 const PLATINUM_DATASET: &str = include_str!("../themes/platinum.theme");
 const CLASSIC_LIGHT_DATASET: &str = include_str!("../themes/classic-light.theme");
 const CLASSIC_DARK_DATASET: &str = include_str!("../themes/classic-dark.theme");
 const CLASSIC_HIGH_CONTRAST_DATASET: &str = include_str!("../themes/classic-high-contrast.theme");
+const MODERN_LIGHT_DATASET: &str = include_str!("../themes/modern-light.theme");
+const MODERN_DARK_DATASET: &str = include_str!("../themes/modern-dark.theme");
+const MODERN_MONOKAI_DATASET: &str = include_str!("../themes/modern-monokai.theme");
+const MODERN_HACKER_DATASET: &str = include_str!("../themes/modern-hacker.theme");
+const MODERN_HIGH_CONTRAST_DATASET: &str = include_str!("../themes/modern-high-contrast.theme");
 
 /// Every dataset compiled in, in the order `builtin_themes` lists them.
 const BUILTIN_DATASETS: &[&str] = &[
@@ -248,6 +299,11 @@ const BUILTIN_DATASETS: &[&str] = &[
     CLASSIC_LIGHT_DATASET,
     CLASSIC_DARK_DATASET,
     CLASSIC_HIGH_CONTRAST_DATASET,
+    MODERN_LIGHT_DATASET,
+    MODERN_DARK_DATASET,
+    MODERN_MONOKAI_DATASET,
+    MODERN_HACKER_DATASET,
+    MODERN_HIGH_CONTRAST_DATASET,
 ];
 
 fn builtin_list() -> &'static [Theme] {
@@ -437,7 +493,12 @@ mod tests {
                 "Platinum",
                 "Classic Light",
                 "Classic Dark",
-                "Classic High Contrast"
+                "Classic High Contrast",
+                "Modern Light",
+                "Modern Dark",
+                "Modern Monokai",
+                "Modern Hacker",
+                "Modern High Contrast"
             ]
         );
         let light = theme_by_name("Classic Light").unwrap().palette;
@@ -451,6 +512,87 @@ mod tests {
         assert!(dark.ink.red > dark.surface.red);
         assert!(contrast.ink.red > contrast.surface.red);
         assert!(light.ink.red < light.surface.red);
+    }
+
+    #[test]
+    fn a_theme_declares_its_style_and_defaults_to_classic() {
+        for name in [
+            "Platinum",
+            "Classic Light",
+            "Classic Dark",
+            "Classic High Contrast",
+        ] {
+            assert_eq!(theme_by_name(name).unwrap().style, &CLASSIC, "{name}");
+        }
+        for name in [
+            "Modern Light",
+            "Modern Dark",
+            "Modern Monokai",
+            "Modern Hacker",
+            "Modern High Contrast",
+        ] {
+            assert_eq!(theme_by_name(name).unwrap().style, &MODERN, "{name}");
+        }
+        let with = |line: &str| format!("{}{line}\n", full_dataset());
+        assert_eq!(
+            parse_theme(&with("style = \"modern\"")).unwrap().style,
+            &MODERN
+        );
+        assert_eq!(
+            parse_theme(&with("style = classic")).unwrap().style,
+            &CLASSIC
+        );
+        assert!(matches!(
+            parse_theme(&with("style = \"glass\"")),
+            Err(ThemeError::BadStyle { .. })
+        ));
+        // The documented trailing comment is accepted; other trailing text is not.
+        assert_eq!(
+            parse_theme(&with("style = \"modern\"   # rounded corners"))
+                .unwrap()
+                .style,
+            &MODERN
+        );
+        assert!(matches!(
+            parse_theme(&with("style = modern garbage")),
+            Err(ThemeError::BadStyle { .. })
+        ));
+        assert!(matches!(
+            parse_theme(&with("style = modern = classic")),
+            Err(ThemeError::BadStyle { .. })
+        ));
+        let twice = format!("{}style = modern\nstyle = classic\n", full_dataset());
+        assert!(matches!(
+            parse_theme(&twice),
+            Err(ThemeError::DuplicateRole { role, .. }) if role == "style"
+        ));
+    }
+
+    #[test]
+    fn the_modern_themes_are_distinct_and_use_their_declared_character() {
+        let all: Vec<Palette> = [
+            "Modern Light",
+            "Modern Dark",
+            "Modern Monokai",
+            "Modern Hacker",
+            "Modern High Contrast",
+        ]
+        .iter()
+        .map(|name| theme_by_name(name).unwrap().palette)
+        .collect();
+        for (index, palette) in all.iter().enumerate() {
+            for other in &all[index + 1..] {
+                assert_ne!(palette, other);
+            }
+        }
+        // Light is light, the rest are dark.
+        assert!(all[0].surface.red > 0xe0);
+        assert!(all[1..].iter().all(|palette| palette.surface.red < 0x40));
+        // Monokai is the conventional #272822 on #f8f8f2.
+        assert_eq!(all[2].surface, rgb(0x27, 0x28, 0x22));
+        assert_eq!(all[2].ink, rgb(0xf8, 0xf8, 0xf2));
+        // Hacker's ink is green: green dominates red and blue.
+        assert!(all[3].ink.green > all[3].ink.red && all[3].ink.green > all[3].ink.blue);
     }
 
     #[test]

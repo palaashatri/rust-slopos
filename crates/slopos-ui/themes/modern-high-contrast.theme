@@ -1,0 +1,47 @@
+# SLOPOS Modern High Contrast: white on black with cyan focus and yellow accent.
+# Authored here; the gpui kit has no High Contrast theme. Held to the 7:1 text
+# and 4.5:1 component bars by the contrast tests.
+name = "Modern High Contrast"
+style = "modern"
+
+surface = #000000
+content = #000000
+ink = #ffffff
+ink_disabled = #a8a8a8
+ink_secondary = #d0d0d0
+border = #ffffff
+bevel_light = #ffffff
+bevel_shadow = #ffffff
+selection = #ffffff
+selection_ink = #000000
+selection_inactive = #4d4d4d
+focus = #00d4ff
+menu_highlight = #00d4ff
+menu_highlight_ink = #000000
+danger = #ff7b7b
+track = #4d4d4d
+thumb = #ffffff
+scrim = #000000cc
+
+card = #000000
+popover = #000000
+primary = #00d4ff
+primary_ink = #000000
+secondary = #4d4d4d
+secondary_ink = #ffffff
+muted = #1a1a1a
+muted_ink = #d0d0d0
+accent = #ffe14d
+accent_ink = #000000
+input = #ffffff
+ring = #00d4ff
+titlebar = #000000
+titlebar_ink = #ffffff
+sidebar = #000000
+sidebar_ink = #ffffff
+success = #4dff88
+warning = #ffe14d
+code_keyword = #00d4ff
+code_string = #4dff88
+code_number = #ffe14d
+code_comment = #d0d0d0
