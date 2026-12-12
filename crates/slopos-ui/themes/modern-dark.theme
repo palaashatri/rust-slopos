@@ -1,0 +1,48 @@
+# SLOPOS Modern Dark. Provenance as Modern Light: Tailwind CSS (MIT) zinc greys
+# and accent scales, plus a few values chosen here (#7c7c86 disabled ink,
+# #8a8a94 scroll thumb, #1f1f23 card, #141417 sidebar) to meet the contrast
+# bars. No value was copied from the gpui-component theme-tokens file.
+name = "Modern Dark"
+style = "modern"
+
+surface = #18181b
+content = #09090b
+ink = #fafafa
+ink_disabled = #7c7c86
+ink_secondary = #a1a1aa
+border = #3f3f46
+bevel_light = #27272a
+bevel_shadow = #000000
+selection = #1e3a8a
+selection_ink = #fafafa
+selection_inactive = #27272a
+focus = #60a5fa
+menu_highlight = #3b82f6
+menu_highlight_ink = #09090b
+danger = #f87171
+track = #27272a
+thumb = #8a8a94
+scrim = #000000aa
+
+card = #1f1f23
+popover = #1f1f23
+primary = #3b82f6
+primary_ink = #09090b
+secondary = #27272a
+secondary_ink = #fafafa
+muted = #27272a
+muted_ink = #a1a1aa
+accent = #27272a
+accent_ink = #fafafa
+input = #3f3f46
+ring = #60a5fa
+titlebar = #1f1f23
+titlebar_ink = #fafafa
+sidebar = #141417
+sidebar_ink = #fafafa
+success = #4ade80
+warning = #fbbf24
+code_keyword = #c4b5fd
+code_string = #86efac
+code_number = #fcd34d
+code_comment = #a1a1aa

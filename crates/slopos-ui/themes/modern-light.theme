@@ -1,0 +1,51 @@
+# SLOPOS Modern Light: rounded corners and soft shadows (the Modern style).
+# Provenance: the greys follow the Tailwind CSS zinc scale and the accents the
+# Tailwind blue, red, green, amber and violet scales (Tailwind CSS is MIT).
+# Only colour values are used. Inspired by the neutral-plus-accent look of the
+# gpui-component docs site; no value was copied from its theme-tokens file,
+# whose per-theme licences are unverified (issue #163). A few greys (#85858f
+# disabled ink) are chosen here to meet the contrast bars.
+name = "Modern Light"
+style = "modern"
+
+surface = #f4f4f5
+content = #ffffff
+ink = #18181b
+ink_disabled = #85858f
+ink_secondary = #52525b
+border = #d4d4d8
+bevel_light = #ffffff
+bevel_shadow = #e4e4e7
+selection = #dbeafe
+selection_ink = #18181b
+selection_inactive = #e4e4e7
+focus = #2563eb
+menu_highlight = #2563eb
+menu_highlight_ink = #ffffff
+danger = #b91c1c
+track = #e4e4e7
+thumb = #71717a
+scrim = #00000066
+
+card = #ffffff
+popover = #ffffff
+primary = #2563eb
+primary_ink = #ffffff
+secondary = #e4e4e7
+secondary_ink = #18181b
+muted = #f4f4f5
+muted_ink = #52525b
+accent = #e4e4e7
+accent_ink = #18181b
+input = #d4d4d8
+ring = #2563eb
+titlebar = #ffffff
+titlebar_ink = #18181b
+sidebar = #f4f4f5
+sidebar_ink = #18181b
+success = #15803d
+warning = #b45309
+code_keyword = #7c3aed
+code_string = #15803d
+code_number = #b45309
+code_comment = #52525b

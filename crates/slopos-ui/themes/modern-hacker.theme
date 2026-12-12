@@ -1,0 +1,46 @@
+# SLOPOS Modern Hacker: green phosphor on black. Authored here; the gpui kit
+# has no Hacker theme. Values chosen to meet the contrast bars.
+name = "Modern Hacker"
+style = "modern"
+
+surface = #000000
+content = #030803
+ink = #39ff6a
+ink_disabled = #1f9e40
+ink_secondary = #2bd453
+border = #14702b
+bevel_light = #0a3d17
+bevel_shadow = #000000
+selection = #0f6b27
+selection_ink = #d8ffe3
+selection_inactive = #0a3d17
+focus = #9dffb7
+menu_highlight = #39ff6a
+menu_highlight_ink = #000000
+danger = #ff5555
+track = #0a2a12
+thumb = #1f9e40
+scrim = #000000cc
+
+card = #050d06
+popover = #050d06
+primary = #39ff6a
+primary_ink = #000000
+secondary = #0a2a12
+secondary_ink = #39ff6a
+muted = #050d06
+muted_ink = #2bd453
+accent = #0f6b27
+accent_ink = #d8ffe3
+input = #14702b
+ring = #9dffb7
+titlebar = #050d06
+titlebar_ink = #39ff6a
+sidebar = #000000
+sidebar_ink = #39ff6a
+success = #39ff6a
+warning = #ffd23f
+code_keyword = #9dffb7
+code_string = #39ff6a
+code_number = #ffd23f
+code_comment = #2bd453
