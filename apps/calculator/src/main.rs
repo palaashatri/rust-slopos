@@ -640,8 +640,10 @@ mod tests {
     /// Order: initial 1x, initial 2x, sum 1x, sum 2x, error 1x, error 2x.
     fn golden(font: &str) -> Option<[&'static str; 6]> {
         match font {
-            // Ubuntu fonts-liberation 2.1.5 (CI run 46133013852, head 4031897c).
-            "128490ef255cf2f4" => Some([
+            // Ubuntu fonts-liberation 2.1.5 (CI run 46133013852, head 4031897c)
+            // and the Arch ttf-liberation of the installed-VM build container
+            // (run 49005397326): different files, identical rendering here.
+            "128490ef255cf2f4" | "bb32949696578ce6" => Some([
                 "49dc80533b530692",
                 "626b1d6a8cd2920f",
                 "7f6a7f0a3d7235d3",
