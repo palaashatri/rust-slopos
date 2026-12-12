@@ -5,7 +5,7 @@
 Ubuntu or Debian:
 
 ```bash
-sudo apt-get install -y build-essential pkg-config libgtk-3-dev libx11-dev libxrandr-dev \
+sudo apt-get install -y build-essential pkg-config libx11-dev libxrandr-dev \
   libssl-dev libdbus-1-dev
 # For the session smoke test and the X11 QA scripts:
 sudo apt-get install -y xvfb openbox xdotool imagemagick dbus-x11 pcmanfm

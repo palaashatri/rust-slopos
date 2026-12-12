@@ -1,8 +1,7 @@
-# Ubuntu build dependencies for the X11/GTK3 Rust workspace
+# Ubuntu build dependencies for the X11 Rust workspace
 build-essential
 pkg-config
 curl
-libgtk-3-dev
 libx11-dev
 libxrandr-dev
 libssl-dev

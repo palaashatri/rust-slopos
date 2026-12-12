@@ -148,32 +148,74 @@ pub fn run(action: Action) -> Result<(), String> {
 }
 
 fn run_locked(action: Action) -> Result<(), String> {
+    runtime()?.block_on(perform(&System, action))
+}
+
+/// The providers one key action talks to. The real ones are [`System`]; the
+/// tests use a fake that fails on demand, so every provider error path is
+/// checked without a sound server or a backlight.
+trait Providers {
+    /// The backlight devices, or why they cannot be read.
+    fn backlight_devices(&self) -> Result<Vec<BrightnessDevice>, String>;
+    async fn adjust_backlight(&self, device: &str, delta: i32) -> Result<(), String>;
+    async fn adjust_volume(&self, delta: i16) -> Result<(), String>;
+    async fn toggle_mute(&self) -> Result<(), String>;
+}
+
+/// The real sound server and backlight, through the `slopos-services` clients.
+struct System;
+
+impl Providers for System {
+    fn backlight_devices(&self) -> Result<Vec<BrightnessDevice>, String> {
+        BrightnessClient::new()
+            .snapshot()
+            .map(|snapshot| snapshot.devices)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn adjust_backlight(&self, device: &str, delta: i32) -> Result<(), String> {
+        BrightnessClient::new()
+            .adjust(device, delta)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn adjust_volume(&self, delta: i16) -> Result<(), String> {
+        let client = AudioClient::connect().await.map_err(|e| e.to_string())?;
+        client
+            .adjust_default_output_volume(delta)
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    async fn toggle_mute(&self) -> Result<(), String> {
+        let client = AudioClient::connect().await.map_err(|e| e.to_string())?;
+        client
+            .toggle_default_output_mute()
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Carry out `action` on `providers`. The first provider error is returned as
+/// its text, which `run`'s caller prints; nothing is retried or hidden.
+async fn perform(providers: &impl Providers, action: Action) -> Result<(), String> {
     match action {
         Action::BrightnessUp | Action::BrightnessDown => {
-            let client = BrightnessClient::new();
-            let snapshot = client.snapshot().map_err(|e| e.to_string())?;
-            let device = snapshot
-                .devices
+            let devices = providers.backlight_devices()?;
+            let device = devices
                 .first()
                 .ok_or_else(|| "no backlight device".to_owned())?;
             let delta = brightness_delta(device, action == Action::BrightnessUp);
-            let name = device.name.clone();
-            runtime()?
-                .block_on(client.adjust(&name, delta))
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            providers.adjust_backlight(&device.name, delta).await
         }
-        Action::VolumeUp | Action::VolumeDown | Action::ToggleMute => {
-            runtime()?.block_on(async move {
-                let client = AudioClient::connect().await.map_err(|e| e.to_string())?;
-                match volume_delta(action) {
-                    Some(delta) => client.adjust_default_output_volume(delta).await,
-                    None => client.toggle_default_output_mute().await,
-                }
-                .map(|_| ())
-                .map_err(|e| e.to_string())
-            })
-        }
+        Action::VolumeUp | Action::VolumeDown | Action::ToggleMute => match volume_delta(action) {
+            Some(delta) => providers.adjust_volume(delta).await,
+            None => providers.toggle_mute().await,
+        },
     }
 }
 
@@ -297,6 +339,135 @@ mod tests {
             "released lock is free"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A fake provider set that records the calls it gets and fails on demand.
+    #[derive(Default)]
+    struct Fake {
+        devices: Option<Result<Vec<BrightnessDevice>, String>>,
+        backlight_error: Option<String>,
+        audio_error: Option<String>,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn note(&self, call: String) {
+            self.calls.lock().unwrap().push(call);
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl Providers for Fake {
+        fn backlight_devices(&self) -> Result<Vec<BrightnessDevice>, String> {
+            self.note("devices".into());
+            self.devices.clone().unwrap_or_else(|| Ok(Vec::new()))
+        }
+        async fn adjust_backlight(&self, device: &str, delta: i32) -> Result<(), String> {
+            self.note(format!("backlight {device} {delta}"));
+            self.backlight_error.clone().map_or(Ok(()), Err)
+        }
+        async fn adjust_volume(&self, delta: i16) -> Result<(), String> {
+            self.note(format!("volume {delta}"));
+            self.audio_error.clone().map_or(Ok(()), Err)
+        }
+        async fn toggle_mute(&self) -> Result<(), String> {
+            self.note("mute".into());
+            self.audio_error.clone().map_or(Ok(()), Err)
+        }
+    }
+
+    fn perform_on(fake: &Fake, action: Action) -> Result<(), String> {
+        runtime().unwrap().block_on(perform(fake, action))
+    }
+
+    #[test]
+    fn a_backlight_that_cannot_be_read_reports_why_and_changes_nothing() {
+        let fake = Fake {
+            devices: Some(Err("the backlight service is not running".into())),
+            ..Fake::default()
+        };
+        assert_eq!(
+            perform_on(&fake, Action::BrightnessUp),
+            Err("the backlight service is not running".to_owned())
+        );
+        assert_eq!(fake.calls(), ["devices"]);
+    }
+
+    #[test]
+    fn no_backlight_device_is_reported_and_nothing_is_adjusted() {
+        let fake = Fake::default();
+        assert_eq!(
+            perform_on(&fake, Action::BrightnessDown),
+            Err("no backlight device".to_owned())
+        );
+        assert_eq!(fake.calls(), ["devices"]);
+    }
+
+    #[test]
+    fn brightness_steps_the_first_device_by_its_share_of_the_range() {
+        let fake = Fake {
+            devices: Some(Ok(vec![device(0, 1000), {
+                let mut other = device(0, 100);
+                other.name = "second".into();
+                other
+            }])),
+            ..Fake::default()
+        };
+        assert_eq!(perform_on(&fake, Action::BrightnessUp), Ok(()));
+        assert_eq!(perform_on(&fake, Action::BrightnessDown), Ok(()));
+        assert_eq!(
+            fake.calls(),
+            [
+                "devices",
+                "backlight intel_backlight 50",
+                "devices",
+                "backlight intel_backlight -50"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_backlight_write_is_reported_as_the_providers_text() {
+        let fake = Fake {
+            devices: Some(Ok(vec![device(0, 1000)])),
+            backlight_error: Some("permission denied".into()),
+            ..Fake::default()
+        };
+        assert_eq!(
+            perform_on(&fake, Action::BrightnessUp),
+            Err("permission denied".to_owned())
+        );
+    }
+
+    #[test]
+    fn volume_keys_step_the_default_output_and_mute_toggles_it() {
+        let fake = Fake::default();
+        assert_eq!(perform_on(&fake, Action::VolumeUp), Ok(()));
+        assert_eq!(perform_on(&fake, Action::VolumeDown), Ok(()));
+        assert_eq!(perform_on(&fake, Action::ToggleMute), Ok(()));
+        assert_eq!(fake.calls(), ["volume 5", "volume -5", "mute"]);
+    }
+
+    #[test]
+    fn a_sound_server_error_is_reported_for_every_audio_key() {
+        for action in [Action::VolumeUp, Action::VolumeDown, Action::ToggleMute] {
+            let fake = Fake {
+                audio_error: Some("no PulseAudio server".into()),
+                ..Fake::default()
+            };
+            assert_eq!(
+                perform_on(&fake, action),
+                Err("no PulseAudio server".to_owned()),
+                "{action:?}"
+            );
+            // An audio key never touches the backlight.
+            assert!(!fake
+                .calls()
+                .iter()
+                .any(|call| call.starts_with("backlight")));
+        }
     }
 
     #[test]
