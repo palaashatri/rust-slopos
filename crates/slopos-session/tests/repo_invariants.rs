@@ -302,18 +302,34 @@ fn slopos_freedesktop_icon_theme_covers_core_file_manager_vocabulary() {
 #[test]
 fn every_theme_dataset_has_a_provenance_entry() {
     let record = read("docs/theme-provenance.md");
+    // Only the Colour sets table is a record of datasets. Every data row in it
+    // must parse: a malformed row is an error, never silently skipped.
+    let section = record
+        .split("## Colour sets")
+        .nth(1)
+        .and_then(|rest| rest.split("\n**Not used.").next())
+        .expect("the record has a Colour sets section");
     let mut rows = std::collections::BTreeMap::new();
-    for line in record.lines() {
+    for line in section
+        .lines()
+        .filter(|line| line.trim_start().starts_with('|'))
+    {
         let cells: Vec<&str> = line.split('|').map(str::trim).collect();
         // `| `file.theme` | Theme | Source | Status | Notes |` splits into
         // seven pieces: an empty one at each end.
-        if cells.len() == 7 && cells[1].starts_with('`') && cells[1].ends_with(".theme`") {
-            let file = cells[1].trim_matches('`').to_string();
-            assert!(
-                rows.insert(file.clone(), cells[4].to_string()).is_none(),
-                "{file} has two provenance rows"
-            );
+        let first = cells.get(1).copied().unwrap_or("");
+        if first == "Dataset" || first.starts_with("---") {
+            continue; // the header and the separator
         }
+        assert!(
+            cells.len() == 7 && first.starts_with('`') && first.ends_with(".theme`"),
+            "malformed provenance row (want `| `file.theme` | Theme | Source | Status | Notes |`): {line}"
+        );
+        let file = first.trim_matches('`').to_string();
+        assert!(
+            rows.insert(file.clone(), cells[4].to_string()).is_none(),
+            "{file} has two provenance rows"
+        );
     }
     let themes_dir = root().join("crates/slopos-ui/themes");
     let mut datasets: Vec<String> = fs::read_dir(&themes_dir)
