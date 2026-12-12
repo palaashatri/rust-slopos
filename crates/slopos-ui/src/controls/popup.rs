@@ -9,7 +9,7 @@
 //! that releases where it pressed leaves the menu open.
 
 use crate::event::{AccessibilityRequest, Event, Key, PointerButton};
-use crate::foundation::{color::Color, geometry::Rect};
+use crate::foundation::geometry::Rect;
 use crate::primitives::button_plate::{
     paint_button_plate_in, ButtonPlateState, ButtonPlateVariant,
 };
@@ -213,15 +213,11 @@ impl PopUpButton {
             ButtonPlateState::Disabled
         };
         paint_button_plate_in(surface, self.bounds, ButtonPlateVariant::Regular, state)?;
+        let colors = crate::theme::palette();
         let ink = if self.enabled {
-            Color::BLACK
+            colors.ink
         } else {
-            Color {
-                red: 0x80,
-                green: 0x80,
-                blue: 0x80,
-                alpha: 0xff,
-            }
+            colors.ink_disabled
         };
         let extent = measure("Ag", font);
         let text_y = self.bounds.y + (self.bounds.height as i32 - extent.height as i32) / 2;

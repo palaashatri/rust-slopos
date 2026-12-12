@@ -9,6 +9,7 @@ ink = #ffffff
 ink_disabled = #a0a0a0
 ink_secondary = #c0c0c0
 border = #ffffff
+border_disabled = #6e6e6e
 bevel_light = #ffffff
 bevel_shadow = #ffffff
 selection = #ffffff

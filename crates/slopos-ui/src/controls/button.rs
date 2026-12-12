@@ -144,15 +144,13 @@ impl Button {
     pub fn paint(&self, surface: &RasterSurface, font: &Font) -> Result<(), RenderError> {
         let state = self.plate_state();
         paint_button_plate_in(surface, self.bounds, self.variant, state)?;
+        // The plate is `ink` on `card`, so a pressed plate (filled with `ink`)
+        // takes `card` for its label.
+        let colors = crate::theme::palette();
         let color = match state {
-            ButtonPlateState::Pressed => Color::WHITE,
-            ButtonPlateState::Disabled => Color {
-                red: 0x80,
-                green: 0x80,
-                blue: 0x80,
-                alpha: 0xff,
-            },
-            ButtonPlateState::Rest => Color::BLACK,
+            ButtonPlateState::Pressed => colors.card,
+            ButtonPlateState::Disabled => colors.ink_disabled,
+            ButtonPlateState::Rest => colors.ink,
         };
         if let Some(icon) = &self.icon {
             let side = self.bounds.height.saturating_sub(6).min(16);
@@ -209,7 +207,7 @@ impl Button {
 
 /// Alternating-pixel outline, the Classic way of showing keyboard focus.
 pub fn paint_focus_ring(surface: &RasterSurface, ring: Rect) -> Result<(), RenderError> {
-    paint_focus_ring_in(surface, ring, Color::BLACK)
+    paint_focus_ring_in(surface, ring, crate::theme::palette().focus)
 }
 
 /// The same outline in `color`, for a theme's `focus` role.

@@ -3,13 +3,23 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: slopos-appearance {classic|platinum|graphite|oled|status}" >&2
+  echo "Usage: slopos-appearance {classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom|status}" >&2
 }
 
 mode="${1:-status}"
 case "$mode" in
-  classic|platinum|graphite|oled|custom|status) ;;
+  classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom|status) ;;
   *) usage; exit 2 ;;
+esac
+
+# The toolkit themes beyond the four original appearances reuse the closest
+# window, GTK and root-colour set. The list and this table must match
+# slopos_core::appearance::APPEARANCES (a repository test checks the ids).
+case "$mode" in
+  modern-light) base=platinum ;;
+  modern-dark|modern-monokai) base=graphite ;;
+  modern-hacker|modern-high-contrast|classic-high-contrast) base=oled ;;
+  *) base="$mode" ;;
 esac
 
 config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -20,7 +30,7 @@ appearance_file="$slopos_config/appearance"
 if [[ "$mode" == "status" ]]; then
   if [[ -r "$appearance_file" ]]; then
     value="$(tr -d '[:space:]' < "$appearance_file")"
-    case "$value" in classic|platinum|graphite|oled|custom) echo "$value"; exit 0 ;; esac
+    case "$value" in classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom) echo "$value"; exit 0 ;; esac
   fi
   echo platinum
   exit 0
@@ -52,19 +62,19 @@ if [[ "$mode" == "custom" ]]; then
   if [[ -f "$slopos_config/root_color" ]]; then
     root_color="$(tr -d '\r\n' < "$slopos_config/root_color")"
   fi
-elif [[ "$mode" == "oled" ]]; then
+elif [[ "$base" == "oled" ]]; then
   gtk_theme="slopos-gtk-oled"
   css_name="gtk-oled.css"
   rc_name="rc-oled.xml"
   dark_pref=1
   root_color="#000000"
-elif [[ "$mode" == "graphite" ]]; then
+elif [[ "$base" == "graphite" ]]; then
   gtk_theme="slopos-gtk-graphite"
   css_name="gtk-graphite.css"
   rc_name="rc-graphite.xml"
   dark_pref=1
   root_color="#25272B"
-elif [[ "$mode" == "classic" ]]; then
+elif [[ "$base" == "classic" ]]; then
   gtk_theme="slopos-gtk-classic"
   css_name="gtk-classic.css"
   rc_name="rc-classic.xml"

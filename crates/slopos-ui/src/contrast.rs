@@ -137,6 +137,11 @@ mod tests {
             pick: |p| (p.ink, p.popover),
         },
         Pair {
+            label: "card on ink",
+            kind: Kind::Text,
+            pick: |p| (p.card, p.ink),
+        },
+        Pair {
             label: "success on surface",
             kind: Kind::Component,
             pick: |p| (p.success, p.surface),

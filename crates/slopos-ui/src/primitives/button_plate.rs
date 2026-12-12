@@ -3,6 +3,7 @@ use crate::foundation::{
     geometry::{Rect, Size},
 };
 use crate::render::{RasterSurface, RenderError};
+use crate::theme::palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonPlateVariant {
@@ -74,15 +75,15 @@ pub fn paint_button_plate_in(
         ButtonPlateVariant::Default => (bounds.width, bounds.height, 6),
         ButtonPlateVariant::Secondary => (bounds.width, bounds.height, 3),
     };
+    // The plate reads the palette: the outline is `ink` and the fill `card`,
+    // which are black and white in Platinum, so Classic output is unchanged.
+    // (`border` is not used: in the Modern themes it is a subtle line colour,
+    // too faint to be a pressed plate's fill.)
+    let colors = palette();
     let border_color = if state == ButtonPlateState::Disabled {
-        Color {
-            red: 0xc0,
-            green: 0xc0,
-            blue: 0xc0,
-            alpha: 0xff,
-        }
+        colors.border_disabled
     } else {
-        Color::BLACK
+        colors.ink
     };
 
     fill_stair_shape(
@@ -110,7 +111,7 @@ pub fn paint_button_plate_in(
                     },
                     1,
                     corner_depth.saturating_sub(1),
-                    Color::WHITE,
+                    colors.card,
                 )?;
             }
         }
@@ -125,7 +126,7 @@ pub fn paint_button_plate_in(
                 },
                 3,
                 3,
-                Color::WHITE,
+                colors.card,
             )?;
             fill_inset_shape(
                 surface,
@@ -137,7 +138,7 @@ pub fn paint_button_plate_in(
                 },
                 4,
                 3,
-                Color::BLACK,
+                colors.ink,
             )?;
             if state != ButtonPlateState::Pressed {
                 fill_inset_shape(
@@ -150,7 +151,7 @@ pub fn paint_button_plate_in(
                     },
                     5,
                     2,
-                    Color::WHITE,
+                    colors.card,
                 )?;
             }
         }

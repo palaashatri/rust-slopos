@@ -436,7 +436,7 @@ impl ControlPanels {
         let appearance = model::current_appearance(&config_home());
         if let Some(index) = APPEARANCES
             .iter()
-            .position(|(id, _)| Some(*id) == appearance.as_deref())
+            .position(|choice| Some(choice.id) == appearance.as_deref())
         {
             appearance_list.select_only(index);
         }
@@ -2224,7 +2224,7 @@ impl ControlPanels {
                 let names = |i: usize| {
                     APPEARANCES
                         .get(i)
-                        .map(|a| a.1.to_owned())
+                        .map(|a| a.label.to_owned())
                         .unwrap_or_default()
                 };
                 if let ToggleOutcome::Toggled(on) = self.reduce_motion.handle(event) {
@@ -2371,17 +2371,21 @@ impl ControlPanels {
     }
 
     fn apply_appearance(&mut self) {
-        let Some((id, name)) = self
+        let Some(choice) = self
             .appearance_list
             .cursor()
             .and_then(|i| APPEARANCES.get(i))
         else {
             return;
         };
-        match slopos_core::process::launch("slopos-appearance", &[id]) {
+        let name = choice.label;
+        match slopos_core::process::launch("slopos-appearance", &[choice.id]) {
             // The page keeps the saved name it read on open until it is read
             // again: the Appearance tool writes the file, not this page.
-            Ok(_) => self.notice(format!("Switching to the {name} appearance…")),
+            // Programs already open keep the look they started with.
+            Ok(_) => self.notice(format!(
+                "Switching to {name}. Programs you open from now on use it; open ones keep their look until reopened."
+            )),
             Err(error) => self.fail(format!("Can't change the appearance: {error}")),
         }
     }
@@ -2509,8 +2513,8 @@ impl ControlPanels {
                     "Current: {}",
                     self.appearance
                         .as_deref()
-                        .and_then(|id| APPEARANCES.iter().find(|a| a.0 == id))
-                        .map_or("Platinum (default)", |a| a.1)
+                        .and_then(|id| APPEARANCES.iter().find(|a| a.id == id))
+                        .map_or("Platinum (default)", |a| a.label)
                 )],
             ),
         }
@@ -2913,7 +2917,13 @@ impl ControlPanels {
             }
             Panel::Appearance => {
                 self.appearance_list.paint(surface, |surface, i, rect, _| {
-                    surface.draw_text(APPEARANCES[i].1, rect.x + 8, rect.y + 3, font, colors.ink)
+                    surface.draw_text(
+                        APPEARANCES[i].label,
+                        rect.x + 8,
+                        rect.y + 3,
+                        font,
+                        colors.ink,
+                    )
                 })?;
                 self.apply.paint(surface, font)?;
                 self.reduce_motion.paint(surface)?;
@@ -3144,7 +3154,7 @@ impl App for ControlPanels {
                 let names = |i: usize| {
                     APPEARANCES
                         .get(i)
-                        .map(|a| a.1.to_owned())
+                        .map(|a| a.label.to_owned())
                         .unwrap_or_default()
                 };
                 nodes.extend(self.appearance_list.accessibility_nodes(&names));
@@ -4697,13 +4707,16 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("slopos-i")).unwrap();
         std::fs::write(dir.path().join("slopos-i/appearance"), "graphite\n").unwrap();
         app.read_appearance(dir.path());
-        assert_eq!(app.lines().1, vec!["Current: Graphite".to_owned()]);
-        assert!(tree_shows(&app, "Current: Graphite"));
+        assert_eq!(
+            app.lines().1,
+            vec!["Current: Classic Dark (Graphite)".to_owned()]
+        );
+        assert!(tree_shows(&app, "Current: Classic Dark (Graphite)"));
         // Another tool saved a different name: the page follows the file,
         // not the last value this page asked for.
         std::fs::write(dir.path().join("slopos-i/appearance"), "oled\n").unwrap();
         app.read_appearance(dir.path());
-        assert!(tree_shows(&app, "Current: OLED Graphite"));
+        assert!(tree_shows(&app, "Current: Classic Dark (OLED black)"));
         // An unknown name is not a saved appearance.
         std::fs::write(dir.path().join("slopos-i/appearance"), "../../etc\n").unwrap();
         app.read_appearance(dir.path());
@@ -4912,6 +4925,50 @@ mod tests {
         let short = status_lines("The display settings are kept.", &font, 300);
         assert_eq!(short, vec!["The display settings are kept.".to_owned()]);
         assert!(status_lines("", &font, 300).is_empty());
+    }
+
+    #[test]
+    fn the_appearance_picker_lists_every_choice_and_fits_above_the_status_footer() {
+        assert_eq!(APPEARANCES.len(), 10);
+        for (w, h) in [(680u32, 420u32), (900, 640)] {
+            let mut app = ControlPanels::new(None);
+            app.window = (w, h);
+            app.layout();
+            let list = app.appearance_list.bounds();
+            assert_eq!(list.height, 22 * APPEARANCES.len() as u32, "{w}x{h}");
+            // The checkbox under the list, and the whole list, end above the
+            // two-line status footer.
+            let separator = h as i32 - 22 - STATUS_LINE - 2;
+            let checkbox_bottom = app.reduce_motion.bounds.y + 20;
+            assert!(
+                list.y + list.height as i32 <= separator,
+                "{w}x{h}: list ends at {} but the footer starts at {separator}",
+                list.y + list.height as i32
+            );
+            assert!(
+                checkbox_bottom <= separator,
+                "{w}x{h}: checkbox ends at {checkbox_bottom}, footer at {separator}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_appearance_picker_gives_every_choice_a_named_option_for_screen_readers() {
+        let mut app = ControlPanels::new(None);
+        app.window = (680, 420);
+        app.layout();
+        app.show_panel(panel_index(Panel::Appearance));
+        let tree = app.accessibility().unwrap();
+        let options: Vec<&str> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == accesskit::Role::ListBoxOption)
+            .filter_map(|(_, node)| node.label())
+            .collect();
+        let expected: Vec<&str> = APPEARANCES.iter().map(|choice| choice.label).collect();
+        // The sidebar's panel names are options too; the picker's come last.
+        assert!(options.len() >= expected.len());
+        assert_eq!(options[options.len() - expected.len()..], expected[..]);
     }
 
     #[test]

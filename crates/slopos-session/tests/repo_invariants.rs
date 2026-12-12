@@ -297,6 +297,48 @@ fn slopos_freedesktop_icon_theme_covers_core_file_manager_vocabulary() {
     assert!(index.contains("Context=Actions"));
 }
 
+/// `scripts/slopos-appearance` is shell and cannot share the Rust table, so
+/// this keeps its accepted ids and its base mapping equal to
+/// `slopos_core::appearance::APPEARANCES`.
+#[test]
+fn the_switcher_script_matches_the_appearance_table() {
+    let script = read("scripts/slopos-appearance");
+    // The accepted ids: the first `case "$mode" in` arm ending in `status) ;;`.
+    let accepted: Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .find(|line| line.ends_with("|custom|status) ;;"))
+        .expect("the script lists the ids it accepts")
+        .trim_end_matches(") ;;")
+        .split('|')
+        .collect();
+    let mut expected: Vec<&str> = slopos_core::appearance::APPEARANCES
+        .iter()
+        .map(|choice| choice.id)
+        .collect();
+    expected.extend(["custom", "status"]);
+    let (mut accepted_sorted, mut expected_sorted) = (accepted.clone(), expected.clone());
+    accepted_sorted.sort_unstable();
+    expected_sorted.sort_unstable();
+    assert_eq!(accepted_sorted, expected_sorted, "ids differ");
+
+    // The base each id uses: `ids) base=NAME ;;` arms; an id with no arm is
+    // its own base.
+    let mut bases = std::collections::BTreeMap::new();
+    for line in script.lines().map(str::trim) {
+        if let Some((ids, rest)) = line.split_once(") base=") {
+            let base = rest.trim_end_matches(" ;;").trim_matches('"');
+            for id in ids.split('|') {
+                bases.insert(id, base);
+            }
+        }
+    }
+    for choice in slopos_core::appearance::APPEARANCES {
+        let in_script = bases.get(choice.id).copied().unwrap_or(choice.id);
+        assert_eq!(in_script, choice.base, "base of {}", choice.id);
+    }
+}
+
 #[test]
 fn appearances_are_complete_runtime_themes() {
     // The GTK themes are for third-party GTK programs a person may run; the
@@ -339,7 +381,10 @@ fn appearances_are_complete_runtime_themes() {
     assert!(classic_rc.contains("slopos-openbox-classic"));
     assert!(dark_rc.contains("slopos-openbox-graphite"));
     assert!(oled_rc.contains("slopos-openbox-oled"));
-    assert!(switcher.contains("classic|platinum|graphite|oled|status"));
+    // The four original ids still lead the usage line; the full id list is
+    // checked against the appearance table in the test above.
+    assert!(switcher.contains("{classic|platinum|graphite|oled|"));
+    assert!(switcher.contains("|custom|status}"));
     assert!(switcher.contains("gtk-theme-name = $gtk_theme"));
     assert!(switcher.contains("legacy_gtk2"));
     assert!(switcher.contains("gtkrc-2.0.legacy"));

@@ -563,20 +563,13 @@ pub fn power_lines(snapshot: &PowerSnapshot) -> Vec<String> {
     vec![battery, source.to_owned(), suspend.to_owned()]
 }
 
-/// The appearances `slopos-appearance` accepts.
-pub const APPEARANCES: &[(&str, &str)] = &[
-    ("platinum", "Platinum"),
-    ("classic", "Classic"),
-    ("graphite", "Graphite"),
-    ("oled", "OLED Graphite"),
-];
+/// The appearances `slopos-appearance` accepts: the shared table, so the
+/// session, this panel and `launch` cannot disagree.
+pub use slopos_core::appearance::APPEARANCES;
 
-/// The saved appearance from `~/.config/slopos-i/appearance`, if any.
+/// The saved appearance id from `~/.config/slopos-i/appearance`, if any.
 pub fn current_appearance(config_home: &std::path::Path) -> Option<String> {
-    std::fs::read_to_string(config_home.join("slopos-i/appearance"))
-        .ok()
-        .map(|text| text.trim().to_owned())
-        .filter(|name| APPEARANCES.iter().any(|(id, _)| id == name))
+    slopos_core::appearance::saved_in(config_home).map(|choice| choice.id.to_owned())
 }
 
 #[cfg(test)]
@@ -958,6 +951,32 @@ mod tests {
                 "Network time is on, not yet synchronised".to_owned()
             ]
         );
+    }
+
+    /// The panel offers every toolkit theme, and the environment variable the
+    /// toolkit reads is the one core sets. This crate depends on both, so it
+    /// is where the two sides are checked against each other.
+    #[test]
+    fn every_toolkit_theme_is_offered_and_core_and_toolkit_agree() {
+        assert_eq!(
+            slopos_core::appearance::THEME_ENV,
+            slopos_ui::theme::THEME_ENV
+        );
+        for choice in APPEARANCES {
+            assert!(
+                slopos_ui::theme::theme_by_name(choice.theme).is_some(),
+                "{} names a theme the toolkit lacks: {}",
+                choice.id,
+                choice.theme
+            );
+        }
+        for theme in slopos_ui::theme::builtin_themes() {
+            assert!(
+                APPEARANCES.iter().any(|choice| choice.theme == theme.name),
+                "no appearance selects {}",
+                theme.name
+            );
+        }
     }
 
     #[test]

@@ -19,6 +19,7 @@
 
 use crate::foundation::color::Color;
 use crate::style::{ThemeStyle, CLASSIC, MODERN};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 /// Declares [`Palette`] and its role table from one list so the struct, the
@@ -29,7 +30,7 @@ macro_rules! palette_roles {
         ///
         /// Original roles: `surface` (window background), `content` (field,
         /// list and menu background), `ink` / `ink_disabled` /
-        /// `ink_secondary` (text), `border`, `bevel_light` / `bevel_shadow`,
+        /// `ink_secondary` (text), `border` and `border_disabled`, `bevel_light` / `bevel_shadow`,
         /// `selection` / `selection_ink` / `selection_inactive`, `focus`,
         /// `menu_highlight` / `menu_highlight_ink`, `danger`, `track` /
         /// `thumb` (scroll bar) and `scrim` (modal dimming).
@@ -88,6 +89,7 @@ palette_roles!(
     ink_disabled,
     ink_secondary,
     border,
+    border_disabled,
     bevel_light,
     bevel_shadow,
     selection,
@@ -333,10 +335,65 @@ pub fn builtin_themes() -> Vec<&'static Theme> {
     builtin_list().iter().collect()
 }
 
-/// The palette for the current process. Only Platinum exists until the
-/// appearance setting lands.
+/// An optional hook for the host: the name of the built-in theme a process
+/// starts with, for example `SLOPOS_UI_THEME="Modern Dark"`. Unset, empty or
+/// unknown means Platinum. A host that wants a theme change to reach running
+/// code calls [`activate`] instead.
+pub const THEME_ENV: &str = "SLOPOS_UI_THEME";
+
+/// Marks the selection as not yet read from the environment.
+const UNSET: usize = usize::MAX;
+
+/// The index of the active theme in the built-in list. A plain atomic, so a
+/// theme change from any thread is seen by the next `palette()` or `style()`
+/// call; nothing polls it.
+static ACTIVE: AtomicUsize = AtomicUsize::new(UNSET);
+
+fn index_of(name: &str) -> Option<usize> {
+    builtin_list().iter().position(|theme| theme.name == name)
+}
+
+/// The theme a process starts with, given the value of [`THEME_ENV`].
+fn initial_index(env_value: Option<&str>) -> usize {
+    env_value.map(str::trim).and_then(index_of).unwrap_or(0)
+}
+
+fn active_index() -> usize {
+    let current = ACTIVE.load(Ordering::Relaxed);
+    if current != UNSET {
+        return current;
+    }
+    let initial = initial_index(std::env::var(THEME_ENV).ok().as_deref());
+    // A concurrent `activate` wins over the environment.
+    match ACTIVE.compare_exchange(UNSET, initial, Ordering::Relaxed, Ordering::Relaxed) {
+        Ok(_) => initial,
+        Err(chosen) => chosen,
+    }
+}
+
+/// The theme the process is using now.
+pub fn active_theme() -> &'static Theme {
+    &builtin_list()[active_index()]
+}
+
+/// Make the built-in theme called `name` the active one. Returns `false`, and
+/// changes nothing, for an unknown name. Controls read [`palette`] and
+/// [`crate::style::style`] each time they paint, so the next repaint uses it;
+/// this does not itself ask any window to repaint.
+pub fn activate(name: &str) -> bool {
+    match index_of(name) {
+        Some(index) => {
+            ACTIVE.store(index, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The palette for the current process: Platinum unless [`THEME_ENV`] named
+/// another theme or [`activate`] chose one.
 pub fn palette() -> &'static Palette {
-    &platinum().palette
+    &active_theme().palette
 }
 
 #[cfg(test)]
@@ -515,6 +572,32 @@ mod tests {
     }
 
     #[test]
+    fn the_starting_theme_comes_from_the_environment_value_or_defaults_to_platinum() {
+        assert_eq!(initial_index(None), 0);
+        assert_eq!(initial_index(Some("")), 0);
+        assert_eq!(initial_index(Some("Nonexistent")), 0);
+        assert_eq!(initial_index(Some("platinum")), 0, "names are exact");
+        let dark = builtin_themes()
+            .iter()
+            .position(|theme| theme.name == "Modern Dark")
+            .unwrap();
+        assert_eq!(initial_index(Some("Modern Dark")), dark);
+        assert_eq!(initial_index(Some("  Modern Dark \n")), dark);
+    }
+
+    #[test]
+    fn activating_an_unknown_theme_changes_nothing_and_a_known_one_is_reported() {
+        let before = active_theme().name.clone();
+        assert!(!activate("Nonexistent"));
+        assert_eq!(active_theme().name, before);
+        // Platinum is the default, so this does not disturb other tests that
+        // read the process-wide palette.
+        assert!(activate("Platinum"));
+        assert_eq!(active_theme().name, "Platinum");
+        assert_eq!(palette(), &platinum().palette);
+    }
+
+    #[test]
     fn a_theme_declares_its_style_and_defaults_to_classic() {
         for name in [
             "Platinum",
@@ -654,7 +737,7 @@ mod tests {
     fn every_role_in_the_table_is_defined_by_platinum() {
         // `build` only succeeds when every role is present, so this also
         // guards a role added to the macro but not to the dataset.
-        assert_eq!(ROLE_NAMES.len(), 40);
+        assert_eq!(ROLE_NAMES.len(), 41);
         assert!(parse_theme(PLATINUM_DATASET).is_ok());
     }
 }
