@@ -140,10 +140,10 @@ pub const MODERN: ThemeStyle = ThemeStyle {
     dialog_margin: 24,
 };
 
-/// The style for the current process. Only Classic exists until the
-/// appearance setting lands.
+/// The style of the active theme ([`crate::theme::active_theme`]): Classic
+/// unless a Modern theme is active.
 pub fn style() -> &'static ThemeStyle {
-    &CLASSIC
+    crate::theme::active_theme().style
 }
 
 #[cfg(test)]

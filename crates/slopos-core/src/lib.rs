@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod capability;
 pub mod desktop_entry;
 pub mod dock_prefs;

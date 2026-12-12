@@ -11,6 +11,7 @@ ink = #fafafa
 ink_disabled = #7c7c86
 ink_secondary = #a1a1aa
 border = #3f3f46
+border_disabled = #3f3f46
 bevel_light = #27272a
 bevel_shadow = #000000
 selection = #1e3a8a

@@ -72,8 +72,24 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    // The saved appearance is newer than the session's environment, so a
+    // program started now gets the toolkit theme the person last chose.
+    let theme = crate::appearance::saved().map(|appearance| appearance.theme);
+    spawn_detached_with_theme(program, args, theme)
+}
+
+/// [`spawn_detached`] with the toolkit theme given instead of read from the
+/// saved appearance. `None` leaves the child's inherited environment alone.
+fn spawn_detached_with_theme<I, S>(program: &Path, args: I, theme: Option<&str>) -> io::Result<u32>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
+    if let Some(theme) = theme {
+        command.env(crate::appearance::THEME_ENV, theme);
+    }
     // SAFETY: setsid is async-signal-safe and touches no Rust state.
     unsafe {
         command.pre_exec(|| {
@@ -402,6 +418,41 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Wait up to five seconds for `path` to hold something.
+    fn wait_for_contents(path: &Path) -> String {
+        for _ in 0..500 {
+            if let Ok(text) = fs::read_to_string(path) {
+                if !text.is_empty() {
+                    return text;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{} was never written", path.display());
+    }
+
+    #[test]
+    fn a_launched_program_gets_the_saved_toolkit_theme_and_otherwise_inherits() {
+        let dir = temp_dir("theme-env");
+        let script = dir.join("report");
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s' \"${SLOPOS_UI_THEME-unset}\" > \"$1\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let with = dir.join("with");
+        spawn_detached_with_theme(&script, [with.as_os_str()], Some("Modern Dark")).unwrap();
+        assert_eq!(wait_for_contents(&with), "Modern Dark");
+        // With no saved choice the variable is not added; the test process does
+        // not set it, so the child sees it unset.
+        if env::var_os(crate::appearance::THEME_ENV).is_none() {
+            let without = dir.join("without");
+            spawn_detached_with_theme(&script, [without.as_os_str()], None).unwrap();
+            assert_eq!(wait_for_contents(&without), "unset");
+        }
     }
 
     #[test]

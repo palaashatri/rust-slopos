@@ -20,8 +20,13 @@ pub enum Appearance {
 }
 
 impl Appearance {
+    /// The window, GTK and root-colour set for an appearance id. The toolkit
+    /// themes beyond the four original appearances use the closest of them
+    /// (`slopos_core::appearance::APPEARANCES` says which). An unknown id is
+    /// Platinum.
     pub fn parse(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
+        let base = slopos_core::appearance::find(value).map_or("platinum", |found| found.base);
+        match base {
             "classic" => Self::Classic,
             "graphite" => Self::Graphite,
             "oled" => Self::Oled,
@@ -115,6 +120,11 @@ pub fn configure() {
         log::warn!("SLOPOS data files were not found; themes and menus will use defaults");
     }
 
+    // Programs the session starts get the toolkit theme of the saved
+    // appearance; programs started later through `launch` re-read it.
+    if let Some(saved) = slopos_core::appearance::saved() {
+        set(slopos_core::appearance::THEME_ENV, saved.theme);
+    }
     let appearance = appearance();
     if env::var_os("GTK_THEME").is_none() && theme_installed(appearance.gtk_theme()) {
         set("GTK_THEME", appearance.gtk_theme());
@@ -459,6 +469,31 @@ mod tests {
         assert_eq!(Appearance::parse("classic"), Appearance::Classic);
         assert_eq!(Appearance::parse("unknown"), Appearance::Platinum);
         assert_eq!(Appearance::parse(""), Appearance::Platinum);
+    }
+
+    #[test]
+    fn the_toolkit_themes_use_the_closest_window_and_gtk_set() {
+        assert_eq!(Appearance::parse("modern-light"), Appearance::Platinum);
+        assert_eq!(Appearance::parse("modern-dark"), Appearance::Graphite);
+        assert_eq!(Appearance::parse("modern-monokai"), Appearance::Graphite);
+        assert_eq!(Appearance::parse("modern-hacker"), Appearance::Oled);
+        assert_eq!(Appearance::parse("modern-high-contrast"), Appearance::Oled);
+        assert_eq!(Appearance::parse("classic-high-contrast"), Appearance::Oled);
+        // Every choice in the table resolves to a base the session can apply.
+        for choice in slopos_core::appearance::APPEARANCES {
+            let parsed = Appearance::parse(choice.id);
+            assert_eq!(
+                parsed.openbox_config_name().trim_end_matches(".xml"),
+                match choice.base {
+                    "platinum" => "rc",
+                    "classic" => "rc-classic",
+                    "graphite" => "rc-graphite",
+                    _ => "rc-oled",
+                },
+                "{}",
+                choice.id
+            );
+        }
     }
 
     #[test]
