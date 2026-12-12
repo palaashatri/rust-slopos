@@ -582,15 +582,30 @@ mod tests {
         assert_eq!(display_value(&app), "Result Error");
     }
 
-    /// FNV-1a over the device pixels: a fingerprint for the golden test.
-    fn fingerprint(surface: &RasterSurface) -> String {
-        let hash = surface
-            .data()
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-                (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
-            });
+    /// FNV-1a over bytes: a fingerprint for the golden test.
+    fn fnv(bytes: &[u8]) -> String {
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
         format!("{hash:016x}")
+    }
+
+    /// FNV-1a over the device pixels.
+    fn fingerprint(surface: &RasterSurface) -> String {
+        fnv(&surface.data())
+    }
+
+    /// Fingerprint of the Liberation Sans Regular file the text engine will
+    /// use (the pin in `.cargo/config.toml`). The glyph pixels depend on the
+    /// exact font file, and distributions ship different builds of it.
+    fn font_fingerprint() -> String {
+        let output = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", "Liberation Sans:style=Regular"])
+            .output()
+            .expect("fc-match is needed to identify the font the goldens depend on");
+        let path = String::from_utf8(output.stdout).expect("fc-match path");
+        let bytes = std::fs::read(path.trim()).expect("read the Liberation Sans file");
+        fnv(&bytes)
     }
 
     /// Paint the calculator after typing `typed` on the keyboard.
@@ -605,40 +620,58 @@ mod tests {
         surface
     }
 
-    /// Regression goldens taken from the output of CI run 46133013852 (head
-    /// 4031897c), not checked against a reference rendering. They detect any
-    /// change to the pixels. Text uses the first installed face in the text
-    /// engine's list (Liberation Sans, installed by CI's fonts-liberation), so
-    /// a different font set changes them.
-    fn golden(name: &str, scale: u32) -> &'static str {
-        match (name, scale) {
-            ("initial", 1) => "49dc80533b530692",
-            ("initial", 2) => "626b1d6a8cd2920f",
-            ("sum", 1) => "7f6a7f0a3d7235d3",
-            ("sum", 2) => "2bab075f68838206",
-            ("error", 1) => "061c2e51489635a9",
-            ("error", 2) => "7497beff89ece810",
-            _ => unreachable!("no golden named {name} at {scale}x"),
+    /// Regression goldens, not checked against a reference rendering. They
+    /// detect any change to the pixels. Text uses Liberation Sans (pinned in
+    /// `.cargo/config.toml`), whose glyph shapes differ between builds, so each
+    /// known font build has its own set, keyed by the font file's fingerprint.
+    /// A font build that is not listed fails with its fingerprint and pixel
+    /// hashes, so the new set can be added after review; it is never skipped.
+    ///
+    /// Order: initial 1x, initial 2x, sum 1x, sum 2x, error 1x, error 2x.
+    fn golden(font: &str) -> Option<[&'static str; 6]> {
+        match font {
+            // Ubuntu fonts-liberation 2.1.5 (CI run 46133013852, head 4031897c).
+            "128490ef255cf2f4" => Some([
+                "49dc80533b530692",
+                "626b1d6a8cd2920f",
+                "7f6a7f0a3d7235d3",
+                "2bab075f68838206",
+                "061c2e51489635a9",
+                "7497beff89ece810",
+            ]),
+            _ => None,
         }
     }
 
     #[test]
     fn golden_pixels_at_1x_and_2x() {
         let cases = [("initial", ""), ("sum", "12+34="), ("error", "8/0=")];
-        let mut mismatches = Vec::new();
+        let font = font_fingerprint();
+        let mut actual = Vec::new();
         for (name, typed) in cases {
             for scale in [1, 2] {
                 let surface = render(scale, typed);
                 assert_eq!(surface.device_width(), WIDTH * scale);
-                let actual = fingerprint(&surface);
-                if actual != golden(name, scale) {
-                    mismatches.push(format!("{name} {scale}x: {actual}"));
-                }
+                actual.push((format!("{name} {scale}x"), fingerprint(&surface)));
             }
         }
+        let report = actual
+            .iter()
+            .map(|(label, hash)| format!("{label}: {hash}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let Some(expected) = golden(&font) else {
+            panic!("no goldens for the Liberation Sans build {font}; rendered:\n{report}");
+        };
+        let mismatches: Vec<_> = actual
+            .iter()
+            .zip(expected)
+            .filter(|((_, hash), want)| hash != want)
+            .map(|((label, hash), _)| format!("{label}: {hash}"))
+            .collect();
         assert!(
             mismatches.is_empty(),
-            "pixels differ from the goldens:\n{}",
+            "pixels differ from the goldens (font {font}):\n{}",
             mismatches.join("\n")
         );
     }
