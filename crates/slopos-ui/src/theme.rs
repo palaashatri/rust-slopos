@@ -238,20 +238,43 @@ pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
 }
 
 const PLATINUM_DATASET: &str = include_str!("../themes/platinum.theme");
+const CLASSIC_LIGHT_DATASET: &str = include_str!("../themes/classic-light.theme");
+const CLASSIC_DARK_DATASET: &str = include_str!("../themes/classic-dark.theme");
+const CLASSIC_HIGH_CONTRAST_DATASET: &str = include_str!("../themes/classic-high-contrast.theme");
+
+/// Every dataset compiled in, in the order `builtin_themes` lists them.
+const BUILTIN_DATASETS: &[&str] = &[
+    PLATINUM_DATASET,
+    CLASSIC_LIGHT_DATASET,
+    CLASSIC_DARK_DATASET,
+    CLASSIC_HIGH_CONTRAST_DATASET,
+];
+
+fn builtin_list() -> &'static [Theme] {
+    static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
+    THEMES.get_or_init(|| {
+        BUILTIN_DATASETS
+            .iter()
+            .map(|text| parse_theme(text).expect("a built-in theme dataset is valid"))
+            .collect()
+    })
+}
+
+/// Look a built-in theme up by its exact name, for example `"Classic Dark"`.
+pub fn theme_by_name(name: &str) -> Option<&'static Theme> {
+    builtin_list().iter().find(|theme| theme.name == name)
+}
 
 /// The embedded Platinum theme, parsed once. The dataset is part of the
 /// binary, so a parse failure is a build defect caught by the tests.
 pub fn platinum() -> &'static Theme {
-    static PLATINUM: OnceLock<Theme> = OnceLock::new();
-    PLATINUM.get_or_init(|| {
-        parse_theme(PLATINUM_DATASET).expect("themes/platinum.theme is a valid theme dataset")
-    })
+    &builtin_list()[0]
 }
 
 /// Every theme dataset compiled into the toolkit. The contrast tests walk this
 /// list, so a theme registered here is checked automatically.
 pub fn builtin_themes() -> Vec<&'static Theme> {
-    vec![platinum()]
+    builtin_list().iter().collect()
 }
 
 /// The palette for the current process. Only Platinum exists until the
@@ -399,6 +422,89 @@ mod tests {
                 matches!(parse_theme(&text), Err(ThemeError::BadName { line: 1 })),
                 "{bad:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_classic_themes_are_registered_with_distinct_names_and_palettes() {
+        let names: Vec<&str> = builtin_themes()
+            .iter()
+            .map(|theme| theme.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Platinum",
+                "Classic Light",
+                "Classic Dark",
+                "Classic High Contrast"
+            ]
+        );
+        let light = theme_by_name("Classic Light").unwrap().palette;
+        let dark = theme_by_name("Classic Dark").unwrap().palette;
+        let contrast = theme_by_name("Classic High Contrast").unwrap().palette;
+        assert_ne!(light, dark);
+        assert_ne!(dark, contrast);
+        assert_ne!(light, platinum().palette);
+        assert!(theme_by_name("Nonexistent").is_none());
+        // Dark themes have a lighter ink than surface.
+        assert!(dark.ink.red > dark.surface.red);
+        assert!(contrast.ink.red > contrast.surface.red);
+        assert!(light.ink.red < light.surface.red);
+    }
+
+    #[test]
+    fn classic_light_uses_the_extracted_kit_colours_it_claims_to() {
+        let p = theme_by_name("Classic Light").unwrap().palette;
+        assert_eq!(p.surface, rgb(0xef, 0xef, 0xef));
+        assert_eq!(p.ink_disabled, rgb(0x86, 0x86, 0x86));
+        assert_eq!(p.selection, rgb(0xda, 0xda, 0xfc));
+        // Menu highlight is black on white (owner decision, 2026-12-09).
+        assert_eq!(p.menu_highlight, rgb(0, 0, 0));
+        assert_eq!(p.menu_highlight_ink, rgb(0xff, 0xff, 0xff));
+    }
+
+    /// Every theme paints its colour roles to the exact premultiplied pixels
+    /// at both scales. Control-level goldens under each theme need the active
+    /// theme to be switchable (#162); until then this pins dataset to pixel.
+    #[test]
+    fn each_theme_paints_its_roles_to_exact_pixels_at_1x_and_2x() {
+        use crate::foundation::geometry::{Rect, Scale};
+        use crate::render::RasterSurface;
+        for theme in builtin_themes() {
+            for factor in [1, 2] {
+                let surface =
+                    RasterSurface::new(8, 4, Scale::new(factor).unwrap()).expect("surface");
+                let roles = [
+                    theme.palette.surface,
+                    theme.palette.content,
+                    theme.palette.selection,
+                    theme.palette.menu_highlight,
+                ];
+                for (index, color) in roles.iter().enumerate() {
+                    let rect = Rect {
+                        x: index as i32 * 2,
+                        y: 0,
+                        width: 2,
+                        height: 4,
+                    };
+                    surface.fill_rect(rect, *color).unwrap();
+                }
+                for (index, color) in roles.iter().enumerate() {
+                    let expected = 0xff00_0000
+                        | u32::from(color.red) << 16
+                        | u32::from(color.green) << 8
+                        | u32::from(color.blue);
+                    // The middle of each swatch, in device pixels.
+                    let device_x = (index as u32 * 2 + 1) * factor;
+                    assert_eq!(
+                        surface.pixel(device_x, factor),
+                        Some(expected),
+                        "{} role {index} at {factor}x",
+                        theme.name
+                    );
+                }
+            }
         }
     }
 

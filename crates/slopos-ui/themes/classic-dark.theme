@@ -1,0 +1,46 @@
+# SLOPOS Classic Dark. There is no System 7 original: this is a SLOPOS design
+# that keeps Classic geometry (square, 1px edges, no soft shadow) with dark
+# colours chosen here. Not derived from any Apple asset.
+name = "Classic Dark"
+
+surface = #2b2b2b
+content = #1e1e1e
+ink = #e8e8e8
+ink_disabled = #8c8c8c
+ink_secondary = #b0b0b0
+border = #e8e8e8
+bevel_light = #4a4a4a
+bevel_shadow = #121212
+selection = #3a4f7a
+selection_ink = #ffffff
+selection_inactive = #3a3a3a
+focus = #e8e8e8
+menu_highlight = #e8e8e8
+menu_highlight_ink = #1e1e1e
+danger = #ff7b72
+track = #383838
+thumb = #8c8c8c
+scrim = #000000aa
+
+card = #333333
+popover = #333333
+primary = #e8e8e8
+primary_ink = #1e1e1e
+secondary = #3a3a3a
+secondary_ink = #e8e8e8
+muted = #383838
+muted_ink = #b0b0b0
+accent = #3a4f7a
+accent_ink = #ffffff
+input = #1e1e1e
+ring = #e8e8e8
+titlebar = #333333
+titlebar_ink = #e8e8e8
+sidebar = #262626
+sidebar_ink = #e8e8e8
+success = #7ee787
+warning = #e3b341
+code_keyword = #a5b4fc
+code_string = #7ee787
+code_number = #e3b341
+code_comment = #8c8c8c

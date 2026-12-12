@@ -1,0 +1,46 @@
+# SLOPOS Classic High Contrast. There is no System 7 original: this is a SLOPOS
+# design on black and white with a yellow focus colour, held to the 7:1 text and
+# 4.5:1 component bars by the contrast tests. Not derived from any Apple asset.
+name = "Classic High Contrast"
+
+surface = #000000
+content = #000000
+ink = #ffffff
+ink_disabled = #a0a0a0
+ink_secondary = #c0c0c0
+border = #ffffff
+bevel_light = #ffffff
+bevel_shadow = #ffffff
+selection = #ffffff
+selection_ink = #000000
+selection_inactive = #404040
+focus = #ffff00
+menu_highlight = #ffffff
+menu_highlight_ink = #000000
+danger = #ff6b6b
+track = #404040
+thumb = #ffffff
+scrim = #000000cc
+
+card = #000000
+popover = #000000
+primary = #ffffff
+primary_ink = #000000
+secondary = #404040
+secondary_ink = #ffffff
+muted = #1a1a1a
+muted_ink = #c0c0c0
+accent = #ffff00
+accent_ink = #000000
+input = #000000
+ring = #ffff00
+titlebar = #000000
+titlebar_ink = #ffffff
+sidebar = #000000
+sidebar_ink = #ffffff
+success = #00ff00
+warning = #ffff00
+code_keyword = #00ffff
+code_string = #00ff00
+code_number = #ffff00
+code_comment = #c0c0c0
