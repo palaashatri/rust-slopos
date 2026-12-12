@@ -65,6 +65,16 @@ DOCK=$!
 xdotool mousemove 640 400
 if ! wait_until 10 dock_placed; then
   echo "FAIL: the Dock was not mapped and placed on the bottom edge within 10 s"
+  # Say what was seen, so a slow start, a wrong place and a crash can be told apart.
+  if kill -0 "$DOCK" 2>/dev/null; then echo "diag: the Dock process is running"; else echo "diag: the Dock process has exited"; fi
+  if dock_window; then
+    echo "diag: the Dock window exists; state and place:"
+    xwininfo -id "$WID" 2>&1 | grep -E 'Map State|Absolute upper-left|Width|Height' | sed 's/^/diag:   /'
+  else
+    echo "diag: no window with the class slopos-dock exists"
+  fi
+  echo "diag: last lines of the Dock log:"
+  tail -n 20 "$OUT/dock.log" 2>&1 | sed 's/^/diag:   /'
   kill $DOCK $OPENBOX $XVFB 2>/dev/null
   exit 1
 fi
