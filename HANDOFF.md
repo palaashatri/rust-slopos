@@ -124,23 +124,26 @@ later. But first create HANDOFF.md."
       `.git`, or `qa/` evidence).
 - [ ] Run the system locally in QEMU/Xvfb as far as the sandbox allows (no KVM, no
       docker): at least the real X11 session smoke (`scripts/smoke-session.sh`, needs
-      Xvfb, openbox, xdotool) with each appearance id, and screenshots of the
+      Xvfb, openbox, xdotool). The smoke script always starts from a fresh config
+      (Platinum) and has NO appearance selector; setting `SLOPOS_UI_THEME` alone only
+      changes the toolkit theme, not the saved appearance id. To exercise an id, run
+      `scripts/slopos-appearance <id>` inside the session and relaunch programs, or
+      add a selector to the smoke script with a test. Also take screenshots of the
       themed controls. Be explicit about what a TCG QEMU install could not do.
 - [ ] Hostile audit of the theming work (see section 6 for the checklist).
-- [ ] Apply the licence decisions, retry Figma, otherwise DIY the missing tokens and
+- [x] Licence decisions applied (PR #180). [ ] Retry Figma, otherwise DIY the missing tokens and
       mark them `INFERRED` so they are easy to refine.
 
 ## 5. Decisions made on the owner's behalf (best for the product)
 
-Recorded in `docs/theme-provenance.md` once applied; this is the intent:
+Applied; recorded in `docs/theme-provenance.md`:
 
-- **Modern Monokai**: keep. Colour values are facts and no code or artwork is copied;
-  record as an accepted risk (new status `ACCEPTED-RISK`, no legal review done), do
-  not use the Monokai name in marketing, never ship a Monokai logo.
-- **Classic Light**: keep. Values are generic greys and periwinkle measured from a
-  community kit; no artwork, icon, bitmap, pattern or font is used. Accepted risk
-  with the Apple / Susan Kare credit noted.
-- **Tailwind**: copy the MIT licence text (Tailwind Labs) into `THIRD_PARTY_LICENSES.txt`.
+- **Status: APPLIED in PR #180** (see `docs/theme-provenance.md`, Decisions). Modern
+  Monokai and Classic Light are kept with the provenance status `REFERENCE-VALUES`
+  (a recorded risk decision, no legal review; the invariant test accepts exactly
+  AUTHORED, MIT-VALUES, REFERENCE-VALUES, UNVERIFIED). Do not use the Monokai name
+  in marketing and never ship a Monokai or kit logo/artwork.
+- **Tailwind**: MIT licence text is in `THIRD_PARTY_LICENSES.txt`.
 - **Kit fonts (ChiKareGo2, FindersKeepers)**: still NOT shipped.
 
 ## 6. Hostile-audit checklist for the theming work

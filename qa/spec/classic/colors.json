@@ -145,8 +145,8 @@
     {
       "id": "scrollbar-background-8bit",
       "hex": "#DDDDDD",
-      "status": "EXTRACTED",
-      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+      "status": "APPROXIMATE",
+      "provenance": "Measured mean of the kit's two-colour dither pattern 'Scrollbar background 8-bit' in the owner's pasted screenshots (qa/spec/classic/figma-extract-screenshots.json, scrollTrack8bitAverage). It is not a Figma token; the exact pixel pair was not read (figma-extract-classic-kit.json, trackFill.notRead). Used as a solid-fill approximation."
     }
   ],
   "variantsObservedInContract": [
