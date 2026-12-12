@@ -355,5 +355,15 @@
     },
     "font": "VT323 Regular 13, line height 1.2, letter spacing 5",
     "note": "Only black and white and the body font are tokens; the status bar has no other fill."
+  },
+  "statusBar": {
+    "source": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the System 7 kit), get_variable_defs on node 7:7036, retrieved 2026-12-12",
+    "status": "EXTRACTED",
+    "tokens": {
+      "gray/black": "#000000",
+      "gray/white": "#FFFFFF",
+      "body/wide": "VT323 Regular 13, weight 400, line height 1.2, letter spacing 5"
+    },
+    "notRead": "Layout, border and padding values (variables list only names tokens); VT323 is a bitmap-style web font and is NOT shipped or adopted."
   }
 }
