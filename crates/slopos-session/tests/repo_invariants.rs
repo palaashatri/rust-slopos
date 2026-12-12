@@ -297,6 +297,61 @@ fn slopos_freedesktop_icon_theme_covers_core_file_manager_vocabulary() {
     assert!(index.contains("Context=Actions"));
 }
 
+/// Issue #163: every toolkit theme dataset has a row in the provenance record,
+/// each row has a known status, and no row names a missing dataset.
+#[test]
+fn every_theme_dataset_has_a_provenance_entry() {
+    let record = read("docs/theme-provenance.md");
+    // Only the Colour sets table is a record of datasets. Every data row in it
+    // must parse: a malformed row is an error, never silently skipped.
+    let section = record
+        .split("## Colour sets")
+        .nth(1)
+        .and_then(|rest| rest.split("\n**Not used.").next())
+        .expect("the record has a Colour sets section");
+    let mut rows = std::collections::BTreeMap::new();
+    for line in section
+        .lines()
+        .filter(|line| line.trim_start().starts_with('|'))
+    {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        // `| `file.theme` | Theme | Source | Status | Notes |` splits into
+        // seven pieces: an empty one at each end.
+        let first = cells.get(1).copied().unwrap_or("");
+        if first == "Dataset" || first.starts_with("---") {
+            continue; // the header and the separator
+        }
+        assert!(
+            cells.len() == 7 && first.starts_with('`') && first.ends_with(".theme`"),
+            "malformed provenance row (want `| `file.theme` | Theme | Source | Status | Notes |`): {line}"
+        );
+        let file = first.trim_matches('`').to_string();
+        assert!(
+            rows.insert(file.clone(), cells[4].to_string()).is_none(),
+            "{file} has two provenance rows"
+        );
+    }
+    let themes_dir = root().join("crates/slopos-ui/themes");
+    let mut datasets: Vec<String> = fs::read_dir(&themes_dir)
+        .expect("the theme directory exists")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".theme"))
+        .collect();
+    datasets.sort();
+    let recorded: Vec<String> = rows.keys().cloned().collect();
+    assert_eq!(
+        datasets, recorded,
+        "datasets and provenance rows differ (add or remove a row in docs/theme-provenance.md)"
+    );
+    for (file, status) in &rows {
+        assert!(
+            ["AUTHORED", "MIT-VALUES", "UNVERIFIED"].contains(&status.as_str()),
+            "{file} has the unknown status {status:?}"
+        );
+    }
+}
+
 /// `scripts/slopos-appearance` is shell and cannot share the Rust table, so
 /// this keeps its accepted ids and its base mapping equal to
 /// `slopos_core::appearance::APPEARANCES`.
