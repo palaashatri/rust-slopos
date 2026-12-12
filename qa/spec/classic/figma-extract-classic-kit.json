@@ -143,7 +143,51 @@
       "8-bit",
       "1-bit"
     ],
-    "verticalExampleLengthPx": 158
+    "verticalExampleLengthPx": 158,
+    "readOn": "2026-12-12",
+    "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), read with get_variable_defs and get_metadata on 2026-12-12, node 68:2020",
+    "widthPx": 15,
+    "verticalExampleSizePx": [
+      15,
+      158
+    ],
+    "horizontalExampleSizePx": [
+      225,
+      15
+    ],
+    "states": [
+      "Enabled",
+      "Disabled",
+      "Inactive"
+    ],
+    "variantsByColour": {
+      "8-bit": [
+        "Enabled",
+        "Disabled",
+        "Inactive"
+      ],
+      "1-bit": [
+        "Enabled",
+        "Disabled"
+      ]
+    },
+    "trackFill": {
+      "8-bit": "#DDDDDD (the kit's 'Scrollbar background 8-bit' pattern; a two-colour dither whose measured mean is #DDDDDD)",
+      "1-bit": "#FFFFFF (kit pattern 'Scrollbar background 1-bit')"
+    },
+    "tokensUsed": {
+      "Grey 1": "#F3F3F3",
+      "White": "#FFFFFF",
+      "Grey 6": "#A5A5A5",
+      "Accent 4": "#545487",
+      "Accent 2": "#B3B3DA",
+      "Accent 1": "#DADAFF",
+      "Grey 8": "#777777",
+      "Accent 3 (UI/Accent 3)": "#8787B3",
+      "Grey 5": "#C0C0C0",
+      "Black": "#000000"
+    },
+    "notRead": "Which token fills the thumb and which outlines the arrows (the variable list names tokens, not their use); the exact dither pixel pair of the track"
   },
   "progressBar": {
     "nodeId": "142:4586",
@@ -174,7 +218,20 @@
       295
     ],
     "alertExample": "68:2059 (366x111)",
-    "modalBorderThicknessPx": 3
+    "modalBorderThicknessPx": 3,
+    "readOn": "2026-12-12",
+    "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), read with get_variable_defs and get_metadata on 2026-12-12, node 177:8513",
+    "variants": {
+      "8-bit": "68:1799 (347x123)",
+      "1-bit": "177:8544 (347x123)"
+    },
+    "tokensUsed": {
+      "White": "#FFFFFF",
+      "Black": "#000000",
+      "Accent 1": "#DADAFF",
+      "Accent 3 (UI/Accent 3)": "#8787B3",
+      "Grey 4": "#CDCDCD"
+    }
   },
   "window": {
     "titleBarNodeId": "68:1778",
@@ -210,9 +267,9 @@
     "large": 32
   },
   "notRead": [
+    "Read on 2026-12-12 (the tool limit reset): scroll bar tokens, dialog border tokens, example-screen tokens and the first kit's status bar. Still unread: the dither pixel pairs of the scroll bar track and the desktop and sticky patterns, which are pattern fills with no colour in the variable list.",
     "Menu hover row fill (menu item node uses only black, white and #A5A5A5, so hover is the inverted black/white row)",
-    "Scroll bar token list (68:2020), dialog (177:8513), example screens (73:5016) and the first kit's status bar (7:7036): the Figma tool call limit on the Starter plan was reached on 2026-12-09",
-    "balloon help, desktop patterns, exact fills of scroll thumb and arrow in this kit"
+    "balloon help geometry and fills (not located by node id)"
   ],
   "tokensRead": {
     "menuItem(3:5926)": {
@@ -235,5 +292,68 @@
   "inferences": [
     "Menu rows use only black, white and #A5A5A5, matching the first kit: selected is black with white text, disabled is #A5A5A5.",
     "Title bar and window chrome use the lavender accent family: #DADAFF/#DADAFC (accent 1), #B3B3DA/#B3B3F9 (accent 2), #545487/#545483 (accent 4), the two kits differing by a few units; the greys #F3F3F3, #C0C0C0, #A5A5A5, #777777 and the first kit's #EFEFEF, #E7E7E7, #969696 are the neutral ramp."
-  ]
+  ],
+  "windowShadow": {
+    "readOn": "2026-12-12",
+    "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), read with get_variable_defs and get_metadata on 2026-12-12, node 73:5016 (example screens)",
+    "effect": "DROP_SHADOW",
+    "colour": "#000000",
+    "offsetPx": [
+      1,
+      1
+    ],
+    "blurPx": 0,
+    "spreadPx": 0,
+    "meaning": "a hard 1px shadow below and right of a window, with no blur"
+  },
+  "neutralRamp": {
+    "readOn": "2026-12-12",
+    "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), read with get_variable_defs and get_metadata on 2026-12-12, node 73:5016",
+    "Grey 1": "#F3F3F3",
+    "Grey 2": "#E7E7E7",
+    "Grey 3": "#DADADA",
+    "Grey 4": "#CDCDCD",
+    "Grey 5": "#C0C0C0",
+    "Grey 6": "#A5A5A5",
+    "Grey 7": "#969696",
+    "Grey 8": "#777777",
+    "Grey 9": "#666666",
+    "Grey 10": "#3F3F3F",
+    "Black": "#000000",
+    "White": "#FFFFFF"
+  },
+  "accentColours": {
+    "readOn": "2026-12-12",
+    "Accent 1": "#DADAFF",
+    "Accent 2": "#B3B3DA",
+    "Accent 3": "#8787B3",
+    "Accent 4": "#545487",
+    "note": "The first kit's near-equal values (#DADAFC, #B3B3F9, #B3B3D7, #8787B0, #545483) are the same accents as sampled or extracted there; this kit's values are the exact ones and are used for Classic Light."
+  },
+  "iconColours": {
+    "readOn": "2026-12-12",
+    "note": "Colours of the kit's Apple/Susan Kare icon artwork. Recorded as measurements only; no icon is shipped.",
+    "Vibrant green": "#00CD00",
+    "Lemon": "#FFFF00",
+    "Hot pink": "#FF00B3",
+    "Blueberry": "#0000E7",
+    "Lifeguard": "#E70000",
+    "Tangerine": "#FF8700",
+    "Pale lilac": "#DADAFF",
+    "Lavender": "#B3B3FF"
+  },
+  "patternsAndStickies": {
+    "readOn": "2026-12-12",
+    "note": "The example screen references 'Patterns/Desktop 8' and 'Patterns/Sticky headers/Yellow' as pattern fills; the variable list carries no colour value for them, so their pixel pairs remain unread. The screenshot averages in figma-extract-screenshots.json stay the best estimate."
+  },
+  "statusBarFirstKit": {
+    "readOn": "2026-12-12",
+    "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6 (owner's copy of the System 7 UI kit), get_variable_defs, node 7:7036",
+    "colours": {
+      "gray/black": "#000000",
+      "gray/white": "#FFFFFF"
+    },
+    "font": "VT323 Regular 13, line height 1.2, letter spacing 5",
+    "note": "Only black and white and the body font are tokens; the status bar has no other fill."
+  }
 }

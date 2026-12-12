@@ -105,6 +105,48 @@
       "hex": "#8787B0",
       "status": "EXTRACTED",
       "provenance": "Figma file eMYdjtpdUDDqvKZhoZRrM6, design context of scroll bar 29:1126 and title bar 1:12552, retrieved 2026-12-09"
+    },
+    {
+      "id": "accent/1",
+      "hex": "#DADAFF",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+    },
+    {
+      "id": "accent/2",
+      "hex": "#B3B3DA",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+    },
+    {
+      "id": "accent/3",
+      "hex": "#8787B3",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+    },
+    {
+      "id": "accent/4",
+      "hex": "#545487",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+    },
+    {
+      "id": "gray/dadada",
+      "hex": "#DADADA",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+    },
+    {
+      "id": "gray/3f",
+      "hex": "#3F3F3F",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
+    },
+    {
+      "id": "scrollbar-background-8bit",
+      "hex": "#DDDDDD",
+      "status": "EXTRACTED",
+      "provenance": "Figma file LGMlwNCoVdakZxDBvPKg1W (owner's copy of the Classic Macintosh UI Kit), get_variable_defs on nodes 68:2020 / 73:5016 / 177:8513, retrieved 2026-12-12"
     }
   ],
   "variantsObservedInContract": [
