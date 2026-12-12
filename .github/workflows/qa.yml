@@ -38,7 +38,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev \
             xvfb openbox xdotool wmctrl dbus-x11 x11-utils x11-xserver-utils \
             imagemagick gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-x fonts-liberation fonts-dejavu-core adwaita-icon-theme \
@@ -74,7 +74,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev xvfb openbox pcmanfm xfce4-terminal \
             mousepad ristretto zathura mpv galculator xdotool wmctrl scrot \
             imagemagick x11-utils x11-xserver-utils dbus-x11 librsvg2-common \
@@ -133,7 +133,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev
       - name: Build exact release workspace
         run: cargo build --workspace --release --locked
@@ -195,7 +195,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev \
             xvfb openbox xdotool wmctrl dbus-x11 x11-utils x11-xserver-utils x11-apps \
             imagemagick ffmpeg gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav gstreamer1.0-x \
@@ -252,7 +252,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev xvfb openbox xdotool x11-utils dbus-x11 \
             fonts-liberation adwaita-icon-theme
       - uses: dtolnay/rust-toolchain@stable
@@ -291,7 +291,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
+            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev \
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev xvfb openbox xdotool scrot imagemagick \
             dbus-x11 x11-utils x11-xserver-utils librsvg2-common \
             fonts-liberation fonts-dejavu-core adwaita-icon-theme

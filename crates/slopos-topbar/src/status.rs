@@ -25,6 +25,13 @@ pub fn needs_audio_reconnect(connected: bool, last_answer_failed: bool) -> bool 
     !connected || last_answer_failed
 }
 
+/// Whether a watcher's answer means the bar should now hold a sound client. A
+/// bar that started before the sound server has no connection but still runs a
+/// watcher; the first good answer from it is the server's arrival.
+pub fn adopts_audio_client<T>(connected: bool, answer: &State<T>) -> bool {
+    !connected && answer.is_ok()
+}
+
 /// Whether the sound server is unreachable after this answer. A snapshot that
 /// follows a write is an answer too, so a good one clears an earlier failure.
 pub fn audio_failed_after<T>(answer: &State<T>) -> bool {
@@ -130,16 +137,25 @@ async fn run(
     // Whether the last answer about the sound server was an error. A watcher that
     // reports one keeps its client while it retries, so `audio` alone cannot say so.
     let mut audio_failed = audio.is_err();
-    let mut audio_events = None;
-    match &audio {
+    // A client for a sound server that was not there at start. Its watcher
+    // retries with the sound service's capped backoff and reports the server
+    // when it arrives; without it a bar that started first never notices.
+    let mut waiting_audio_client = None;
+    let mut audio_events = match &audio {
         Ok(client) => {
             let state = client.snapshot().await.map_err(|e| e.to_string());
             audio_failed = state.is_err();
             send(Update::Audio(state));
-            audio_events = Some(client.watch());
+            Some(client.watch())
         }
-        Err(error) => send(Update::Audio(Err(error.to_string()))),
-    }
+        Err(error) => {
+            send(Update::Audio(Err(error.to_string())));
+            let client = AudioClient::new();
+            let events = client.watch();
+            waiting_audio_client = Some(client);
+            Some(events)
+        }
+    };
     let mut network_events = None;
     match &network {
         Ok(client) => {
@@ -197,6 +213,12 @@ async fn run(
             Some(result) = next_or_pending!(audio_events) => {
                 let state = result.map_err(|e| e.to_string());
                 audio_failed = state.is_err();
+                if adopts_audio_client(audio.is_ok(), &state) {
+                    if let Some(client) = waiting_audio_client.take() {
+                        log::info!("the sound server arrived after the bar started");
+                        audio = Ok(client);
+                    }
+                }
                 send(Update::Audio(state));
             }
             Some(result) = next_or_pending!(network_events) => send(Update::Network(result.map_err(|e| e.to_string()))),
@@ -233,6 +255,7 @@ async fn run(
                                     audio_failed = audio_failed_after(&snapshot);
                                     audio_events = Some(client.watch());
                                     audio = Ok(client);
+                                    waiting_audio_client = None;
                                     send(Update::Audio(snapshot));
                                 }
                                 Err(error) => {
@@ -454,6 +477,19 @@ mod tests {
         assert_eq!(network_text(&Ok(offline.clone())), "Offline");
         assert!(!on_wifi(&Ok(offline)));
         assert_eq!(battery_text(&Err("no upower".into())), None);
+    }
+
+    #[test]
+    fn a_bar_without_a_sound_client_adopts_one_on_the_servers_first_good_answer() {
+        let good: State<()> = Ok(());
+        let bad: State<()> = Err("no PulseAudio server".into());
+        // The server arrived after the bar started: the first good answer.
+        assert!(adopts_audio_client(false, &good));
+        // Still absent: keep waiting, adopt nothing.
+        assert!(!adopts_audio_client(false, &bad));
+        // Already connected: nothing to adopt, whatever the answer.
+        assert!(!adopts_audio_client(true, &good));
+        assert!(!adopts_audio_client(true, &bad));
     }
 
     #[test]
