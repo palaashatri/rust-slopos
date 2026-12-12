@@ -56,7 +56,16 @@ ACTUAL_COMMIT="$(git rev-parse --verify HEAD)"
 
 echo "[1/6] Build and test exact-head release binaries on the Arch build host"
 cargo build --release --workspace --locked
-cargo test --release --workspace --locked
+if [ "$(id -u)" -eq 0 ]; then
+  # One text-editor test asserts a non-root user (root ignores permission bits, so it would pass
+  # vacuously) and fails by design under root. The regular CI job runs it as a normal user on the
+  # same code; it is NOT RUN here, not passed.
+  echo "NOT RUN (root build host): text-editor permission_denied_is_reported_for_a_read_only_folder_and_an_unreadable_file"
+  cargo test --release --workspace --locked -- \
+    --skip permission_denied_is_reported_for_a_read_only_folder_and_an_unreadable_file
+else
+  cargo test --release --workspace --locked
+fi
 for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
   test -x "$CARGO_TARGET_DIR/release/$binary" || {
     echo "ERROR: missing exact-head release binary: $binary" >&2
