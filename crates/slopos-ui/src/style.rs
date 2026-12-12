@@ -1,0 +1,157 @@
+//! Geometry and surface style, the companion to the colour roles in
+//! [`crate::theme`]. Colours alone cannot tell Classic (hard 1px bevels, flat
+//! fills) from Modern (rounded corners, soft shadows, more padding), so every
+//! control reads its metrics from the active [`ThemeStyle`] instead of a
+//! private constant. Portable: no X11, GTK or D-Bus (AGENTS.md toolkit rule 1).
+//!
+//! Only [`CLASSIC`] exists. Its values are exactly the constants the controls
+//! used before this module, which `classic_matches_the_original_constants`
+//! pins, so adopting the style moved no pixel (the Calculator and Dock are
+//! protected regressions).
+
+/// How a raised control draws its edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    /// Hard 1px light and shadow edges (System 7).
+    Bevel,
+    /// A flat fill, optionally rounded and shadowed (Modern).
+    Flat,
+}
+
+/// A soft drop shadow. `blur == 0` is a hard offset shadow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shadow {
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub blur: u32,
+}
+
+/// The metrics and surface treatment controls paint with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeStyle {
+    // Surface treatment. Read by the Modern renderer (#159); Classic ignores
+    // the radius and shadow because it draws bevels.
+    pub surface: Surface,
+    /// Corner radius in logical pixels; 0 is square.
+    pub corner_radius: u32,
+    /// Control outline width in logical pixels.
+    pub border_width: u32,
+    /// Shadow under raised surfaces, if any.
+    pub shadow: Option<Shadow>,
+
+    // Text entry.
+    /// Inner padding of text fields and text areas.
+    pub text_padding: i32,
+
+    // Lists and tables.
+    /// Row height of the file chooser and Open With lists.
+    pub row_height: u32,
+    pub file_chooser_filter_width: u32,
+    pub table_header_height: u32,
+    pub table_padding: i32,
+    pub tree_indent: u32,
+    pub tree_disclosure: u32,
+
+    // Scrolling and ranges.
+    pub scrollbar_width: u32,
+    pub min_thumb: u32,
+    pub knob_width: u32,
+
+    // Menus.
+    pub menu_bar_height: u32,
+    pub menu_separator_height: u32,
+    pub menu_padding_x: i32,
+    pub menu_shadow: u32,
+
+    // Tabs.
+    pub tab_height: u32,
+    pub tab_min_width: u32,
+    pub tab_padding: u32,
+    pub tab_gap: i32,
+    pub tab_arrow_width: u32,
+
+    // Dialogs.
+    pub dialog_width: u32,
+    pub dialog_margin: i32,
+}
+
+/// System 7 style: square, 1px bevels, no soft shadow.
+pub const CLASSIC: ThemeStyle = ThemeStyle {
+    surface: Surface::Bevel,
+    corner_radius: 0,
+    border_width: 1,
+    shadow: None,
+    text_padding: 4,
+    row_height: 18,
+    file_chooser_filter_width: 120,
+    table_header_height: 20,
+    table_padding: 4,
+    tree_indent: 14,
+    tree_disclosure: 9,
+    scrollbar_width: 15,
+    min_thumb: 16,
+    knob_width: 11,
+    menu_bar_height: 20,
+    menu_separator_height: 9,
+    menu_padding_x: 18,
+    menu_shadow: 2,
+    tab_height: 22,
+    tab_min_width: 70,
+    tab_padding: 28,
+    tab_gap: 6,
+    tab_arrow_width: 22,
+    dialog_width: 360,
+    dialog_margin: 16,
+};
+
+/// The style for the current process. Only Classic exists until the
+/// appearance setting lands.
+pub fn style() -> &'static ThemeStyle {
+    &CLASSIC
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The constants each control declared before they moved here. Every
+    /// golden and the Calculator and Dock output depend on them.
+    #[test]
+    fn classic_matches_the_original_constants() {
+        let s = style();
+        assert_eq!(s.text_padding, 4);
+        assert_eq!((s.row_height, s.file_chooser_filter_width), (18, 120));
+        assert_eq!((s.table_header_height, s.table_padding), (20, 4));
+        assert_eq!((s.tree_indent, s.tree_disclosure), (14, 9));
+        assert_eq!((s.scrollbar_width, s.min_thumb, s.knob_width), (15, 16, 11));
+        assert_eq!(
+            (
+                s.menu_bar_height,
+                s.menu_separator_height,
+                s.menu_padding_x,
+                s.menu_shadow
+            ),
+            (20, 9, 18, 2)
+        );
+        assert_eq!(
+            (
+                s.tab_height,
+                s.tab_min_width,
+                s.tab_padding,
+                s.tab_gap,
+                s.tab_arrow_width
+            ),
+            (22, 70, 28, 6, 22)
+        );
+        assert_eq!((s.dialog_width, s.dialog_margin), (360, 16));
+    }
+
+    #[test]
+    fn classic_is_square_bevelled_and_unshadowed() {
+        let s = style();
+        assert_eq!(s.surface, Surface::Bevel);
+        assert_eq!(s.corner_radius, 0);
+        assert_eq!(s.border_width, 1);
+        assert_eq!(s.shadow, None);
+    }
+}

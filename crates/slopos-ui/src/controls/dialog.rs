@@ -13,11 +13,9 @@ use crate::event::{AccessibilityRequest, Event, Key};
 use crate::foundation::geometry::Rect;
 use crate::primitives::button_plate::ButtonPlateVariant;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::{measure, Font};
 use crate::theme::palette;
-
-const WIDTH: u32 = 360;
-const MARGIN: i32 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogOutcome {
@@ -156,17 +154,27 @@ impl Dialog {
             .map(|button| Self::button_width(button, &self.font) + 10)
             .sum::<u32>()
             .saturating_sub(10);
-        let width = WIDTH
-            .max(buttons + 2 * MARGIN as u32)
+        let width = style()
+            .dialog_width
+            .max(buttons + 2 * style().dialog_margin as u32)
             .min(window.0.saturating_sub(16))
             .max(160);
-        self.lines = wrap(&self.message, &self.font, width - 2 * MARGIN as u32);
+        self.lines = wrap(
+            &self.message,
+            &self.font,
+            width - 2 * style().dialog_margin as u32,
+        );
         let line_height = measure("Ag", &self.font).height as i32;
         let title_height = line_height + 8;
         let message_height = self.lines.len() as i32 * line_height;
         let field_height = if self.field.is_some() { 30 } else { 0 };
-        let height =
-            (MARGIN + title_height + message_height + 12 + field_height + 20 + MARGIN) as u32;
+        let height = (style().dialog_margin
+            + title_height
+            + message_height
+            + 12
+            + field_height
+            + 20
+            + style().dialog_margin) as u32;
         let (x, y) = origin.unwrap_or((
             (window.0 as i32 - width as i32) / 2,
             ((window.1 as i32 - height as i32) / 3).max(0),
@@ -177,17 +185,17 @@ impl Dialog {
             width,
             height,
         };
-        let mut cursor_y = y + MARGIN + title_height + message_height + 12;
+        let mut cursor_y = y + style().dialog_margin + title_height + message_height + 12;
         if let Some(field) = &mut self.field {
             field.bounds = Rect {
-                x: x + MARGIN,
+                x: x + style().dialog_margin,
                 y: cursor_y,
-                width: width - 2 * MARGIN as u32,
+                width: width - 2 * style().dialog_margin as u32,
                 height: 22,
             };
             cursor_y += field_height;
         }
-        let mut right = x + width as i32 - MARGIN;
+        let mut right = x + width as i32 - style().dialog_margin;
         for button in self.buttons.iter_mut().rev() {
             let button_width = Self::button_width(button, &self.font);
             right -= button_width as i32;
@@ -330,8 +338,8 @@ impl Dialog {
             colors.bevel_shadow,
         )?;
         let line_height = measure("Ag", &self.font).height as i32;
-        let x = bounds.x + MARGIN;
-        let mut y = bounds.y + MARGIN;
+        let x = bounds.x + style().dialog_margin;
+        let mut y = bounds.y + style().dialog_margin;
         surface.draw_text(&self.title, x, y, &self.font.clone().bold(), colors.ink)?;
         y += line_height + 8;
         for line in &self.lines {
@@ -531,7 +539,7 @@ mod tests {
         let bounds = dialog.bounds();
         for button in &dialog.buttons {
             assert!(
-                button.bounds.x >= bounds.x + MARGIN,
+                button.bounds.x >= bounds.x + style().dialog_margin,
                 "{} leaks left",
                 button.label
             );

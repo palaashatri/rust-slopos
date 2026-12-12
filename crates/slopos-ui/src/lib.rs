@@ -26,5 +26,6 @@ pub mod primitives;
 pub mod render;
 pub mod scene;
 pub mod scene_raster;
+pub mod style;
 pub mod text;
 pub mod theme;

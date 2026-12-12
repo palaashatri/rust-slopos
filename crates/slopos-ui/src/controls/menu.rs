@@ -10,13 +10,11 @@
 use crate::event::{Event, Key, PointerButton};
 use crate::foundation::geometry::Rect;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
 pub(crate) const ITEM_HEIGHT: u32 = 20;
-const SEPARATOR_HEIGHT: u32 = 9;
-const PADDING_X: i32 = 18;
-const SHADOW: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -138,7 +136,7 @@ impl Menu {
         let mut height = 4;
         for item in &self.items {
             if item.separator {
-                height += SEPARATOR_HEIGHT;
+                height += style().menu_separator_height;
                 continue;
             }
             let shortcut = item
@@ -146,7 +144,7 @@ impl Menu {
                 .as_deref()
                 .map_or(0.0, |text| measure(text, &self.font).width + 24.0);
             let label = measure(&item.label, &self.font).width;
-            width = width.max((label + shortcut) as u32 + 2 * PADDING_X as u32);
+            width = width.max((label + shortcut) as u32 + 2 * style().menu_padding_x as u32);
             height += ITEM_HEIGHT;
         }
         (width, height)
@@ -156,8 +154,8 @@ impl Menu {
     /// inside `window` (logical size of the window).
     pub fn open_at(&mut self, x: i32, y: i32, window: (u32, u32)) {
         let (width, height) = self.size();
-        let max_x = window.0 as i32 - width as i32 - SHADOW as i32;
-        let max_y = window.1 as i32 - height as i32 - SHADOW as i32;
+        let max_x = window.0 as i32 - width as i32 - style().menu_shadow as i32;
+        let max_y = window.1 as i32 - height as i32 - style().menu_shadow as i32;
         self.bounds = Rect {
             x: x.min(max_x).max(0),
             y: y.min(max_y).max(0),
@@ -196,7 +194,7 @@ impl Menu {
             .iter()
             .map(|item| {
                 let height = if item.separator {
-                    SEPARATOR_HEIGHT
+                    style().menu_separator_height
                 } else {
                     ITEM_HEIGHT
                 };
@@ -322,8 +320,8 @@ impl Menu {
         let bounds = self.bounds;
         surface.fill_rect(
             Rect {
-                x: bounds.x + SHADOW as i32,
-                y: bounds.y + SHADOW as i32,
+                x: bounds.x + style().menu_shadow as i32,
+                y: bounds.y + style().menu_shadow as i32,
                 ..bounds
             },
             colors.bevel_shadow,
@@ -359,7 +357,13 @@ impl Menu {
             if item.checked {
                 surface.draw_text("✓", rect.x + 4, text_y, &self.font, ink)?;
             }
-            surface.draw_text(&item.label, rect.x + PADDING_X, text_y, &self.font, ink)?;
+            surface.draw_text(
+                &item.label,
+                rect.x + style().menu_padding_x,
+                text_y,
+                &self.font,
+                ink,
+            )?;
             if let Some(shortcut) = &item.shortcut {
                 let width = measure(shortcut, &self.font).width as i32;
                 let x = rect.x + rect.width as i32 - width - 10;
@@ -440,7 +444,9 @@ pub struct MenuBar {
 }
 
 /// The height of a [`MenuBar`].
-pub const MENU_BAR_HEIGHT: u32 = 20;
+/// The Classic value, kept for callers that need a constant; controls read
+/// [`crate::style::style`] so a different style changes them.
+pub const MENU_BAR_HEIGHT: u32 = crate::style::CLASSIC.menu_bar_height;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuBarOutcome {
@@ -492,13 +498,13 @@ impl MenuBar {
         self.global = global;
     }
 
-    /// The height the window should give the bar: [`MENU_BAR_HEIGHT`], or 0
+    /// The height the window should give the bar: [`style().menu_bar_height`], or 0
     /// while the menus are global.
     pub fn height(&self) -> u32 {
         if self.global {
             0
         } else {
-            MENU_BAR_HEIGHT
+            style().menu_bar_height
         }
     }
 
@@ -828,7 +834,7 @@ mod tests {
             x: 0,
             y: 0,
             width: 400,
-            height: MENU_BAR_HEIGHT,
+            height: style().menu_bar_height,
         };
         let window = (400, 300);
         assert_eq!(
@@ -891,10 +897,10 @@ mod tests {
             x: 0,
             y: 0,
             width: 400,
-            height: MENU_BAR_HEIGHT,
+            height: style().menu_bar_height,
         };
         bar.open(1, window, true);
-        assert_eq!(bar.height(), MENU_BAR_HEIGHT);
+        assert_eq!(bar.height(), style().menu_bar_height);
         assert_eq!(
             bar.handle(&Event::GlobalMenu(true), window),
             MenuBarOutcome::Changed
@@ -938,7 +944,7 @@ mod tests {
         bar.paint(&surface).unwrap();
         assert_eq!(surface.pixel(10, 10), Some(0xff01_0203));
         bar.handle(&Event::GlobalMenu(false), window);
-        assert_eq!(bar.height(), MENU_BAR_HEIGHT);
+        assert_eq!(bar.height(), style().menu_bar_height);
         assert_eq!(bar.handle(&press, window), MenuBarOutcome::Changed);
     }
 

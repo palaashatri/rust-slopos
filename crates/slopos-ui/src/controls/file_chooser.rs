@@ -11,6 +11,7 @@
 //! The pure parts (listing, file-name validation, save-target classification)
 //! are plain functions so they can be tested without a window.
 
+use crate::style::style;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -32,8 +33,6 @@ use crate::theme::palette;
 pub const MAX_ENTRIES: usize = 20_000;
 /// The longest file name, in bytes, that most file systems accept.
 pub const MAX_NAME_BYTES: usize = 255;
-const ROW_HEIGHT: u32 = 18;
-const FILTER_WIDTH: u32 = 120;
 
 /// What the dialog is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,7 +362,7 @@ impl FileChooser {
             entries: Vec::new(),
             status: None,
             confirm: None,
-            list: ListView::new(id + ID_LIST, "Folder contents", ROW_HEIGHT),
+            list: ListView::new(id + ID_LIST, "Folder contents", style().row_height),
             path: TextField::new(id + ID_PATH, "Path"),
             name: TextField::new(id + ID_NAME, "File name"),
             filter_button: Button::new(id + ID_FILTER, "Filter", ButtonPlateVariant::Regular),
@@ -780,12 +779,12 @@ impl FileChooser {
             x: inner_x + 1,
             y: list_top,
             width: inner_width - 2,
-            height: (list_bottom - list_top).max(ROW_HEIGHT as i32) as u32,
+            height: (list_bottom - list_top).max(style().row_height as i32) as u32,
         });
         self.filter_button.bounds = Rect {
             x: inner_x,
             y: filter_y,
-            width: FILTER_WIDTH,
+            width: style().file_chooser_filter_width,
             height: 20,
         };
         self.accept.bounds = Rect {

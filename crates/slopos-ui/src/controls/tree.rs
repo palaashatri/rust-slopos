@@ -13,6 +13,7 @@
 //! row, each carrying its level, its expanded state (rows with children only)
 //! and its selection.
 
+use crate::style::style;
 use std::collections::BTreeSet;
 
 use super::list::{ListOutcome, ListView};
@@ -21,10 +22,6 @@ use crate::foundation::geometry::Rect;
 use crate::render::{RasterSurface, RenderError};
 use crate::theme::palette;
 
-/// Horizontal space given to each depth level, disclosure box included.
-const INDENT: u32 = 14;
-/// Side of the disclosure box drawn for rows with children.
-const DISCLOSURE: u32 = 9;
 /// The most rows a tree flattens to. Anything beyond is not shown, which
 /// keeps the visible model and the accessibility tree bounded.
 pub const MAX_TREE_ROWS: usize = 100_000;
@@ -107,7 +104,7 @@ fn flatten(roots: &[TreeNode], expanded: &BTreeSet<u64>) -> Vec<TreeRow> {
 }
 
 fn indent_of(depth: u32) -> i32 {
-    i32::try_from(depth.saturating_mul(INDENT)).unwrap_or(i32::MAX)
+    i32::try_from(depth.saturating_mul(style().tree_indent)).unwrap_or(i32::MAX)
 }
 
 /// Box with a minus (expanded) or plus (collapsed) drawn inside it.
@@ -118,8 +115,8 @@ fn paint_disclosure(
 ) -> Result<(), RenderError> {
     let ink = palette().ink_secondary;
     surface.stroke_rect(bounds, ink)?;
-    let half = (DISCLOSURE / 2) as i32;
-    let arm = DISCLOSURE / 2 + 1;
+    let half = (style().tree_disclosure / 2) as i32;
+    let arm = style().tree_disclosure / 2 + 1;
     surface.fill_rect(
         Rect {
             x: bounds.x + 2,
@@ -377,7 +374,7 @@ impl TreeView {
         let (key, is_open) = (row.key, row.expanded);
         let rect = self.list.row_rect(index);
         let left = rect.x.saturating_add(indent_of(row.depth));
-        let right = left.saturating_add(INDENT as i32);
+        let right = left.saturating_add(style().tree_indent as i32);
         if x < left || x >= right {
             return None;
         }
@@ -407,13 +404,13 @@ impl TreeView {
             if row.has_children {
                 let box_rect = Rect {
                     x: left.saturating_add(3),
-                    y: rect.y + (rect.height as i32 - DISCLOSURE as i32) / 2,
-                    width: DISCLOSURE,
-                    height: DISCLOSURE,
+                    y: rect.y + (rect.height as i32 - style().tree_disclosure as i32) / 2,
+                    width: style().tree_disclosure,
+                    height: style().tree_disclosure,
                 };
                 paint_disclosure(surface, box_rect, row.expanded)?;
             }
-            let text_left = left.saturating_add(INDENT as i32);
+            let text_left = left.saturating_add(style().tree_indent as i32);
             let inset = text_left.saturating_sub(rect.x).max(0) as u32;
             let label_rect = Rect {
                 x: text_left,

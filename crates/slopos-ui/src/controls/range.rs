@@ -3,6 +3,7 @@
 use crate::event::{AccessibilityRequest, Event, Key, PointerButton};
 use crate::foundation::geometry::Rect;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
@@ -36,8 +37,6 @@ pub struct Slider {
     dragging: bool,
     vertical: bool,
 }
-
-const KNOB_WIDTH: u32 = 11;
 
 impl Slider {
     pub fn new(id: u64, label: &str, min: f64, max: f64, step: f64) -> Self {
@@ -97,15 +96,15 @@ impl Slider {
         if self.vertical {
             return Rect {
                 x: self.bounds.x + self.bounds.width as i32 / 2 - 2,
-                y: self.bounds.y + KNOB_WIDTH as i32 / 2,
+                y: self.bounds.y + style().knob_width as i32 / 2,
                 width: 4,
-                height: self.bounds.height.saturating_sub(KNOB_WIDTH),
+                height: self.bounds.height.saturating_sub(style().knob_width),
             };
         }
         Rect {
-            x: self.bounds.x + KNOB_WIDTH as i32 / 2,
+            x: self.bounds.x + style().knob_width as i32 / 2,
             y: self.bounds.y + self.bounds.height as i32 / 2 - 2,
-            width: self.bounds.width.saturating_sub(KNOB_WIDTH),
+            width: self.bounds.width.saturating_sub(style().knob_width),
             height: 4,
         }
     }
@@ -125,16 +124,16 @@ impl Slider {
             let y = track.y + (f64::from(track.height) * (1.0 - self.fraction())).round() as i32;
             return Rect {
                 x: self.bounds.x + 2,
-                y: y - KNOB_WIDTH as i32 / 2,
+                y: y - style().knob_width as i32 / 2,
                 width: self.bounds.width.saturating_sub(4),
-                height: KNOB_WIDTH,
+                height: style().knob_width,
             };
         }
         let x = track.x + (f64::from(track.width) * self.fraction()).round() as i32;
         Rect {
-            x: x - KNOB_WIDTH as i32 / 2,
+            x: x - style().knob_width as i32 / 2,
             y: self.bounds.y + 2,
-            width: KNOB_WIDTH,
+            width: style().knob_width,
             height: self.bounds.height.saturating_sub(4),
         }
     }
@@ -221,7 +220,7 @@ impl Slider {
         surface.stroke_rect(track, colors.bevel_shadow)?;
         let filled = if self.vertical {
             // From the value up to the bottom of the track.
-            let top = self.knob().y + KNOB_WIDTH as i32 / 2;
+            let top = self.knob().y + style().knob_width as i32 / 2;
             Rect {
                 y: top,
                 height: (track.y + track.height as i32 - top).max(0) as u32,
@@ -229,7 +228,7 @@ impl Slider {
             }
         } else {
             Rect {
-                width: (self.knob().x + KNOB_WIDTH as i32 / 2 - track.x).max(0) as u32,
+                width: (self.knob().x + style().knob_width as i32 / 2 - track.x).max(0) as u32,
                 ..track
             }
         };
@@ -647,12 +646,12 @@ mod tests {
         assert_eq!(slider.value(), 0.0);
         // The knob sits at the bottom of the track at the minimum...
         assert_eq!(
-            slider.knob().y + KNOB_WIDTH as i32 / 2,
+            slider.knob().y + style().knob_width as i32 / 2,
             track.y + track.height as i32
         );
         // ...and at the top at the maximum.
         assert!(slider.set_value(100.0));
-        assert_eq!(slider.knob().y + KNOB_WIDTH as i32 / 2, track.y);
+        assert_eq!(slider.knob().y + style().knob_width as i32 / 2, track.y);
         // Keys move it the same way as for a horizontal slider.
         assert!(slider.set_value(0.0));
         assert_eq!(

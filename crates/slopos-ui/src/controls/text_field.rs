@@ -12,6 +12,7 @@
 //! does not blink: a steady caret needs no timer, which keeps idle windows at
 //! zero wakeups and respects reduced motion.
 
+use crate::style::style;
 use zeroize::Zeroize;
 
 use crate::event::{Event, Key, Modifiers, PointerButton};
@@ -24,8 +25,6 @@ use crate::text::{caret_stops, hit_test, measure, Font};
 const BULLET: &str = "•";
 use crate::theme::palette;
 
-/// Horizontal padding between the border and the text.
-const PADDING: i32 = 4;
 /// How many edits Ctrl+Z can undo.
 const UNDO_DEPTH: usize = 32;
 
@@ -549,7 +548,7 @@ impl TextField {
     }
 
     fn text_left(&self) -> f32 {
-        (self.bounds.x + PADDING) as f32 - self.scroll
+        (self.bounds.x + style().text_padding) as f32 - self.scroll
     }
 
     fn index_at(&self, x: i32) -> usize {
@@ -651,7 +650,7 @@ impl TextField {
 
     /// Keep the caret visible by scrolling the text horizontally.
     fn scroll_to_caret(&mut self, stops: &[(usize, f32)], caret: usize) {
-        let inner = (self.bounds.width as f32 - 2.0 * PADDING as f32).max(1.0);
+        let inner = (self.bounds.width as f32 - 2.0 * style().text_padding as f32).max(1.0);
         let caret_x = stops
             .iter()
             .find(|stop| stop.0 == caret)

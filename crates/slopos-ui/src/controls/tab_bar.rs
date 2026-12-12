@@ -28,17 +28,11 @@ use crate::primitives::button_plate::{
     paint_button_plate_in, ButtonPlateState, ButtonPlateVariant,
 };
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
 use super::button::paint_focus_ring_in;
-
-const HEIGHT: u32 = 22;
-const MIN_WIDTH: u32 = 70;
-const PADDING: u32 = 28;
-const GAP: i32 = 6;
-/// Width of the previous and next arrows shown when the tabs overflow.
-const ARROW_WIDTH: u32 = 22;
 
 /// What a [`Tabs`] event did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +162,9 @@ impl Tabs {
         self.widths = self
             .labels
             .iter()
-            .map(|label| (measure(label, font).width as u32 + PADDING).max(MIN_WIDTH))
+            .map(|label| {
+                (measure(label, font).width as u32 + style().tab_padding).max(style().tab_min_width)
+            })
             .collect();
         self.fit();
     }
@@ -186,13 +182,13 @@ impl Tabs {
             x,
             y,
             width: 0,
-            height: HEIGHT,
+            height: style().tab_height,
         };
         if count == 0 || self.widths.len() != count {
             return;
         }
         let full = run_width(&self.widths, 0, count);
-        if full > self.available && self.available < 2 * ARROW_WIDTH {
+        if full > self.available && self.available < 2 * style().tab_arrow_width {
             // Narrower than two arrows: they would share one rectangle, so no
             // pointer targets are published. Keyboard selection still works.
             self.first = 0;
@@ -200,7 +196,7 @@ impl Tabs {
                 x,
                 y,
                 width: self.available,
-                height: HEIGHT,
+                height: style().tab_height,
             };
             return;
         }
@@ -208,7 +204,7 @@ impl Tabs {
             self.first = 0;
             (0, count, x)
         } else {
-            let arrow_space = ARROW_WIDTH + GAP as u32;
+            let arrow_space = style().tab_arrow_width + style().tab_gap as u32;
             let room = self.available.saturating_sub(2 * arrow_space);
             self.first = self.first.min(self.selected);
             while self.first < self.selected
@@ -220,19 +216,19 @@ impl Tabs {
             while end < count && run_width(&self.widths, self.first, end + 1) <= room {
                 end += 1;
             }
-            let right = x + self.available.saturating_sub(ARROW_WIDTH) as i32;
+            let right = x + self.available.saturating_sub(style().tab_arrow_width) as i32;
             self.arrows = Some((
                 Rect {
                     x,
                     y,
-                    width: ARROW_WIDTH,
-                    height: HEIGHT,
+                    width: style().tab_arrow_width,
+                    height: style().tab_height,
                 },
                 Rect {
                     x: right,
                     y,
-                    width: ARROW_WIDTH,
-                    height: HEIGHT,
+                    width: style().tab_arrow_width,
+                    height: style().tab_height,
                 },
             ));
             (self.first, end, x + arrow_space as i32)
@@ -241,7 +237,7 @@ impl Tabs {
         // With arrows, a tab stops at the left edge of the right arrow, so a
         // wide tab cannot paint over it. Tabs narrower than the space keep their
         // width.
-        let limit = self.arrows.map(|(_, right)| right.x - GAP);
+        let limit = self.arrows.map(|(_, right)| right.x - style().tab_gap);
         for (index, rect) in self.tab_rects.iter_mut().enumerate().take(end).skip(first) {
             let mut width = self.widths[index];
             if let Some(limit) = limit {
@@ -251,9 +247,9 @@ impl Tabs {
                 x: cursor,
                 y,
                 width,
-                height: HEIGHT,
+                height: style().tab_height,
             });
-            cursor += width as i32 + GAP;
+            cursor += width as i32 + style().tab_gap;
         }
         self.bounds = Rect {
             x,
@@ -263,7 +259,7 @@ impl Tabs {
             } else {
                 full
             },
-            height: HEIGHT,
+            height: style().tab_height,
         };
     }
 
@@ -431,7 +427,7 @@ const MIN_TAB_PLATE_WIDTH: u32 = 14;
 /// The width of tabs `first..end` placed side by side with their gaps.
 fn run_width(widths: &[u32], first: usize, end: usize) -> u32 {
     let tabs = &widths[first..end];
-    tabs.iter().sum::<u32>() + GAP as u32 * tabs.len().saturating_sub(1) as u32
+    tabs.iter().sum::<u32>() + style().tab_gap as u32 * tabs.len().saturating_sub(1) as u32
 }
 
 #[cfg(test)]
@@ -470,7 +466,7 @@ mod tests {
         for pair in rects.windows(2) {
             assert!(pair[0].x + pair[0].width as i32 <= pair[1].x);
         }
-        assert!(rects.iter().all(|rect| rect.width >= MIN_WIDTH));
+        assert!(rects.iter().all(|rect| rect.width >= style().tab_min_width));
         let last = rects[2];
         assert_eq!(
             tabs.bounds.x + tabs.bounds.width as i32,

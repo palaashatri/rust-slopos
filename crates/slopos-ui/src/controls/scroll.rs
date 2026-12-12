@@ -8,12 +8,13 @@
 use crate::event::{Event, PointerButton};
 use crate::foundation::geometry::Rect;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::theme::palette;
 
 /// Scrollbar width in logical pixels.
-pub const SCROLLBAR_WIDTH: u32 = 15;
-/// Smallest thumb so it stays grabbable for very long content.
-const MIN_THUMB: u32 = 16;
+/// The Classic value, kept for callers that need a constant; controls read
+/// [`crate::style::style`] so a different style changes them.
+pub const SCROLLBAR_WIDTH: u32 = crate::style::CLASSIC.scrollbar_width;
 /// Pixels moved per wheel step.
 pub const WHEEL_STEP: i64 = 48;
 
@@ -104,9 +105,9 @@ impl ScrollState {
     /// The bar's rectangle at the right edge of the area.
     pub fn bar(&self) -> Rect {
         Rect {
-            x: self.area.x + self.area.width.saturating_sub(SCROLLBAR_WIDTH) as i32,
+            x: self.area.x + self.area.width.saturating_sub(style().scrollbar_width) as i32,
             y: self.area.y,
-            width: SCROLLBAR_WIDTH.min(self.area.width),
+            width: style().scrollbar_width.min(self.area.width),
             height: self.area.height,
         }
     }
@@ -114,7 +115,7 @@ impl ScrollState {
     /// The content area left of the bar.
     pub fn content_area(&self) -> Rect {
         Rect {
-            width: self.area.width.saturating_sub(SCROLLBAR_WIDTH),
+            width: self.area.width.saturating_sub(style().scrollbar_width),
             ..self.area
         }
     }
@@ -127,7 +128,7 @@ impl ScrollState {
         let bar = self.bar();
         let track = u64::from(bar.height);
         let length = (track * self.viewport() / self.content.max(1))
-            .clamp(u64::from(MIN_THUMB).min(track), track);
+            .clamp(u64::from(style().min_thumb).min(track), track);
         let travel = track - length;
         let top = travel * self.offset / self.max_offset().max(1);
         Some(Rect {
@@ -322,7 +323,7 @@ mod tests {
         let mut state = state();
         state.set_content(1_000_000_000);
         let thumb = state.thumb().unwrap();
-        assert_eq!(thumb.height, MIN_THUMB);
+        assert_eq!(thumb.height, style().min_thumb);
         state.scroll_to(u64::MAX);
         let thumb = state.thumb().unwrap();
         assert_eq!(thumb.y + thumb.height as i32, 100);

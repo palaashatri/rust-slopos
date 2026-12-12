@@ -19,12 +19,10 @@ use crate::foundation::geometry::Rect;
 use crate::input_method::{InputMethodEvent, InputMethodStatus};
 use crate::platform::Control;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::style;
 use crate::text::{caret_stops, hit_test, measure, Font};
 use crate::theme::palette;
 use unicode_segmentation::UnicodeSegmentation;
-
-/// Space between the border and the text, in logical pixels.
-const PADDING: i32 = 4;
 
 /// A replacement of the bytes `start..end` with `inserted`. An insertion has
 /// `start == end`; a deletion has an empty `inserted`.
@@ -383,7 +381,8 @@ impl TextArea {
         };
         Rect {
             x: (self.text_left() + x).round() as i32,
-            y: self.text_rect().y + PADDING - self.scroll.offset() as i32 + line as i32 * lh,
+            y: self.text_rect().y + style().text_padding - self.scroll.offset() as i32
+                + line as i32 * lh,
             width: 1,
             height: lh as u32,
         }
@@ -579,7 +578,7 @@ impl TextArea {
     fn sync(&mut self, text: &str) {
         self.scroll.area = self.bounds;
         let lh = self.line_height() as u64;
-        let content = line_count(text) as u64 * lh + 2 * PADDING as u64;
+        let content = line_count(text) as u64 * lh + 2 * style().text_padding as u64;
         self.scroll.set_content(content);
         self.caret = grapheme_floor(text, self.caret);
         self.anchor = self.anchor.map(|anchor| grapheme_floor(text, anchor));
@@ -599,13 +598,13 @@ impl TextArea {
 
     /// The x of the text's left edge in logical pixels (after the scroll).
     fn text_left(&self) -> f32 {
-        (self.text_rect().x + PADDING) as f32 - self.hoffset
+        (self.text_rect().x + style().text_padding) as f32 - self.hoffset
     }
 
     fn line_for_y(&self, text: &str, y: i32) -> usize {
         // Widened before any arithmetic: a pointer far outside the control
         // (a drag can leave it) must not overflow the subtraction.
-        let top = i64::from(self.text_rect().y) + i64::from(PADDING);
+        let top = i64::from(self.text_rect().y) + i64::from(style().text_padding);
         let relative = i64::from(y) - top + self.scroll.offset() as i64;
         let last = line_count(text) as i64 - 1;
         let line = (relative.max(0) / i64::from(self.line_height())).min(last);
@@ -684,7 +683,7 @@ impl TextArea {
         let lh = self.line_height();
         let (line, x) = self.caret_position(text);
         self.scroll.reveal(line as u64 * lh as u64, lh as u64);
-        let inner = (self.text_rect().width as f32 - 2.0 * PADDING as f32).max(1.0);
+        let inner = (self.text_rect().width as f32 - 2.0 * style().text_padding as f32).max(1.0);
         if x - self.hoffset > inner {
             self.hoffset = x - inner;
         } else if x < self.hoffset {
@@ -717,7 +716,7 @@ impl TextArea {
         let first = ((self.scroll.offset() / lh as u64) as usize).min(line_count(text) - 1);
         let visible = area.height as usize / lh as usize + 2;
         let left = self.text_left();
-        let top = area.y + PADDING - self.scroll.offset() as i32;
+        let top = area.y + style().text_padding - self.scroll.offset() as i32;
         // A composition shifts the caret line's text, so no selection is shown
         // while one is in progress; the commit replaces the selection.
         let selection = self.selection().filter(|_| self.preedit.is_none());
@@ -1382,8 +1381,8 @@ mod tests {
         let text = "alpha\nbeta";
         let mut area = focused(text, 0);
         let lh = area.line_height();
-        let y = area.text_rect().y + PADDING + lh + lh / 2;
-        let x = area.text_rect().x + PADDING;
+        let y = area.text_rect().y + style().text_padding + lh + lh / 2;
+        let x = area.text_rect().x + style().text_padding;
         let outcome = area.handle(
             text,
             &Event::PointerPressed {
@@ -1723,8 +1722,8 @@ mod tests {
     fn a_drag_far_outside_the_area_does_not_overflow() {
         let text = "one\ntwo";
         let mut area = focused(text, 0);
-        let x = area.text_rect().x + PADDING;
-        let y = area.text_rect().y + PADDING;
+        let x = area.text_rect().x + style().text_padding;
+        let y = area.text_rect().y + style().text_padding;
         area.handle(
             text,
             &Event::PointerPressed {
@@ -2014,7 +2013,7 @@ mod tests {
         area.handle("ab", &preedit("wide", 4));
         area.paint(&surface, "ab").unwrap();
         let lh = area.line_height();
-        let row = (area.text_rect().y + PADDING + lh - 1) as u32;
+        let row = (area.text_rect().y + style().text_padding + lh - 1) as u32;
         let x = (area.text_left() + area.x_in_line("abwide", 3)).round() as u32;
         assert_ne!(
             surface.pixel(x, row),
