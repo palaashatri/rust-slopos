@@ -68,7 +68,7 @@ jobs:
             bash -lc '
               set -euo pipefail
               pacman -Syu --noconfirm --needed \
-                archiso rsync git rust pkgconf gtk3 gdk-pixbuf2 libx11 libxrandr openssl dbus clang gstreamer gst-plugins-base pam
+                archiso rsync git rust pkgconf gtk3 gdk-pixbuf2 libx11 libxrandr openssl dbus clang gstreamer gst-plugins-base gst-plugins-good pam
               git config --global --add safe.directory /workspace
               REPO_COMMIT="$REPO_COMMIT" \
               QA_PUBLIC_KEY_FILE=/workspace/artifacts/vm-qa/keys/qa_key.pub \
