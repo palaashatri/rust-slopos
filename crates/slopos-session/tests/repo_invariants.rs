@@ -346,7 +346,7 @@ fn every_theme_dataset_has_a_provenance_entry() {
     );
     for (file, status) in &rows {
         assert!(
-            ["AUTHORED", "MIT-VALUES", "UNVERIFIED"].contains(&status.as_str()),
+            ["AUTHORED", "MIT-VALUES", "REFERENCE-VALUES", "UNVERIFIED"].contains(&status.as_str()),
             "{file} has the unknown status {status:?}"
         );
     }

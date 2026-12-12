@@ -40,12 +40,45 @@ Fonts are not bundled in the SLOPOS-I source tree.
 Colour themes
 -------------
 
-The toolkit's nine built-in colour themes are recorded in
-docs/theme-provenance.md. The Modern Light and Modern Dark themes use colour
-values from the Tailwind CSS colour scale (Tailwind CSS is MIT-licensed by
-Tailwind Labs); the upstream licence text is not yet copied here and must be
-added before binaries are published. The Modern Monokai and Classic Light
-themes have UNVERIFIED sources and need an owner decision before release.
+The toolkit's nine built-in colour themes and where each colour set came from
+are recorded in docs/theme-provenance.md. Only colour values are used; no
+artwork, icon, bitmap, pattern or font comes from any source below.
+
+Modern Light and Modern Dark use colour values from the Tailwind CSS colour
+scale. Tailwind CSS is MIT-licensed; its licence text, copied from
+https://github.com/tailwindlabs/tailwindcss (LICENSE, main branch, retrieved
+2026-12-12), follows.
+
+    MIT License
+
+    Copyright (c) Tailwind Labs, Inc.
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+Modern Monokai uses the conventional Monokai palette as widely redistributed in
+editors (the Monokai colour scheme is attributed to Wimer Hazenberg; that
+attribution was not verified here). Only colour values are used and no licence
+is claimed for the scheme.
+
+Classic Light uses neutral greys and periwinkle accents measured from the
+owner's copies of two community Figma UI kits. The kits' pages credit Apple and
+Susan Kare for UI and icon design; none of that design or artwork is used.
 
 Direct dependencies of the terminal app
 ---------------------------------------

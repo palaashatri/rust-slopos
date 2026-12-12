@@ -1,8 +1,9 @@
 # SLOPOS Modern Monokai. The base values are the conventional Monokai palette
 # (#272822 background, #f8f8f2 foreground, #f92672 pink, #a6e22e green, #e6db74
 # yellow, #ae81ff purple, #49483e selection) as widely published for editors.
-# Colour values only. The licence of the Monokai colour scheme itself is NOT
-# verified; this is an open item for the provenance audit (issue #163). Ink,
+# Colour values only, no code or artwork. The scheme's own licence is not
+# verified; the decision to keep it, with attribution, is recorded in
+# docs/theme-provenance.md (REFERENCE-VALUES, issue #163). Ink,
 # disabled ink, comment and danger are lightened here to meet the contrast
 # bars, and the menu highlight ink is black on the pink.
 name = "Modern Monokai"

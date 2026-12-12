@@ -99,8 +99,7 @@
   "stillNotMeasured": [
     "Exact pixel sizes: the screenshots are scaled, so no dimensions are recorded here. The sizes in figma-extract*.json stay the authority.",
     "Exact two-colour pixel pairs for each desktop pattern",
-    "Dialog border exact colours beyond #A5A5A5 / #777777 / #F3F3F3 stripes",
-    "Menu bar fill, balloon border and shadow colours"
+    "Superseded in part on 2026-12-12 by Figma reads in figma-extract-classic-kit.json: dialog border tokens, the 1-bit scroll bar track (#FFFFFF) and the window shadow (1px hard) are now read. The 8-bit track #DDDDDD stays an APPROXIMATE mean of a dither. Still open: pattern pixel pairs (including the track's) and menu bar and balloon fills."
   ],
   "conformance": "NOT_RUN"
 }

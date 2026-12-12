@@ -683,7 +683,9 @@ mod tests {
         let p = theme_by_name("Classic Light").unwrap().palette;
         assert_eq!(p.surface, rgb(0xef, 0xef, 0xef));
         assert_eq!(p.ink_disabled, rgb(0x86, 0x86, 0x86));
-        assert_eq!(p.selection, rgb(0xda, 0xda, 0xfc));
+        assert_eq!(p.selection, rgb(0xda, 0xda, 0xff));
+        assert_eq!(p.track, rgb(0xdd, 0xdd, 0xdd));
+        assert_eq!(p.thumb, rgb(0x54, 0x54, 0x87));
         // Menu highlight is black on white (owner decision, 2026-12-09).
         assert_eq!(p.menu_highlight, rgb(0, 0, 0));
         assert_eq!(p.menu_highlight_ink, rgb(0xff, 0xff, 0xff));
