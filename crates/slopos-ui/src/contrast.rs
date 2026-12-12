@@ -97,6 +97,61 @@ mod tests {
             pick: |p| (p.danger, p.surface),
         },
         Pair {
+            label: "primary_ink on primary",
+            kind: Kind::Text,
+            pick: |p| (p.primary_ink, p.primary),
+        },
+        Pair {
+            label: "secondary_ink on secondary",
+            kind: Kind::Text,
+            pick: |p| (p.secondary_ink, p.secondary),
+        },
+        Pair {
+            label: "muted_ink on muted",
+            kind: Kind::Text,
+            pick: |p| (p.muted_ink, p.muted),
+        },
+        Pair {
+            label: "accent_ink on accent",
+            kind: Kind::Text,
+            pick: |p| (p.accent_ink, p.accent),
+        },
+        Pair {
+            label: "titlebar_ink on titlebar",
+            kind: Kind::Text,
+            pick: |p| (p.titlebar_ink, p.titlebar),
+        },
+        Pair {
+            label: "sidebar_ink on sidebar",
+            kind: Kind::Text,
+            pick: |p| (p.sidebar_ink, p.sidebar),
+        },
+        Pair {
+            label: "ink on card",
+            kind: Kind::Text,
+            pick: |p| (p.ink, p.card),
+        },
+        Pair {
+            label: "ink on popover",
+            kind: Kind::Text,
+            pick: |p| (p.ink, p.popover),
+        },
+        Pair {
+            label: "success on surface",
+            kind: Kind::Component,
+            pick: |p| (p.success, p.surface),
+        },
+        Pair {
+            label: "warning on surface",
+            kind: Kind::Component,
+            pick: |p| (p.warning, p.surface),
+        },
+        Pair {
+            label: "ring on surface",
+            kind: Kind::Component,
+            pick: |p| (p.ring, p.surface),
+        },
+        Pair {
             label: "thumb on track",
             kind: Kind::Component,
             pick: |p| (p.thumb, p.track),

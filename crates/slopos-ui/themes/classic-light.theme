@@ -1,0 +1,52 @@
+# SLOPOS Classic Light: the System 7 appearance.
+# Provenance: greys and periwinkle accents are the colours extracted from the
+# owner-supplied Classic Macintosh and System 7 Figma kit copies (see
+# qa/spec/classic/colors.json and figma-extract*.json); roles that the kit does
+# not define (danger, success, warning, code, scrim) are SLOPOS choices. No
+# Apple asset is used. Menu highlight is black on white, as in the kit.
+# Disabled ink is the kit's gray/400 (#868686): the kit's #A5A5A5 is used for
+# inactive title text, but measures only 2.14:1 on this surface, below the
+# 3:1 bar the contrast tests enforce for disabled controls.
+name = "Classic Light"
+
+surface = #efefef
+content = #ffffff
+ink = #000000
+ink_disabled = #868686
+ink_secondary = #666666
+border = #000000
+bevel_light = #ffffff
+bevel_shadow = #a5a5a5
+selection = #dadafc
+selection_ink = #000000
+selection_inactive = #efefef
+focus = #000000
+menu_highlight = #000000
+menu_highlight_ink = #ffffff
+danger = #b00000
+track = #dadafc
+thumb = #545487
+scrim = #00000055
+
+card = #ffffff
+popover = #ffffff
+primary = #000000
+primary_ink = #ffffff
+secondary = #efefef
+secondary_ink = #000000
+muted = #efefef
+muted_ink = #666666
+accent = #dadafc
+accent_ink = #000000
+input = #ffffff
+ring = #000000
+titlebar = #efefef
+titlebar_ink = #000000
+sidebar = #efefef
+sidebar_ink = #000000
+success = #006600
+warning = #8a5a00
+code_keyword = #545487
+code_string = #006600
+code_number = #8a5a00
+code_comment = #666666
