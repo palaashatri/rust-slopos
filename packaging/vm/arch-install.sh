@@ -236,7 +236,7 @@ exec /usr/local/bin/start-slopos-i
 EOF
 chmod +x "/home/$USERNAME/.xinitrc"
 cat >"/home/$USERNAME/.bash_profile" <<'EOF'
-if [ -z "${DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ]; then
+if [ -z "\${DISPLAY:-}" ] && [ "\$(tty 2>/dev/null)" = /dev/tty1 ]; then
   exec startx -- :0 vt1 -nolisten tcp
 fi
 EOF

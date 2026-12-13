@@ -155,9 +155,9 @@ if ! ssh "${ssh_opts[@]}" "$remote" "
     echo "== who / tty =="; who -a 2>&1 || true; echo "== processes =="; ps -eo pid,user,tty,stat,etime,args 2>&1 | head -80 || true
     echo "== getty/tty1 =="; systemctl status getty@tty1.service --no-pager -l 2>&1 | head -30 || true
     echo "== systemd failed units =="; systemctl --failed --no-pager 2>&1 | head -30 || true
-    echo "== Xorg log =="; tail -60 ~/.local/share/xorg/Xorg.0.log /var/log/Xorg.0.log 2>&1 || true
+    echo "== Xorg log =="; tail -n 60 ~/.local/share/xorg/Xorg.0.log /var/log/Xorg.0.log 2>&1 || true
     echo "== xinitrc / profile =="; cat ~/.xinitrc ~/.bash_profile 2>&1 | head -40 || true
-    echo "== xsession errors =="; tail -60 ~/.xsession-errors ~/.cache/slopos-i/*.log 2>&1 || true
+    echo "== xsession errors =="; tail -n 60 ~/.xsession-errors ~/.cache/slopos-i/*.log 2>&1 || true
     echo "== journal =="; journalctl -b --no-pager -n 150 2>&1 || true
   ' > "$OUTPUT_DIR/guest-diagnostics.txt" 2>&1 || true
   exit 1
