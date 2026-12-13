@@ -66,7 +66,8 @@ if [ "$(id -u)" -eq 0 ]; then
 else
   cargo test --release --workspace --locked
 fi
-for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+mapfile -t BINARIES < <(grep -v '^#' packaging/binaries.txt)
+for binary in "${BINARIES[@]}"; do
   test -x "$CARGO_TARGET_DIR/release/$binary" || {
     echo "ERROR: missing exact-head release binary: $binary" >&2
     exit 1
@@ -94,7 +95,8 @@ done
 
 PREBUILT="$ROOTFS/usr/local/lib/slopos-prebuilt"
 install -d "$PREBUILT"
-for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+install -m644 packaging/binaries.txt "$PREBUILT/binaries.txt"
+for binary in "${BINARIES[@]}"; do
   install -m755 "$CARGO_TARGET_DIR/release/$binary" "$PREBUILT/$binary"
 done
 printf '%s\n' "$REPO_COMMIT" > "$PREBUILT/source-commit"
@@ -176,17 +178,10 @@ ln -sfn /etc/systemd/system/slopos-qemu-autoinstall.service \
 cat >> "$PROFILE/profiledef.sh" <<'EOF'
 file_permissions["/usr/local/sbin/slopos-arch-install"]="0:0:755"
 file_permissions["/usr/local/sbin/slopos-qemu-autoinstall"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-session"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-topbar"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-desktop"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-session"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-topbar"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-desktop"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-dock"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-calculator"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-control-panels"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-volume-mixer"]="0:0:755"
 EOF
+for binary in "${BINARIES[@]}"; do
+  printf 'file_permissions["/usr/local/lib/slopos-prebuilt/%s"]="0:0:755"\n' "$binary" >> "$PROFILE/profiledef.sh"
+done
 
 echo "[4/6] Build QEMU-only autoinstall ISO"
 mkarchiso -v -w "$WORK_DIR" -o "$OUT_DIR" "$PROFILE"
