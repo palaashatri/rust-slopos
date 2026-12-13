@@ -165,9 +165,11 @@ qemu-system-x86_64 \
   -smp "$VM_CPUS" \
   -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
   -drive if=pflash,format=raw,file="$VARS_COPY" \
-  -drive file="$DISK_IMAGE",if=virtio,format=qcow2,cache=writeback \
-  -drive file="$AUTOINSTALL_ISO",media=cdrom,readonly=on \
-  -boot order=c,once=d,menu=off \
+  -drive file="$DISK_IMAGE",if=none,id=installdisk,format=qcow2,cache=writeback \
+  -device virtio-blk-pci,drive=installdisk,bootindex=0 \
+  -drive file="$AUTOINSTALL_ISO",if=none,id=installcd,media=cdrom,readonly=on \
+  -device ide-cd,drive=installcd,bootindex=1 \
+  -boot menu=off \
   -netdev user,id=net0,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22 \
   -device virtio-net-pci,netdev=net0 \
   -vga std \
