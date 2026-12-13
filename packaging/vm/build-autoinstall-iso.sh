@@ -158,8 +158,8 @@ chmod 0755 "$ROOTFS/usr/local/sbin/slopos-qemu-autoinstall"
 cat > "$ROOTFS/etc/systemd/system/slopos-qemu-autoinstall.service" <<'EOF'
 [Unit]
 Description=SLOPOS-I destructive QEMU installed-VM QA
-After=network.target
-Wants=network.target
+After=network.target pacman-init.service
+Wants=network.target pacman-init.service
 ConditionPathExists=/dev/vda
 
 [Service]

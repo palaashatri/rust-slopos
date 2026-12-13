@@ -113,7 +113,7 @@ while (( SECONDS < deadline )); do
   # The guest installer reports its own failure on the serial console; do not wait out the
   # full timeout for a guest that has already given up.
   if [[ -n "${SERIAL_LOG:-}" && -r "$SERIAL_LOG" ]] \
-    && grep -q "Failed to start SLOPOS-I destructive QEMU installed-VM QA" "$SERIAL_LOG"; then
+    && grep -aqE "Failed to start.*SLOPOS-I destructive QEMU installed-VM QA" "$SERIAL_LOG"; then
     echo "ERROR: the guest installer service failed (see the serial log)" >&2
     exit 1
   fi
