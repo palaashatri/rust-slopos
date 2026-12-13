@@ -110,6 +110,13 @@ while (( SECONDS < deadline )); do
     ssh_ready=1
     break
   fi
+  # The guest installer reports its own failure on the serial console; do not wait out the
+  # full timeout for a guest that has already given up.
+  if [[ -n "${SERIAL_LOG:-}" && -r "$SERIAL_LOG" ]] \
+    && grep -aqE "Failed to start.*SLOPOS-I destructive QEMU installed-VM QA" "$SERIAL_LOG"; then
+    echo "ERROR: the guest installer service failed (see the serial log)" >&2
+    exit 1
+  fi
   sleep 5
 done
 [[ "$ssh_ready" -eq 1 ]] || {
@@ -130,7 +137,7 @@ SOURCE_COMMIT="$(ssh "${ssh_opts[@]}" "$remote" "git -C /home/$SSH_USER/slopos-i
 echo "Installed source commit verified: $SOURCE_COMMIT"
 
 echo "Waiting for installed X11 session, Openbox and SLOPOS shell"
-ssh "${ssh_opts[@]}" "$remote" "
+if ! ssh "${ssh_opts[@]}" "$remote" "
   set -e
   for _ in \$(seq 1 180); do
     if DISPLAY=:0 XAUTHORITY=/home/$SSH_USER/.Xauthority xdpyinfo >/dev/null 2>&1 \
@@ -141,7 +148,20 @@ ssh "${ssh_opts[@]}" "$remote" "
     sleep 2
   done
   exit 1
-"
+"; then
+  echo "ERROR: the installed X11 session, Openbox and SLOPOS shell did not come up" >&2
+  # Evidence for the failure: what the guest was actually running and what it logged.
+  ssh "${ssh_opts[@]}" "$remote" '
+    echo "== who / tty =="; who -a 2>&1 || true; echo "== processes =="; ps -eo pid,user,tty,stat,etime,args 2>&1 | head -80 || true
+    echo "== getty/tty1 =="; systemctl status getty@tty1.service --no-pager -l 2>&1 | head -30 || true
+    echo "== systemd failed units =="; systemctl --failed --no-pager 2>&1 | head -30 || true
+    echo "== Xorg log =="; tail -n 60 ~/.local/share/xorg/Xorg.0.log /var/log/Xorg.0.log 2>&1 || true
+    echo "== xinitrc / profile =="; cat ~/.xinitrc ~/.bash_profile 2>&1 | head -40 || true
+    echo "== xsession errors =="; tail -n 60 ~/.xsession-errors ~/.cache/slopos-i/*.log 2>&1 || true
+    echo "== journal =="; journalctl -b --no-pager -n 150 2>&1 || true
+  ' > "$OUTPUT_DIR/guest-diagnostics.txt" 2>&1 || true
+  exit 1
+fi
 
 remote_qa="DISPLAY=:0 XAUTHORITY=/home/$SSH_USER/.Xauthority SLOPOS_SOURCE_ROOT=/home/$SSH_USER/slopos-i SLOPOS_EXPECTED_COMMIT=$EXPECTED_COMMIT bash /home/$SSH_USER/slopos-i/packaging/vm/qa-vm.sh"
 set +e

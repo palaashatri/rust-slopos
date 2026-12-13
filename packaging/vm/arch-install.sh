@@ -62,7 +62,13 @@ if [[ -n "$PREBUILT_DIR" ]]; then
     echo "Prebuilt commit $PREBUILT_COMMIT does not match requested $REPO_COMMIT" >&2
     exit 2
   }
-  for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+  test -s "$PREBUILT_DIR/binaries.txt" || {
+    echo "PREBUILT_DIR is missing binaries.txt" >&2
+    exit 2
+  }
+  # The installer installs every name in packaging/binaries.txt, so the prebuilt set must be the same list.
+  mapfile -t PREBUILT_BINARIES < <(grep -v '^#' "$PREBUILT_DIR/binaries.txt")
+  for binary in "${PREBUILT_BINARIES[@]}"; do
     test -x "$PREBUILT_DIR/$binary" || {
       echo "PREBUILT_DIR is missing executable $binary" >&2
       exit 2
@@ -193,7 +199,7 @@ fi
 if [[ "$USE_PREBUILT" -eq 1 ]]; then
   echo "=== stage exact-commit prebuilt release binaries ==="
   install -d "/mnt$GUEST_TARGET_DIR/release"
-  for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+  for binary in "${PREBUILT_BINARIES[@]}"; do
     install -m755 "$PREBUILT_DIR/$binary" "/mnt$GUEST_TARGET_DIR/release/$binary"
   done
   chown -R "$USER_UID:$USER_GID" "/mnt$GUEST_TARGET_DIR"
@@ -213,7 +219,7 @@ runuser -u '$USERNAME' -- bash -lc '
   export CARGO_TARGET_DIR="$GUEST_TARGET_DIR"
   mkdir -p "\$CARGO_TARGET_DIR"
   if [[ "$USE_PREBUILT" == "1" ]]; then
-    for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+    for binary in \$(grep -v '^#' packaging/binaries.txt); do
       test -x "\$CARGO_TARGET_DIR/release/\$binary"
     done
   else
@@ -230,7 +236,7 @@ exec /usr/local/bin/start-slopos-i
 EOF
 chmod +x "/home/$USERNAME/.xinitrc"
 cat >"/home/$USERNAME/.bash_profile" <<'EOF'
-if [ -z "${DISPLAY:-}" ] && [ "$(tty 2>/dev/null)" = /dev/tty1 ]; then
+if [ -z "\${DISPLAY:-}" ] && [ "\$(tty 2>/dev/null)" = /dev/tty1 ]; then
   exec startx -- :0 vt1 -nolisten tcp
 fi
 EOF

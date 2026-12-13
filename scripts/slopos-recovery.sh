@@ -132,7 +132,10 @@ old_shell_pid="$(pid_for slopos-topbar)"
 if [[ -n "$session_pid" ]]; then
   # slopos-session owns and respawns these children. Keep it alive so its
   # backoff/health policy remains in force and no duplicate supervisor starts.
-  [[ -z "$old_wm_pid" ]] || kill -TERM "$old_wm_pid"
+  # Openbox is stopped with SIGKILL, not SIGTERM: some builds (Arch) exit with status 0 on
+  # SIGTERM, which the supervisor reads as the user choosing Exit and ends the session. A
+  # signal death is always treated as a crash and restarted.
+  [[ -z "$old_wm_pid" ]] || kill -KILL "$old_wm_pid"
   [[ -z "$old_shell_pid" ]] || kill -TERM "$old_shell_pid"
 else
   # A manually launched child may survive after a supervisor crash. Stop it

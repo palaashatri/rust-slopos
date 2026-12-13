@@ -600,10 +600,20 @@ mod tests {
     /// exact font file, and distributions ship different builds of it.
     fn font_fingerprint() -> String {
         let output = std::process::Command::new("fc-match")
-            .args(["-f", "%{file}", "Liberation Sans:style=Regular"])
+            .args(["-f", "%{family}|%{file}", "Liberation Sans:style=Regular"])
             .output()
             .expect("fc-match is needed to identify the font the goldens depend on");
-        let path = String::from_utf8(output.stdout).expect("fc-match path");
+        let answer = String::from_utf8(output.stdout).expect("fc-match answer");
+        let (family, path) = answer.split_once('|').expect("fc-match family|file");
+        // fontconfig substitutes another face when the family is missing, which
+        // would key the goldens to an unrelated font.
+        assert!(
+            family
+                .split(',')
+                .any(|name| name.trim() == "Liberation Sans"),
+            "Liberation Sans is not installed (fontconfig offered {family:?}); install \
+             fonts-liberation (Debian) or ttf-liberation (Arch)"
+        );
         let bytes = std::fs::read(path.trim()).expect("read the Liberation Sans file");
         fnv(&bytes)
     }
@@ -630,24 +640,16 @@ mod tests {
     /// Order: initial 1x, initial 2x, sum 1x, sum 2x, error 1x, error 2x.
     fn golden(font: &str) -> Option<[&'static str; 6]> {
         match font {
-            // Ubuntu fonts-liberation 2.1.5 (CI run 46133013852, head 4031897c).
-            "128490ef255cf2f4" => Some([
+            // Ubuntu fonts-liberation 2.1.5 (CI run 46133013852, head 4031897c)
+            // and the Arch ttf-liberation of the installed-VM build container
+            // (run 49005397326): different files, identical rendering here.
+            "128490ef255cf2f4" | "bb32949696578ce6" => Some([
                 "49dc80533b530692",
                 "626b1d6a8cd2920f",
                 "7f6a7f0a3d7235d3",
                 "2bab075f68838206",
                 "061c2e51489635a9",
                 "7497beff89ece810",
-            ]),
-            // Arch ttf-liberation as installed in the installed-VM build
-            // container (workflow run 48993368002 and run 48980430262).
-            "856227d3d647f657" => Some([
-                "0d502205e9f2e95b",
-                "9d6599cf8cb51a05",
-                "bbbecec8585fe7ed",
-                "9c403057606dbb71",
-                "78630e42c4b22c4f",
-                "83d94130183bb3ab",
             ]),
             _ => None,
         }

@@ -281,6 +281,35 @@ mod tests {
     }
 
     #[test]
+    fn a_required_child_killed_by_a_signal_is_restarted_not_treated_as_logout() {
+        // slopos-recovery stops Openbox with SIGKILL. A signal death is never a "normal"
+        // exit, so the supervisor must restart the window manager, whatever status a
+        // distribution's Openbox would have returned for SIGTERM (Arch returns 0, which
+        // the supervisor treats as the user choosing Exit).
+        let mut child = Child::new("Openbox", Policy::Required, runs);
+        assert!(child.supervise().is_ok());
+        let pid = child.process.as_ref().expect("started").id();
+        // SAFETY: signalling a child process this test owns.
+        assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+        let mut restarted = false;
+        for _ in 0..400 {
+            child.restart_after = Instant::now();
+            std::thread::sleep(Duration::from_millis(5));
+            assert!(
+                child.supervise().is_ok(),
+                "a killed WM must not end the session"
+            );
+            if child.process.as_ref().is_some_and(|p| p.id() != pid) {
+                restarted = true;
+                break;
+            }
+        }
+        assert!(restarted, "the killed child was not restarted");
+        assert!(!child.given_up);
+        child.stop();
+    }
+
+    #[test]
     fn a_running_process_is_left_alone_and_stopped_cleanly() {
         let mut child = Child::new("wm", Policy::Required, runs);
         assert!(child.supervise().is_ok());

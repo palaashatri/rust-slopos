@@ -56,8 +56,18 @@ ACTUAL_COMMIT="$(git rev-parse --verify HEAD)"
 
 echo "[1/6] Build and test exact-head release binaries on the Arch build host"
 cargo build --release --workspace --locked
-cargo test --release --workspace --locked
-for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+if [ "$(id -u)" -eq 0 ]; then
+  # One text-editor test asserts a non-root user (root ignores permission bits, so it would pass
+  # vacuously) and fails by design under root. The regular CI job runs it as a normal user on the
+  # same code; it is NOT RUN here, not passed.
+  echo "NOT RUN (root build host): text-editor permission_denied_is_reported_for_a_read_only_folder_and_an_unreadable_file"
+  cargo test --release --workspace --locked -- \
+    --skip permission_denied_is_reported_for_a_read_only_folder_and_an_unreadable_file
+else
+  cargo test --release --workspace --locked
+fi
+mapfile -t BINARIES < <(grep -v '^#' packaging/binaries.txt)
+for binary in "${BINARIES[@]}"; do
   test -x "$CARGO_TARGET_DIR/release/$binary" || {
     echo "ERROR: missing exact-head release binary: $binary" >&2
     exit 1
@@ -74,9 +84,19 @@ echo "[2/6] Clone maintained Arch releng profile"
 rsync -a "$RELENG/" "$PROFILE/"
 ROOTFS="$PROFILE/airootfs"
 
+# The stock profile boots with no serial console, so a hung guest leaves an empty serial log.
+# Mirror the kernel and systemd console to ttyS0 so the QA run can show where boot stopped.
+for entry in "$PROFILE"/efiboot/loader/entries/*.conf; do
+  [[ -f "$entry" ]] && sed -i '/^options /s/$/ console=tty0 console=ttyS0,115200/' "$entry"
+done
+for cfg in "$PROFILE"/syslinux/*.cfg; do
+  [[ -f "$cfg" ]] && sed -i '/^[[:space:]]*APPEND /s/$/ console=tty0 console=ttyS0,115200/' "$cfg"
+done
+
 PREBUILT="$ROOTFS/usr/local/lib/slopos-prebuilt"
 install -d "$PREBUILT"
-for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-volume-mixer; do
+install -m644 packaging/binaries.txt "$PREBUILT/binaries.txt"
+for binary in "${BINARIES[@]}"; do
   install -m755 "$CARGO_TARGET_DIR/release/$binary" "$PREBUILT/$binary"
 done
 printf '%s\n' "$REPO_COMMIT" > "$PREBUILT/source-commit"
@@ -140,8 +160,8 @@ chmod 0755 "$ROOTFS/usr/local/sbin/slopos-qemu-autoinstall"
 cat > "$ROOTFS/etc/systemd/system/slopos-qemu-autoinstall.service" <<'EOF'
 [Unit]
 Description=SLOPOS-I destructive QEMU installed-VM QA
-After=network.target
-Wants=network.target
+After=network.target pacman-init.service
+Wants=network.target pacman-init.service
 ConditionPathExists=/dev/vda
 
 [Service]
@@ -158,11 +178,10 @@ ln -sfn /etc/systemd/system/slopos-qemu-autoinstall.service \
 cat >> "$PROFILE/profiledef.sh" <<'EOF'
 file_permissions["/usr/local/sbin/slopos-arch-install"]="0:0:755"
 file_permissions["/usr/local/sbin/slopos-qemu-autoinstall"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-session"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-topbar"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-desktop"]="0:0:755"
-file_permissions["/usr/local/lib/slopos-prebuilt/slopos-control-panels"]="0:0:755"
 EOF
+for binary in "${BINARIES[@]}"; do
+  printf 'file_permissions["/usr/local/lib/slopos-prebuilt/%s"]="0:0:755"\n' "$binary" >> "$PROFILE/profiledef.sh"
+done
 
 echo "[4/6] Build QEMU-only autoinstall ISO"
 mkarchiso -v -w "$WORK_DIR" -o "$OUT_DIR" "$PROFILE"
