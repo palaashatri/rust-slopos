@@ -179,7 +179,13 @@ file_permissions["/usr/local/sbin/slopos-qemu-autoinstall"]="0:0:755"
 file_permissions["/usr/local/lib/slopos-prebuilt/slopos-session"]="0:0:755"
 file_permissions["/usr/local/lib/slopos-prebuilt/slopos-topbar"]="0:0:755"
 file_permissions["/usr/local/lib/slopos-prebuilt/slopos-desktop"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-session"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-topbar"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-desktop"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-dock"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-calculator"]="0:0:755"
 file_permissions["/usr/local/lib/slopos-prebuilt/slopos-control-panels"]="0:0:755"
+file_permissions["/usr/local/lib/slopos-prebuilt/slopos-volume-mixer"]="0:0:755"
 EOF
 
 echo "[4/6] Build QEMU-only autoinstall ISO"

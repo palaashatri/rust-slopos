@@ -191,6 +191,7 @@ SSH_PORT="$SSH_PORT" \
 SSH_USER=retro \
 SSH_KEY_PATH="$SSH_KEY_PATH" \
 WAIT_SEC="$WAIT_SEC" \
+SERIAL_LOG="$SERIAL_LOG" \
 OUTPUT_DIR="$OUTPUT_DIR/installed-vm-evidence" \
   bash "$ROOT/packaging/vm/qa-installed.sh"
 
