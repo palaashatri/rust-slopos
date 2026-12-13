@@ -113,15 +113,6 @@ fi
 cleanup() {
   status=$?
   set +e
-  if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null; then
-    kill -TERM "$QEMU_PID" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-      kill -0 "$QEMU_PID" 2>/dev/null || break
-      sleep 0.25
-    done
-    kill -KILL "$QEMU_PID" 2>/dev/null || true
-    wait "$QEMU_PID" 2>/dev/null || true
-  fi
   if [[ "$status" -ne 0 ]]; then
     # Capture what the guest screen shows, so a guest that never reaches SSH is not a black box.
     if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null && [[ -S "$MONITOR_SOCK" ]]; then
@@ -132,6 +123,17 @@ time.sleep(0.5); s.recv(65536)
 s.sendall(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(2)
 PY
     fi
+  fi
+  if [[ -n "$QEMU_PID" ]] && kill -0 "$QEMU_PID" 2>/dev/null; then
+    kill -TERM "$QEMU_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$QEMU_PID" 2>/dev/null || break
+      sleep 0.25
+    done
+    kill -KILL "$QEMU_PID" 2>/dev/null || true
+    wait "$QEMU_PID" 2>/dev/null || true
+  fi
+  if [[ "$status" -ne 0 ]]; then
     echo "===== QEMU host log =====" >&2
     tail -n 120 "$QEMU_LOG" 2>/dev/null >&2 || true
     echo "===== QEMU serial log =====" >&2
