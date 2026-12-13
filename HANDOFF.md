@@ -69,27 +69,26 @@ and `figma-extract-screenshots.json` (colours sampled from owner screenshots).
 
 ## 3. Open work, in priority order
 
-1. **Installed-system QEMU re-check (#166).** Workflow `Installed VM QA`
-   (`.github/workflows/installed-vm.yml`) was dispatched on `9657c361` (run
-   48980430262) and **failed in "Build exact-head guarded autoinstall ISO on
-   Arch"** because `slopos-calculator` test `tests::golden_pixels_at_1x_and_2x`
-   (apps/calculator/src/main.rs:639) fails inside the Arch container ("pixels differ
-   from the goldens"). **The Dec 6 scheduled run failed identically, five days before
-   the theming work, so it is pre-existing and NOT a regression of #170–#179.**
-   The Nov 29 run failed differently (`clang-sys` build). Likely cause: the golden is
-   a text-rendering checksum and depends on the OS font build; Arch's Liberation is
-   not Ubuntu's. Do not "fix" it by deleting or loosening the test (rule 7): make
-   the golden font-independent or pin the font in that container, and show it passes
-   in both. After that the real install + in-guest QA (`packaging/vm/qa-installed.sh`)
-   has never been seen to run on current main.
-   `qa-installed.sh` has **no checks** for LOCK-MENU-GRAB, WIFI-SUPPLICANT,
-   Calamares purge, desktop launchers, editor role, Dock slide or Files
-   removable-device mount: those are NOT_RUN. Do not add unverified guest checks
-   blindly (they would turn the weekly workflow red); build them against a VM you
-   can actually run.
-2. **Figma (#164).** The Figma Starter plan tool-call limit was hit. Still unread:
+1. **Installed-system QEMU re-check (#166).** DONE for what `qa-vm.sh` checks.
+   Workflow `Installed VM QA` run 49075081486 (head `d83e5cd1`, PR #182) PASSED
+   end to end on Arch in QEMU/UEFI/KVM: the guarded autoinstall ISO built from the
+   exact head, installed to a blank virtio disk, rebooted into the installed disk,
+   autologin on tty1 started X, and `qa-vm.sh` printed `SLOPOS_X11_INSTALLED_VM_QA=PASS`
+   (assets, UEFI loader, session identity, geometry, launcher singleton, Control Panels
+   and Software windows, recovery, source/install contract). Screenshots were read.
+   It took ten dispatches; each failure was root-caused from the artifact, not guessed
+   (list in PR #182). **Still NOT_RUN** because `qa-installed.sh`/`qa-vm.sh` have no
+   checks for them: LOCK-MENU-GRAB, WIFI-SUPPLICANT, Calamares purge, desktop
+   launchers, editor role, Dock slide, Files removable-device mount. Build those
+   against a VM you can actually run; do not add unverified guest checks.
+   Real bug found by this run and fixed: `slopos-recovery` stopped Openbox with SIGTERM,
+   Arch's Openbox exits 0 on SIGTERM, the supervisor treats that as Exit and ended the
+   session (recovery logged the user out). It now uses SIGKILL (test in `supervisor.rs`).
+   Open observations from the screenshots: the disabled Join button label has low contrast.
+2. **Figma (#164).** The Figma tool works again; the status bar (`7:7036`) is recorded
+   in `qa/spec/classic/figma-extract-classic-kit.json`. Still unread:
    scroll bar tokens (node `68:2020`), dialog (`177:8513`), example screens
-   (`73:5016`), the first kit's status bar (`7:7036`), balloon help, desktop pattern
+   (`73:5016`), balloon help, desktop pattern
    pixel pairs. Kit 1 = `eMYdjtpdUDDqvKZhoZRrM6` (System 7 kit copy), kit 2 =
    `LGMlwNCoVdakZxDBvPKg1W` (Classic Macintosh UI Kit). Owner said: try again, or
    do it yourself and refine when the limit resets. Owner screenshots are the only
@@ -160,7 +159,5 @@ ledger rows from 2026-12-11/12 is still true.
 
 ## 7. State of automation at hand-off
 
-- A scheduled check-in (`trig_01PuCmGBi2DqZ2ezpm1LaAxC`, ~15:15 UTC 2026-12-12) was
-  created to look at the installed-VM run. That run already finished (failed, see
-  section 3.1), so the check-in is moot: delete it if it fires.
+- No scheduled check-ins remain (the earlier one was deleted).
 - No PRs are open. `main` is `9657c361`.
