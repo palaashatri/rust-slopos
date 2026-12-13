@@ -186,11 +186,18 @@ wm_before="$(pgrep -xo openbox)"
 shell_before="$(pgrep -xo slopos-topbar)"
 test -n "$supervisor_before" && test -n "$wm_before" && test -n "$shell_before" ||
   fail "cannot capture pre-recovery process identities"
+echo "RECOVERY_PROCESSES_BEFORE:"
+ps -eo pid,ppid,etime,user,args 2>/dev/null | grep -E 'slopos|openbox|start-slopos' | grep -v grep || true
 SLOPOS_RECOVERY_BACKUP_DIR="$recovery_backup" slopos-recovery | tee "$QA/recovery.log"
 grep -Fqx 'SLOPOS_RECOVERY_STATUS_0' "$QA/recovery.log" || fail "installed recovery marker missing"
 supervisor_after="$(pgrep -xo slopos-session)"
 wm_after="$(pgrep -xo openbox)"
 shell_after="$(pgrep -xo slopos-topbar)"
+if [ "$supervisor_after" != "$supervisor_before" ]; then
+  echo "RECOVERY_SUPERVISOR before=$supervisor_before after=$supervisor_after"
+  echo "RECOVERY_PROCESSES_AFTER:"
+  ps -eo pid,ppid,etime,user,args 2>/dev/null | grep -E 'slopos|openbox|start-slopos' | grep -v grep || true
+fi
 test "$supervisor_after" = "$supervisor_before" || fail "installed recovery replaced the healthy session supervisor"
 test "$wm_after" != "$wm_before" || fail "installed recovery did not replace Openbox"
 test "$shell_after" != "$shell_before" || fail "installed recovery did not replace the shell"
