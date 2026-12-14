@@ -365,5 +365,45 @@
       "body/wide": "VT323 Regular 13, weight 400, line height 1.2, letter spacing 5"
     },
     "notRead": "Layout, border and padding values (variables list only names tokens); VT323 is a bitmap-style web font and is NOT shipped or adopted."
+  },
+  "scrollBar": {
+    "source": "Figma file LGMlwNCoVdakZxDBvPKg1W (Classic Macintosh UI Kit), get_variable_defs on node 68:2020, retrieved 2026-12-14",
+    "status": "EXTRACTED",
+    "tokens": {
+      "Grey 1": "#F3F3F3",
+      "Grey 5": "#C0C0C0",
+      "Grey 6": "#A5A5A5",
+      "Grey 8": "#777777",
+      "Accent 1": "#DADAFF",
+      "Accent 2": "#B3B3DA",
+      "UI/Accent 3": "#8787B3",
+      "Accent 4": "#545487",
+      "Patterns/Scrollbar background 8-bit": "#DDDDDD",
+      "Patterns/Scrollbar background 1-bit": "#FFFFFF",
+      "Neutral/White": "#FFFFFF",
+      "Neutral/Black": "#000000"
+    },
+    "roleMapping": "Classic Light track = #DDDDDD (8-bit scroll bar background) and thumb = #545487 (Accent 4); both already match crates/slopos-ui/themes/classic-light.theme.",
+    "notRead": "Geometry beyond the 15 px width already recorded; 1-bit pattern pixel pairs."
+  },
+  "dialog": {
+    "source": "Figma file LGMlwNCoVdakZxDBvPKg1W (Classic Macintosh UI Kit), get_variable_defs on node 177:8513, retrieved 2026-12-14",
+    "status": "EXTRACTED",
+    "tokens": {
+      "White": "#FFFFFF",
+      "Black": "#000000",
+      "Accent 1": "#DADAFF",
+      "Accent 3": "#8787B3",
+      "Grey 4": "#CDCDCD"
+    },
+    "notRead": "Layout, border widths and padding (variables list names tokens only)."
+  },
+  "stillUnread": {
+    "readOn": "2026-12-14",
+    "nodes": [
+      "73:5016 example screens (Figma MCP Starter-plan limit hit again)",
+      "balloon help",
+      "desktop pattern pixel pairs"
+    ]
   }
 }
