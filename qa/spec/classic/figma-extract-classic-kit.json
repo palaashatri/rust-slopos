@@ -368,7 +368,7 @@
   },
   "variablesReread20261214": {
     "readOn": "2026-12-14",
-    "note": "Re-read of nodes 68:2020 (scroll bar) and 177:8513 (dialog) with get_variable_defs. The variable lists agree with the scrollBar and dialog records above; nothing new was learned. Scroll bar variables: Grey 1 #F3F3F3, Grey 5 #C0C0C0, Grey 6 #A5A5A5, Grey 8 #777777, Accent 1 #DADAFF, Accent 2 #B3B3DA, UI/Accent 3 #8787B3, Accent 4 #545487, 'Patterns/Scrollbar background 8-bit' #DDDDDD, '... 1-bit' #FFFFFF. The thumb role is NOT established: Accent 4 equals the Classic Light thumb value, but the variable list does not say which fill uses it.",
+    "note": "Re-read of nodes 68:2020 (scroll bar) and 177:8513 (dialog) with get_variable_defs. The variable lists agree with the scrollBar and dialog records above; nothing new was learned. Scroll bar variables: Grey 1 #F3F3F3, Grey 5 #C0C0C0, Grey 6 #A5A5A5, Grey 8 #777777, Accent 1 #DADAFF, Accent 2 #B3B3DA, UI/Accent 3 #8787B3, Accent 4 #545487, 'Patterns/Scrollbar background 8-bit' #DDDDDD, '... 1-bit' #FFFFFF. The variable lists name tokens only: they give no layout, border-width or padding values for the scroll bar or dialog (the 3 px modal border thickness above is unchanged). The thumb role is NOT established: Accent 4 equals the Classic Light thumb value, but the variable list does not say which fill uses it.",
     "stillUnread": [
       "73:5016 example screens (Figma MCP Starter-plan limit hit again)",
       "balloon help",
