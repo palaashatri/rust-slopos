@@ -87,9 +87,9 @@ and `figma-extract-screenshots.json` (colours sampled from owner screenshots).
    Open observations from the screenshots: the disabled Join button label has low contrast.
 2. **Figma (#164).** The Figma tool works again; the status bar (`7:7036`) is recorded
    in `qa/spec/classic/figma-extract-classic-kit.json`. Still unread:
-   scroll bar tokens (node `68:2020`), dialog (`177:8513`), example screens
-   (`73:5016`), balloon help, desktop pattern
-   pixel pairs. Kit 1 = `eMYdjtpdUDDqvKZhoZRrM6` (System 7 kit copy), kit 2 =
+   example screens (`73:5016`), balloon help, desktop pattern
+   pixel pairs (scroll bar `68:2020` and dialog `177:8513` were already recorded and were re-read 2026-12-14 with no new data;
+   the Figma Starter limit was hit again afterwards). Kit 1 = `eMYdjtpdUDDqvKZhoZRrM6` (System 7 kit copy), kit 2 =
    `LGMlwNCoVdakZxDBvPKg1W` (Classic Macintosh UI Kit). Owner said: try again, or
    do it yourself and refine when the limit resets. Owner screenshots are the only
    source for the rest; the sampling method is in `figma-extract-screenshots.json`.
