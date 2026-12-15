@@ -5,7 +5,7 @@ name = "Platinum"
 surface = #dddddd
 content = #ffffff
 ink = #000000
-ink_disabled = #808080
+ink_disabled = #767676
 ink_secondary = #555555
 border = #000000
 border_disabled = #c0c0c0
@@ -19,7 +19,7 @@ menu_highlight = #333399
 menu_highlight_ink = #ffffff
 danger = #bb0000
 track = #eeeeee
-thumb = #bbbbdd
+thumb = #7777aa
 scrim = #00000055
 
 # Roles a Modern style needs. Platinum maps them onto its existing colours, so

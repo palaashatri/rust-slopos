@@ -172,19 +172,12 @@ mod tests {
         }
     }
 
-    /// Pairs the provisional Platinum palette does not meet. Each entry pins
-    /// the measured ratio to two decimals, so the list can neither grow nor go
-    /// stale unnoticed: a changed ratio, or a pair that now passes, fails the
-    /// test until the entry is updated or removed. The Classic themes (#160)
-    /// must clear every bar, so none of these may be copied into their rows.
-    const KNOWN_BELOW_BAR: &[(&str, &str, f64)] = &[
-        // Disabled text is exempt under WCAG 1.4.3, but the programme checks
-        // it at the component bar; Platinum misses it by a hair.
-        ("Platinum", "ink_disabled on surface", 2.91),
-        // The scroll thumb is a flat fill distinguished from the track by a
-        // light tint only.
-        ("Platinum", "thumb on track", 1.61),
-    ];
+    /// Pairs a theme does not meet. Each entry pins the measured ratio to two
+    /// decimals, so the list can neither grow nor go stale unnoticed: a
+    /// changed ratio, or a pair that now passes, fails the test until the
+    /// entry is updated or removed. It is empty: Platinum's disabled ink and
+    /// scroll thumb were darkened (2026-12-15) to clear the component bar.
+    const KNOWN_BELOW_BAR: &[(&str, &str, f64)] = &[];
 
     fn is_high_contrast(name: &str) -> bool {
         name.to_ascii_lowercase().contains("high contrast")
