@@ -409,15 +409,16 @@ mod tests {
         }
     }
 
-    /// The colours Platinum had when it was a literal. Every control and
-    /// golden depends on them, so loading from the dataset must not move one.
+    /// The colours Platinum had when it was a literal, except the disabled ink
+    /// and scroll thumb, darkened on 2026-12-15 to meet the contrast bars. Every
+    /// control and golden depends on them, so loading must not move one.
     #[test]
     fn platinum_dataset_matches_the_original_literal_palette() {
         let p = palette();
         assert_eq!(p.surface, rgb(0xdd, 0xdd, 0xdd));
         assert_eq!(p.content, rgb(0xff, 0xff, 0xff));
         assert_eq!(p.ink, rgb(0x00, 0x00, 0x00));
-        assert_eq!(p.ink_disabled, rgb(0x80, 0x80, 0x80));
+        assert_eq!(p.ink_disabled, rgb(0x76, 0x76, 0x76));
         assert_eq!(p.ink_secondary, rgb(0x55, 0x55, 0x55));
         assert_eq!(p.border, rgb(0x00, 0x00, 0x00));
         assert_eq!(p.bevel_light, rgb(0xff, 0xff, 0xff));
@@ -430,7 +431,7 @@ mod tests {
         assert_eq!(p.menu_highlight_ink, rgb(0xff, 0xff, 0xff));
         assert_eq!(p.danger, rgb(0xbb, 0x00, 0x00));
         assert_eq!(p.track, rgb(0xee, 0xee, 0xee));
-        assert_eq!(p.thumb, rgb(0xbb, 0xbb, 0xdd));
+        assert_eq!(p.thumb, rgb(0x77, 0x77, 0xaa));
         assert_eq!(
             p.scrim,
             Color {
