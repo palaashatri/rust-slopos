@@ -365,7 +365,10 @@ mod tests {
         assert!(measure(&cut, &font).width <= budget, "{cut:?} is too wide");
         // The cut is as long as it can be: one more character would not fit.
         let body = cut.trim_end_matches(ELLIPSIS);
-        let next = "Removable: unavailable"[body.len()..].chars().next().unwrap();
+        let next = "Removable: unavailable"[body.len()..]
+            .chars()
+            .next()
+            .unwrap();
         let longer = format!("{body}{next}{ELLIPSIS}");
         assert!(measure(&longer, &font).width > budget);
     }
