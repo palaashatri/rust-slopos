@@ -180,8 +180,8 @@ What is left before SLOPOS X11 is a daily-use desktop comparable to KDE Plasma o
 | GAP-SHELL-06 | P1 | Dock context menus, reorder, pin/unpin UI | §14.2 | Auto-hide landed 2026-11-06 (its menu item is the only context action so far). |
 | GAP-SHELL-07 | P2 | Launcher search beyond apps (files, settings, actions) | §14.6 | Wired into the top bar launcher 2026-12-04 (SHELL-02). |
 | GAP-SHELL-08 | P2 | Desktop rename, Move to Trash, drag and drop with Files | §14.5 | Rename, Trash and drop on the Trash verified 2026-12-04 (SHELL-03). Dragging a desktop file onto a Files window (copy into the folder shown or under the pointer, explicit overwrite question) verified live over XDND 2026-12-04. Open: drops from or to other toolkits. |
-| GAP-APP-01 | P0 | Native Terminal (PTY, VT parser, tabs) | §16.3 | Donor terminal still used. |
-| GAP-APP-02 | P1 | Native Text editor / Notes | §16.4 | Mousepad still used. |
+| GAP-APP-01 | P0 | Native Terminal (PTY, VT parser, tabs) | §16.3 | Native terminal (`apps/terminal`) is preferred when installed; a donor terminal runs only if it is absent. GPU path not built; live X escape handling NOT_RUN. |
+| GAP-APP-02 | P1 | Native Text editor / Notes | §16.4 | Native `slopos-text-editor` is first in the shell's `TEXT_EDITORS` and in the Dock editor role, and is the `text/plain` default; donor editors are fallbacks. Installed-package check NOT_RUN. |
 | GAP-APP-03 | P1 | System Monitor | §16.7 | Native app `apps/system-monitor` on branch `feature/system-monitor` (2026-11-27): Processes, CPU, Memory, Disk and GPU tabs; End process with Yes/No and read-back. Build and tests NOT_RUN on the final tree (shared cargo lock blocked). Network view, force kill, priority and live X/installed-package QA not done. |
 | GAP-APP-04 | P1 | Screenshot & Recorder (with Print Screen key) | §16.8 | |
 | GAP-APP-05 | P1 | Documents (PDF) viewer | §17.7 | zathura donor. |

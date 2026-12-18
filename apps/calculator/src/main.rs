@@ -5,12 +5,12 @@ mod engine;
 use engine::{Calculator, Input, Operator};
 use slopos_ui::controls::button::{Button, ButtonOutcome};
 use slopos_ui::event::{AccessibilityRequest, Event, Key};
-use slopos_ui::theme::palette;
 use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::platform::{self, App, Control, WindowOptions};
 use slopos_ui::primitives::button_plate::ButtonPlateVariant;
 use slopos_ui::render::RasterSurface;
 use slopos_ui::text::{measure, Font};
+use slopos_ui::theme::palette;
 
 const MARGIN: i32 = 10;
 const KEY_WIDTH: u32 = 41;

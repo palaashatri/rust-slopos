@@ -1242,7 +1242,8 @@ mod uri_tests {
         let cwd = std::env::current_dir().expect("cwd");
         let expected = cwd.join("clip.webm");
         assert!(
-            uri.ends_with("/clip.webm") && uri.contains(&cwd.display().to_string().replace(' ', "%20")),
+            uri.ends_with("/clip.webm")
+                && uri.contains(&cwd.display().to_string().replace(' ', "%20")),
             "{uri} does not point at {}",
             expected.display()
         );
