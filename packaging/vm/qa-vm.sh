@@ -161,6 +161,20 @@ for _ in $(seq 1 40); do
 done
 xdotool search --onlyvisible --name "^Software$" >/dev/null || fail "Software window missing"
 
+step "capture VM evidence"
+command -v scrot >/dev/null 2>&1 || fail "scrot is required for VM evidence"
+scrot -z "$QA/installed-session-${screen_width}x${screen_height}.png"
+test -s "$QA/installed-session-${screen_width}x${screen_height}.png" || fail "VM screenshot is missing or empty"
+
+# Close ordinary application windows before intentionally restarting shell
+# infrastructure so recovery failures cannot be hidden behind unrelated apps.
+cleanup_apps
+wait "${SETTINGS_PID:-}" 2>/dev/null || true
+wait "${CATALOGUE_PID:-}" 2>/dev/null || true
+SETTINGS_PID=""
+CATALOGUE_PID=""
+trap - EXIT
+
 step "installer purge and installed launchers"
 # Calamares is the installer used only from live media. An installed system must
 # not keep it, its branding, or a desktop entry that would start it again.
@@ -211,7 +225,11 @@ mimeapps=/usr/local/share/slopos-i/mimeapps.list
 grep -Fqx 'text/plain=slopos-text-editor.desktop' "$mimeapps" ||
   fail "text/plain is not routed to the native Text Editor in $mimeapps"
 if command -v xdg-mime >/dev/null 2>&1; then
-  editor_default="$(xdg-mime query default text/plain 2>/dev/null || true)"
+  # Query with the session's own XDG search path (see scripts/start-slopos-i):
+  # SSH sessions do not inherit it, so the installed MIME file would be missed.
+  editor_default="$(XDG_DATA_DIRS="/usr/local/share:/usr/share" \
+    XDG_CONFIG_DIRS="/usr/local/share/slopos-i:/etc/xdg" \
+    xdg-mime query default text/plain 2>/dev/null || true)"
   [[ "$editor_default" == slopos-text-editor.desktop ]] ||
     fail "xdg-mime reports text/plain default as '${editor_default:-none}'"
 fi
@@ -281,20 +299,6 @@ integration_pids=()
 echo "LOCK_SCREEN_STATUS_0"
 
 stop_all_integration_apps
-trap - EXIT
-
-step "capture VM evidence"
-command -v scrot >/dev/null 2>&1 || fail "scrot is required for VM evidence"
-scrot -z "$QA/installed-session-${screen_width}x${screen_height}.png"
-test -s "$QA/installed-session-${screen_width}x${screen_height}.png" || fail "VM screenshot is missing or empty"
-
-# Close ordinary application windows before intentionally restarting shell
-# infrastructure so recovery failures cannot be hidden behind unrelated apps.
-cleanup_apps
-wait "${SETTINGS_PID:-}" 2>/dev/null || true
-wait "${CATALOGUE_PID:-}" 2>/dev/null || true
-SETTINGS_PID=""
-CATALOGUE_PID=""
 trap - EXIT
 
 step "installed configuration recovery"
