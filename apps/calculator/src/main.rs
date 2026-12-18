@@ -5,21 +5,12 @@ mod engine;
 use engine::{Calculator, Input, Operator};
 use slopos_ui::controls::button::{Button, ButtonOutcome};
 use slopos_ui::event::{AccessibilityRequest, Event, Key};
-use slopos_ui::foundation::color::Color;
+use slopos_ui::theme::palette;
 use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::platform::{self, App, Control, WindowOptions};
 use slopos_ui::primitives::button_plate::ButtonPlateVariant;
 use slopos_ui::render::RasterSurface;
 use slopos_ui::text::{measure, Font};
-
-/// Platinum window body. Provisional until the Classic colour tokens are
-/// extracted into qa/spec/classic/colors.json.
-const WINDOW_BACKGROUND: Color = Color {
-    red: 0xdd,
-    green: 0xdd,
-    blue: 0xdd,
-    alpha: 0xff,
-};
 
 const MARGIN: i32 = 10;
 const KEY_WIDTH: u32 = 41;
@@ -235,14 +226,15 @@ impl App for CalculatorApp {
     }
 
     fn paint(&mut self, surface: &RasterSurface) {
-        let _ = surface.clear(WINDOW_BACKGROUND);
-        let _ = surface.fill_rect(self.display, Color::WHITE);
-        let _ = surface.stroke_rect(self.display, Color::BLACK);
+        let roles = palette();
+        let _ = surface.clear(roles.surface);
+        let _ = surface.fill_rect(self.display, roles.content);
+        let _ = surface.stroke_rect(self.display, roles.border);
         let text = self.calculator.display();
         let extent = measure(text, &self.display_font);
         let x = self.display.x + self.display.width as i32 - 8 - extent.width as i32;
         let y = self.display.y + (self.display.height as i32 - extent.height as i32) / 2;
-        let _ = surface.draw_text(text, x, y, &self.display_font, Color::BLACK);
+        let _ = surface.draw_text(text, x, y, &self.display_font, roles.ink);
         for key in &self.keys {
             let _ = key.button.paint(surface, &self.key_font);
         }
@@ -643,7 +635,10 @@ mod tests {
             // Ubuntu fonts-liberation 2.1.5 (CI run 46133013852, head 4031897c)
             // and the Arch ttf-liberation of the installed-VM build container
             // (run 49005397326): different files, identical rendering here.
-            "128490ef255cf2f4" | "bb32949696578ce6" => Some([
+            // Debian fonts-liberation build 5ec1e7677f0d7a07 (nightly packages
+            // run 50276179249, job 155070641045): its rendered hashes equal
+            // this set exactly, so it is added with the same six values.
+            "128490ef255cf2f4" | "bb32949696578ce6" | "5ec1e7677f0d7a07" => Some([
                 "49dc80533b530692",
                 "626b1d6a8cd2920f",
                 "7f6a7f0a3d7235d3",
