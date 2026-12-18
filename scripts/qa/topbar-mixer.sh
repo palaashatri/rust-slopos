@@ -11,7 +11,13 @@ set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/.work/qa-runtime/topbar-mixer"
 BIN="$ROOT/target/debug"
+# $1 is an optional numeric x override. The shared journey runner passes the
+# build directory and an output directory as well, so anything non-numeric is
+# not an override and is ignored (the binaries come from $ROOT/target/debug).
 OVERRIDE="${1:-}"
+if [ -n "$OVERRIDE" ] && ! [[ "$OVERRIDE" =~ ^[0-9]+$ ]]; then
+  OVERRIDE=""
+fi
 SOUND_X="$OVERRIDE"
 DISPLAY_NUMBER=:64
 if [ -z "${INSIDE_BUS:-}" ]; then

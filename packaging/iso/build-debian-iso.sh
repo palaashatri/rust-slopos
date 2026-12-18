@@ -35,7 +35,6 @@ lb config \
   --bootloader syslinux \
   --security true \
   --updates true \
-  --package-lists standard \
   --iso-application "SLOPOS-I" \
   --iso-publisher "SLOPOS Contributors" \
   --iso-volume "SLOPOS_I_LIVE"
