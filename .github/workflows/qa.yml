@@ -207,7 +207,7 @@ jobs:
         run: cargo build --workspace --locked
       - name: Run every native journey
         run: |
-          set -u
+          set -uo pipefail
           mkdir -p "$RUNNER_TEMP/journeys"
           failed=0
           for script in scripts/qa/control-panels-journey.sh scripts/qa/launcher-search.sh \
@@ -219,10 +219,14 @@ jobs:
             name="$(basename "$script" .sh)"
             echo "::group::$name"
             mkdir -p "$RUNNER_TEMP/journeys/$name"
-            if bash "$script" target/debug "$RUNNER_TEMP/journeys/$name" 2>&1 | tee "$RUNNER_TEMP/journeys/$name.log"; then
-              echo "RESULT $name: done"
+            # A journey fails on a non-zero exit OR on any FAIL line: several
+            # journeys print FAIL per check and still exit 0 in some paths.
+            journey_status=0
+            bash "$script" target/debug "$RUNNER_TEMP/journeys/$name" 2>&1 | tee "$RUNNER_TEMP/journeys/$name.log" || journey_status=$?
+            if [ "$journey_status" -ne 0 ] || grep -q '^FAIL' "$RUNNER_TEMP/journeys/$name.log"; then
+              echo "RESULT $name: FAILED (exit $journey_status)"; failed=1
             else
-              echo "RESULT $name: FAILED"; failed=1
+              echo "RESULT $name: PASS"
             fi
             echo "::endgroup::"
           done

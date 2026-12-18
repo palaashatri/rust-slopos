@@ -15,7 +15,10 @@ window.active.title.bg: raised gradient vertical interlaced
 window.active.title.bg.color: #F7F7F7
 window.active.title.bg.colorTo: #BEBEBE
 window.active.title.separator.color: #111111
-window.active.label.bg: parentrelative
+# The label sits on a solid patch so the title texture does not run through the
+# text. #D8D8D8 is the middle of the gradient above; #111111 on it is 13.3:1.
+window.active.label.bg: flat solid
+window.active.label.bg.color: #D8D8D8
 window.active.label.text.color: #111111
 window.active.label.text.font: shadow=off
 
@@ -24,7 +27,9 @@ window.inactive.title.bg: flat gradient vertical
 window.inactive.title.bg.color: #E4E4E4
 window.inactive.title.bg.colorTo: #C9C9C9
 window.inactive.title.separator.color: #6F6F6F
-window.inactive.label.bg: parentrelative
+# #DADADA behind #585858 is 5.1:1 (WCAG text bar 4.5:1).
+window.inactive.label.bg: flat solid
+window.inactive.label.bg.color: #DADADA
 window.inactive.label.text.color: #585858
 window.inactive.label.text.font: shadow=off
 

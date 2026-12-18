@@ -177,6 +177,50 @@ pub fn measure(content: &str, font: &Font) -> TextExtent {
     }
 }
 
+/// The character that marks a cut-off label.
+pub const ELLIPSIS: char = '\u{2026}';
+
+/// `content` shortened to fit `max_width` logical pixels on one line, ending
+/// in [`ELLIPSIS`] when anything was cut. Text that already fits comes back
+/// unchanged. Cuts land on char boundaries, so no glyph is split. When not even
+/// the ellipsis fits, the result is empty.
+pub fn fit_with_ellipsis(content: &str, font: &Font, max_width: f32) -> String {
+    if measure(content, font).width <= max_width {
+        return content.to_owned();
+    }
+    let ends: Vec<usize> = content
+        .char_indices()
+        .skip(1)
+        .map(|(i, _)| i)
+        .chain([content.len()])
+        .collect();
+    let fits = |end: usize| {
+        let mut candidate = content[..end].to_owned();
+        candidate.push(ELLIPSIS);
+        measure(&candidate, font).width <= max_width
+    };
+    // Widths grow with length, so binary-search the longest prefix that fits.
+    let (mut lo, mut hi) = (0usize, ends.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        if mid > 0 && fits(ends[mid - 1]) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if lo == 0 {
+        return if measure(&ELLIPSIS.to_string(), font).width <= max_width {
+            ELLIPSIS.to_string()
+        } else {
+            String::new()
+        };
+    }
+    let mut cut = content[..ends[lo - 1]].to_owned();
+    cut.push(ELLIPSIS);
+    cut
+}
+
 /// Caret positions for single-line `content`: one `(byte index, x)` pair
 /// for every char boundary including the end, sorted by byte index, with `x`
 /// in logical pixels from the start of the line. Glyph clusters that cover
@@ -299,6 +343,50 @@ mod tests {
         assert!(long.width > short.width && short.width > 0.0);
         let two_lines = measure("one\ntwo", &font);
         assert_eq!(two_lines.height, 2.0 * short.height);
+    }
+
+    #[test]
+    fn text_that_fits_is_returned_unchanged() {
+        let font = Font::system(12.0);
+        let width = measure("Keyboard & Mouse", &font).width;
+        assert_eq!(
+            fit_with_ellipsis("Keyboard & Mouse", &font, width),
+            "Keyboard & Mouse"
+        );
+    }
+
+    #[test]
+    fn long_text_is_cut_to_fit_with_an_ellipsis() {
+        let font = Font::system(12.0);
+        let budget = measure("Removable: unavailable", &font).width / 2.0;
+        let cut = fit_with_ellipsis("Removable: unavailable", &font, budget);
+        assert!(cut.ends_with(ELLIPSIS), "{cut:?}");
+        assert!(cut.len() < "Removable: unavailable".len());
+        assert!(measure(&cut, &font).width <= budget, "{cut:?} is too wide");
+        // The cut is as long as it can be: one more character would not fit.
+        let body = cut.trim_end_matches(ELLIPSIS);
+        let next = "Removable: unavailable"[body.len()..]
+            .chars()
+            .next()
+            .unwrap();
+        let longer = format!("{body}{next}{ELLIPSIS}");
+        assert!(measure(&longer, &font).width > budget);
+    }
+
+    #[test]
+    fn cuts_never_split_a_multibyte_character() {
+        let font = Font::system(12.0);
+        let text = "日本語のテキスト日本語";
+        let budget = measure(text, &font).width / 3.0;
+        let cut = fit_with_ellipsis(text, &font, budget);
+        assert!(cut.ends_with(ELLIPSIS));
+        assert!(text.starts_with(cut.trim_end_matches(ELLIPSIS)));
+    }
+
+    #[test]
+    fn nothing_fits_in_zero_width() {
+        let font = Font::system(12.0);
+        assert_eq!(fit_with_ellipsis("Keyboard", &font, 0.0), "");
     }
 
     #[test]

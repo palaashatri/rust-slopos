@@ -4,3 +4,6 @@
 [env]
 SLOPOS_UI_FONT_SANS = "Liberation Sans"
 SLOPOS_UI_FONT_MONO = "Liberation Mono"
+# Goldens are Platinum renders. Pin the theme so a test run does not change
+# with a user's SLOPOS_UI_THEME. Tests that need another theme set it themselves.
+SLOPOS_UI_THEME = "Platinum"

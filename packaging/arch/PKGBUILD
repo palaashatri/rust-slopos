@@ -12,6 +12,7 @@ depends=(
   networkmanager network-manager-applet pavucontrol pipewire pipewire-pulse wireplumber
   blueman upower xfce4-power-manager xfce4-settings lxappearance arandr xorg-xrandr xorg-xsetroot
   xdotool wmctrl adwaita-icon-theme librsvg ttf-liberation ttf-dejavu inter-font ttf-jetbrains-mono feh
+  udisks2 polkit xdg-desktop-portal ibus gvfs
 )
 makedepends=(cargo pkgconf rust git openssl gstreamer gst-plugins-base-libs pam clang)
 optdepends=('firefox: web browser' 'lightdm: graphical display manager')

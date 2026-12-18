@@ -136,6 +136,7 @@ pacstrap -K /mnt \
   xfce4-power-manager \
   xdotool wmctrl scrot imagemagick \
   pipewire pipewire-pulse wireplumber upower bluez \
+  gstreamer gst-plugins-base gst-plugins-good polkit udisks2 \
   openssh grub efibootmgr
 
 genfstab -U /mnt >>/mnt/etc/fstab

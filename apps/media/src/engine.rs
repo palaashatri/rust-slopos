@@ -178,21 +178,32 @@ struct Audio {
     muted: bool,
 }
 
+/// A `file://` URI for `path`. GStreamer needs an absolute path, so a relative
+/// argument (such as `slopos-media clip.webm`) is resolved against the current
+/// directory first; `path::absolute` does not touch the filesystem or resolve
+/// symlinks.
+fn file_uri(path: &Path) -> Result<String, EngineError> {
+    let absolute = std::path::absolute(path).map_err(|error| {
+        EngineError::Pipeline(format!("can't open {}: {error}", path.display()))
+    })?;
+    gst::glib::filename_to_uri(&absolute, None)
+        .map(|uri| uri.to_string())
+        .map_err(|error| EngineError::Pipeline(format!("can't open {}: {error}", path.display())))
+}
+
 impl Player {
     /// Open `path` paused at the start. `wake` is called (from GStreamer
     /// threads) whenever an event or frame is ready.
     pub fn open(path: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Self, EngineError> {
         init()?;
-        let uri = gst::glib::filename_to_uri(path, None).map_err(|error| {
-            EngineError::Pipeline(format!("can't open {}: {error}", path.display()))
-        })?;
+        let uri = file_uri(path)?;
         let playbin = gst::ElementFactory::make("playbin")
             .property("uri", uri.as_str())
             .build()
             .map_err(|error| EngineError::Pipeline(error.to_string()))?;
         let subtitles = find_subtitles(path);
         if let Some(subtitles) = &subtitles {
-            if let Ok(uri) = gst::glib::filename_to_uri(subtitles, None) {
+            if let Ok(uri) = file_uri(subtitles) {
                 playbin.set_property("suburi", uri.as_str());
                 playbin.set_property_from_str("subtitle-font-desc", "Sans 18");
             }
@@ -862,6 +873,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// Time from `pause()` to the `Paused` state reaching the UI, on a clip
+    /// that is actually moving. A pause that takes a second to show is what
+    /// the user reads as a missed key press.
+    #[test]
+    fn pause_reaches_the_ui_promptly() {
+        if !backend_or_not_run("pause_reaches_the_ui_promptly") {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let clip = fixture(
+            dir.path(),
+            "long.webm",
+            "videotestsrc num-buffers=150 ! video/x-raw,width=160,height=120,framerate=30/1 ! vp8enc deadline=1 ! webmmux name=mux ! filesink location=OUT \
+             audiotestsrc num-buffers=250 ! audioconvert ! vorbisenc ! mux.",
+        );
+        let player = Player::open(&clip, no_wake()).unwrap();
+        wait_for(&player, Duration::from_secs(10), |e| {
+            matches!(e, PlayerEvent::Opened(_))
+        });
+        player.play().unwrap();
+        wait_for(&player, Duration::from_secs(5), |e| {
+            *e == PlayerEvent::State(PlaybackState::Playing)
+        });
+        thread::sleep(Duration::from_millis(1200));
+        let started = Instant::now();
+        player.pause().unwrap();
+        let events = wait_for(&player, Duration::from_secs(5), |e| {
+            *e == PlayerEvent::State(PlaybackState::Paused)
+        });
+        let latency = started.elapsed();
+        assert!(
+            events.contains(&PlayerEvent::State(PlaybackState::Paused)),
+            "no Paused state within 5 s"
+        );
+        eprintln!("MEASURED pause latency to the UI: {latency:?}");
+        assert!(
+            latency < Duration::from_millis(500),
+            "pause took {latency:?} to reach the UI"
+        );
+    }
+
     #[test]
     fn opens_plays_seeks_and_ends() {
         if !backend_or_not_run("opens_plays_seeks_and_ends") {
@@ -1175,5 +1227,31 @@ pub(crate) mod tests {
         assert_eq!(find_subtitles(&movie), None);
         std::fs::write(dir.path().join("movie.vtt"), "WEBVTT").unwrap();
         assert_eq!(find_subtitles(&movie), Some(dir.path().join("movie.vtt")));
+    }
+}
+
+#[cfg(test)]
+mod uri_tests {
+    use super::file_uri;
+    use std::path::Path;
+
+    #[test]
+    fn a_relative_path_becomes_an_absolute_file_uri() {
+        let uri = file_uri(Path::new("clip.webm")).expect("relative path converts");
+        assert!(uri.starts_with("file:///"), "not a file URI: {uri}");
+        let cwd = std::env::current_dir().expect("cwd");
+        let expected = cwd.join("clip.webm");
+        // GLib percent-encodes the whole path (spaces, non-ASCII), so compare
+        // with GLib's own encoding of the absolute path.
+        let want = super::gst::glib::filename_to_uri(&expected, None)
+            .expect("absolute path converts")
+            .to_string();
+        assert_eq!(uri, want, "not the URI of {}", expected.display());
+    }
+
+    #[test]
+    fn an_absolute_path_keeps_its_location() {
+        let uri = file_uri(Path::new("/tmp/slopos media/a.ogg")).expect("absolute path converts");
+        assert_eq!(uri, "file:///tmp/slopos%20media/a.ogg");
     }
 }
