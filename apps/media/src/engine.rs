@@ -1241,12 +1241,12 @@ mod uri_tests {
         assert!(uri.starts_with("file:///"), "not a file URI: {uri}");
         let cwd = std::env::current_dir().expect("cwd");
         let expected = cwd.join("clip.webm");
-        assert!(
-            uri.ends_with("/clip.webm")
-                && uri.contains(&cwd.display().to_string().replace(' ', "%20")),
-            "{uri} does not point at {}",
-            expected.display()
-        );
+        // GLib percent-encodes the whole path (spaces, non-ASCII), so compare
+        // with GLib's own encoding of the absolute path.
+        let want = super::gst::glib::filename_to_uri(&expected, None)
+            .expect("absolute path converts")
+            .to_string();
+        assert_eq!(uri, want, "not the URI of {}", expected.display());
     }
 
     #[test]

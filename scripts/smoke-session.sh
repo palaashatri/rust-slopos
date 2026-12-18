@@ -70,13 +70,16 @@ shoot() {
     import -window root "$OUT/$1.png" 2>/dev/null || true
   fi
 }
-# A screenshot that is evidence of the desktop must show painted content. A
+# A screenshot that is evidence of a surface must show painted content. A
 # window that has not painted yet is one colour, so wait for more than one.
+# With a window id as $2 only that window is captured; without it the whole
+# root window is captured (used for the desktop itself).
 shoot_painted() {
   command -v import >/dev/null || { echo "smoke: screenshot $1 was NOT_RUN (import is not installed)"; return 0; }
-  local colours tries
+  local colours tries target=root
+  [ -n "${2:-}" ] && target="$2"
   for tries in $(seq 1 40); do
-    import -window root "$OUT/$1.png" 2>/dev/null || true
+    import -window "$target" "$OUT/$1.png" 2>/dev/null || true
     colours="$(identify -format '%k' "$OUT/$1.png" 2>/dev/null || echo 0)"
     [ "${colours:-0}" -gt 1 ] && return 0
     sleep 0.2
@@ -144,14 +147,15 @@ else
 fi
 
 # Open the File menu on the desktop menu bar and make sure the shell survives.
-# The File menu must visibly open: the top-left region changes from its state
-# before the click. Without this the step could pass with no menu at all.
+# The File menu must visibly open: the region under the menu bar (26 px high,
+# so the menu-bar title that the click highlights is excluded) changes from its
+# state before the click. Without this the step could pass with no menu at all.
 if command -v import >/dev/null && command -v compare >/dev/null; then
-  import -window root -crop 320x220+0+0 +repage "$OUT/file-menu-before.png" 2>/dev/null
+  import -window root -crop 320x194+0+26 +repage "$OUT/file-menu-before.png" 2>/dev/null
   xdotool mousemove 72 12 click 1
   changed=0
   for _ in $(seq 1 25); do
-    import -window root -crop 320x220+0+0 +repage "$OUT/file-menu-open.png" 2>/dev/null
+    import -window root -crop 320x194+0+26 +repage "$OUT/file-menu-open.png" 2>/dev/null
     changed="$(compare -metric AE "$OUT/file-menu-before.png" "$OUT/file-menu-open.png" null: 2>&1 || true)"
     case "$changed" in ''|*[!0-9]*) changed=0 ;; esac
     [ "$changed" -gt 0 ] && break
@@ -183,7 +187,7 @@ done
 timeout 10 xdotool windowactivate --sync "$CALC_WINDOW" 2>/dev/null || xdotool windowfocus "$CALC_WINDOW"
 xdotool type --window "$CALC_WINDOW" '7*6='
 sleep 0.5
-shoot_painted calculator
+shoot_painted calculator "$CALC_WINDOW"
 # The Dock follows the window list, so it now has a tile for Calculator.
 DOCK_WINDOW="$(xdotool search --name '^SLOPOS Dock$' | head -1)"
 DOCK_WIDTH="$(xdotool getwindowgeometry "$DOCK_WINDOW" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')"

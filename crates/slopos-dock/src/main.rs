@@ -68,6 +68,12 @@ fn install_reload_signal() -> Option<File> {
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
         return None;
     }
+    // SAFETY: fcntl(2) on a descriptor we just created. Non-blocking, so a full
+    // pipe makes the handler drop the byte instead of blocking the signal.
+    unsafe {
+        let flags = libc::fcntl(fds[1], libc::F_GETFL);
+        libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
     RELOAD_PIPE.store(fds[1], Ordering::SeqCst);
     // SAFETY: the handler only touches atomics and write(2).
     unsafe {
@@ -404,6 +410,11 @@ impl Dock {
         }
         let effect = self.auto.set_enabled(on);
         self.apply(effect, control);
+        // An open menu shows the checkbox it was opened with; update it too.
+        if self.menu.is_open() {
+            self.menu.items =
+                vec![MenuItem::new("Automatically Hide and Show the Dock").checked(on)];
+        }
         control.request_redraw();
     }
 
@@ -1263,6 +1274,16 @@ fn paint_placeholder_icon(surface: &RasterSurface, x: i32, y: i32, name: &str, f
     );
 }
 
+/// Whether a `/proc/<pid>/status` text says the process catches SIGUSR1: the
+/// `SigCgt` mask (hex) has bit 9 set, since SIGUSR1 is signal 10.
+fn catches_sigusr1(status: &str) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+        .is_some_and(|mask| mask & (1 << (libc::SIGUSR1 - 1)) != 0)
+}
+
 /// Send SIGUSR1 to every other process named `slopos-dock` for this user, so
 /// each running Dock re-reads the saved auto-hide value. The CLI is itself a
 /// `slopos-dock` process, so its own PID is skipped. Returns how many were
@@ -1285,12 +1306,19 @@ fn signal_running_docks() -> usize {
             continue;
         }
         let comm = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
-        if comm.trim_end() == "slopos-dock" {
-            // SAFETY: kill(2) with a valid signal number; a failure (e.g. another
-            // user's process) is simply not counted.
-            if unsafe { libc::kill(pid, libc::SIGUSR1) } == 0 {
-                signalled += 1;
-            }
+        if comm.trim_end() != "slopos-dock" {
+            continue;
+        }
+        // Only a Dock that has installed the handler can take the signal. The
+        // default action for SIGUSR1 would end a Dock that is still starting.
+        let status = std::fs::read_to_string(entry.path().join("status")).unwrap_or_default();
+        if !catches_sigusr1(&status) {
+            continue;
+        }
+        // SAFETY: kill(2) with a valid signal number; a failure (e.g. another
+        // user's process) is simply not counted.
+        if unsafe { libc::kill(pid, libc::SIGUSR1) } == 0 {
+            signalled += 1;
         }
     }
     signalled
@@ -1325,8 +1353,10 @@ fn main() {
             std::process::exit(1);
         }
         let signalled = signal_running_docks();
+        // The Docks apply the value asynchronously, and the CLI gets no
+        // acknowledgement, so this reports what was sent, not what was applied.
         println!(
-            "slopos-dock: auto-hide {}; {signalled} running Dock(s) applied it",
+            "slopos-dock: auto-hide {}; saved, and {signalled} running Dock(s) notified",
             if on { "on" } else { "off" }
         );
         return;
@@ -1511,6 +1541,36 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, node)| node.label() == Some(AUTO_HIDE)));
+    }
+
+    #[test]
+    fn a_running_dock_with_an_open_menu_shows_the_applied_value() {
+        let mut dock = dock(vec![app("a")], Vec::new());
+        let mut control = Control::default();
+        dock.open_menu(40, &mut control);
+        assert!(
+            !dock.menu.items[0].checked,
+            "menu opened with auto-hide off"
+        );
+        dock.apply_saved_autohide(true, &mut control);
+        assert!(
+            dock.menu.items[0].checked,
+            "the open menu follows the saved value"
+        );
+    }
+
+    #[test]
+    fn only_a_process_that_catches_sigusr1_is_signalled() {
+        // SigCgt bit 9 is SIGUSR1 (signal 10).
+        assert!(catches_sigusr1(
+            "Name:\tslopos-dock\nSigCgt:\t0000000000000200\n"
+        ));
+        assert!(!catches_sigusr1("SigCgt:\t0000000000000000\n"));
+        assert!(
+            !catches_sigusr1("SigCgt:\t0000000000000100\n"),
+            "SIGUSR2 alone is not enough"
+        );
+        assert!(!catches_sigusr1("Name:\tno mask here\n"));
     }
 
     #[test]
