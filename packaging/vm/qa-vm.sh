@@ -175,6 +175,132 @@ SETTINGS_PID=""
 CATALOGUE_PID=""
 trap - EXIT
 
+step "installer purge and installed launchers"
+# Calamares is the installer used only from live media. An installed system must
+# not keep it, its branding, or a desktop entry that would start it again.
+! command -v calamares >/dev/null 2>&1 || fail "Calamares installer binary is still installed"
+for leftover in /etc/calamares /usr/share/calamares /usr/share/applications/calamares.desktop; do
+  ! test -e "$leftover" || fail "installer leftover remains: $leftover"
+done
+for entry_dir in /usr/share/applications /usr/local/share/applications "$HOME/Desktop"; do
+  if [[ -d "$entry_dir" ]] && grep -Rqi '^Name=Install SLOPOS' "$entry_dir" 2>/dev/null; then
+    fail "an installer launcher remains in $entry_dir"
+  fi
+done
+echo "INSTALLER_PURGE_STATUS_0"
+
+# Every process started below is recorded here and stopped before the evidence
+# screenshot, so these checks never leave windows on the captured desktop.
+integration_pids=()
+stop_integration_app() {
+  local pid="$1"
+  [[ -n "$pid" ]] || return 0
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  sleep 0.3
+  kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+stop_all_integration_apps() {
+  for pid in ${integration_pids[@]+"${integration_pids[@]}"}; do
+    stop_integration_app "$pid"
+  done
+  integration_pids=()
+}
+trap stop_all_integration_apps EXIT
+
+# Wait for a visible window owned by the given PID (slopos-ui sets _NET_WM_PID).
+wait_for_pid_window() {
+  local pid="$1" window=""
+  for _ in $(seq 1 50); do
+    window="$(xdotool search --onlyvisible --pid "$pid" 2>/dev/null | head -1 || true)"
+    [[ -n "$window" ]] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  printf '%s\n' "$window"
+}
+
+step "plain-text default opens the native Text Editor"
+mimeapps=/usr/local/share/slopos-i/mimeapps.list
+grep -Fqx 'text/plain=slopos-text-editor.desktop' "$mimeapps" ||
+  fail "text/plain is not routed to the native Text Editor in $mimeapps"
+if command -v xdg-mime >/dev/null 2>&1; then
+  # Query with the session's own XDG search path (see scripts/start-slopos-i):
+  # SSH sessions do not inherit it, so the installed MIME file would be missed.
+  editor_default="$(XDG_DATA_DIRS="/usr/local/share:/usr/share" \
+    XDG_CONFIG_DIRS="/usr/local/share/slopos-i:/etc/xdg" \
+    xdg-mime query default text/plain 2>/dev/null || true)"
+  [[ "$editor_default" == slopos-text-editor.desktop ]] ||
+    fail "xdg-mime reports text/plain default as '${editor_default:-none}'"
+fi
+editor_file="$QA/editor-role.txt"
+printf '%s\n' 'SLOPOS editor role check' >"$editor_file"
+setsid slopos-text-editor "$editor_file" >"$QA/editor-role.log" 2>&1 &
+editor_pid=$!
+integration_pids=("$editor_pid")
+[[ -n "$(wait_for_pid_window "$editor_pid")" ]] ||
+  fail "Text Editor did not open a window for $editor_file (see $QA/editor-role.log)"
+stop_integration_app "$editor_pid"
+integration_pids=()
+echo "EDITOR_ROLE_STATUS_0"
+
+step "desktop launchers open a window"
+launched_count=0
+for desktop in /usr/local/share/applications/slopos-*.desktop /usr/share/applications/slopos-*.desktop; do
+  test -f "$desktop" || continue
+  name="$(basename "$desktop" .desktop)"
+  # The session entry starts the session itself, and the browser entry needs
+  # a network-facing wrapper; neither is a plain launcher check.
+  case "$name" in slopos-i|slopos-browser) continue ;; esac
+  grep -Fqx 'Terminal=false' "$desktop" || continue
+  exec_line="$(sed -n 's/^Exec=//p' "$desktop" | head -1)"
+  [[ -n "$exec_line" ]] || fail "$name has no Exec line"
+  # Split the Exec line without eval and drop field codes (%f, %U, ...),
+  # which is what a menu click does when no file is supplied.
+  read -ra raw_argv <<<"$exec_line"
+  argv=()
+  for token in "${raw_argv[@]}"; do
+    case "$token" in
+      %[fFuUdDnNickvm]) ;;
+      *) argv+=("$token") ;;
+    esac
+  done
+  [[ ${#argv[@]} -gt 0 ]] || fail "$name Exec line has no program"
+  command -v "${argv[0]}" >/dev/null 2>&1 || fail "$name launcher binary is missing: ${argv[0]}"
+  setsid "${argv[@]}" >"$QA/launch-$name.log" 2>&1 &
+  app_pid=$!
+  integration_pids=("$app_pid")
+  [[ -n "$(wait_for_pid_window "$app_pid")" ]] ||
+    fail "$name did not open a visible window from its launcher (see $QA/launch-$name.log)"
+  stop_integration_app "$app_pid"
+  integration_pids=()
+  launched_count=$((launched_count + 1))
+  echo "LAUNCHER_OK $name"
+done
+test "$launched_count" -gt 0 || fail "no slopos launcher was found under the application directories"
+echo "LAUNCHER_STATUS_0=${launched_count}"
+
+step "Lock Screen starts and covers the display"
+command -v slopos-lock >/dev/null 2>&1 || fail "slopos-lock is not installed"
+test -s /etc/pam.d/slopos-lock || fail "PAM service /etc/pam.d/slopos-lock is missing"
+slopos-lock >"$QA/lock.log" 2>&1 &
+lock_pid=$!
+integration_pids=("$lock_pid")
+sleep 3
+kill -0 "$lock_pid" 2>/dev/null || fail "slopos-lock exited within 3 seconds (see $QA/lock.log)"
+lock_window="$(xdotool search --onlyvisible --pid "$lock_pid" 2>/dev/null | head -1 || true)"
+[[ -n "$lock_window" ]] || fail "slopos-lock shows no visible window"
+lock_geometry="$(xdotool getwindowgeometry --shell "$lock_window")"
+grep -qx "WIDTH=$screen_width" <<<"$lock_geometry" &&
+  grep -qx "HEIGHT=$screen_height" <<<"$lock_geometry" ||
+  fail "lock window does not cover the ${screen_width}x${screen_height} display"
+stop_integration_app "$lock_pid"
+integration_pids=()
+echo "LOCK_SCREEN_STATUS_0"
+
+stop_all_integration_apps
+trap - EXIT
+
 step "installed configuration recovery"
 recovery_backup="$QA/recovery-backup"
 rm -rf "$recovery_backup"
