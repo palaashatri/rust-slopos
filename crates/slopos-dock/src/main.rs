@@ -36,7 +36,49 @@ use slopos_ui::image::Image;
 use slopos_ui::platform::{self, App, Control, Edge, WindowKind, WindowOptions};
 use slopos_ui::render::RasterSurface;
 use slopos_ui::text::{measure, Font};
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::io::FromRawFd;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::thread;
 use windows::Snapshot;
+
+/// Set by SIGUSR1, which `slopos-dock --autohide` sends to a running Dock after
+/// it saves the preference. The Dock re-reads the saved value when it wakes.
+static RELOAD_AUTOHIDE: AtomicBool = AtomicBool::new(false);
+/// Write end of the self-pipe that turns the signal into a platform wake-up.
+static RELOAD_PIPE: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn on_reload_signal(_signal: libc::c_int) {
+    RELOAD_AUTOHIDE.store(true, Ordering::SeqCst);
+    let fd = RELOAD_PIPE.load(Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: write(2) is async-signal-safe and the buffer is static.
+        unsafe {
+            libc::write(fd, [1u8].as_ptr().cast(), 1);
+        }
+    }
+}
+
+/// Install the SIGUSR1 handler and return the read end of its pipe, or `None`
+/// when the pipe cannot be made (the Dock then keeps the setting it started with).
+fn install_reload_signal() -> Option<File> {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe(2) fills the two-element array it is given.
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    RELOAD_PIPE.store(fds[1], Ordering::SeqCst);
+    // SAFETY: the handler only touches atomics and write(2).
+    unsafe {
+        libc::signal(
+            libc::SIGUSR1,
+            on_reload_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+        // SAFETY: fds[0] is a fresh descriptor owned by nothing else.
+        Some(File::from_raw_fd(fds[0]))
+    }
+}
 
 const APP_ID: &str = "slopos-dock";
 const ICON: u32 = 40;
@@ -352,6 +394,17 @@ impl Dock {
         control.close_popup(MENU_POPUP);
         let effect = self.auto.hold(false);
         self.apply(effect, control);
+    }
+
+    /// Apply an auto-hide value that was saved by another process. The value is
+    /// already on disk, so this does not write it again.
+    fn apply_saved_autohide(&mut self, on: bool, control: &mut Control) {
+        if on == self.auto.enabled() {
+            return;
+        }
+        let effect = self.auto.set_enabled(on);
+        self.apply(effect, control);
+        control.request_redraw();
     }
 
     fn set_autohide(&mut self, on: bool, control: &mut Control) {
@@ -759,6 +812,10 @@ impl Dock {
     }
 
     fn apply_updates(&mut self, control: &mut Control) {
+        if RELOAD_AUTOHIDE.swap(false, Ordering::SeqCst) {
+            let saved = prefs::autohide();
+            self.apply_saved_autohide(saved, control);
+        }
         if self.collect_thumbs() {
             control.request_redraw();
         }
@@ -1206,6 +1263,39 @@ fn paint_placeholder_icon(surface: &RasterSurface, x: i32, y: i32, name: &str, f
     );
 }
 
+/// Send SIGUSR1 to every other process named `slopos-dock` for this user, so
+/// each running Dock re-reads the saved auto-hide value. The CLI is itself a
+/// `slopos-dock` process, so its own PID is skipped. Returns how many were
+/// signalled. Reads `/proc` once per call; nothing polls.
+fn signal_running_docks() -> usize {
+    let me = std::process::id() as i32;
+    let mut signalled = 0;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let comm = std::fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+        if comm.trim_end() == "slopos-dock" {
+            // SAFETY: kill(2) with a valid signal number; a failure (e.g. another
+            // user's process) is simply not counted.
+            if unsafe { libc::kill(pid, libc::SIGUSR1) } == 0 {
+                signalled += 1;
+            }
+        }
+    }
+    signalled
+}
+
 fn main() {
     if std::env::var_os("RUST_LOG").is_some() {
         let _ = env_logger::try_init();
@@ -1234,8 +1324,9 @@ fn main() {
             eprintln!("slopos-dock: could not save the preference: {error}");
             std::process::exit(1);
         }
+        let signalled = signal_running_docks();
         println!(
-            "slopos-dock: auto-hide {}; a running Dock applies it when it next starts",
+            "slopos-dock: auto-hide {}; {signalled} running Dock(s) applied it",
             if on { "on" } else { "off" }
         );
         return;
@@ -1269,7 +1360,22 @@ fn main() {
             ..Default::default()
         },
     )];
+    let reload_reader = install_reload_signal();
     let result = platform::run(options, dock, move |proxy| {
+        if let Some(mut reader) = reload_reader {
+            let reload_proxy = proxy.clone();
+            let spawned = thread::Builder::new()
+                .name("dock-reload".into())
+                .spawn(move || {
+                    let mut byte = [0u8; 1];
+                    while reader.read(&mut byte).is_ok_and(|n| n > 0) {
+                        reload_proxy.wake();
+                    }
+                });
+            if let Err(error) = spawned {
+                log::warn!("Dock cannot follow auto-hide changes: {error}");
+            }
+        }
         let thumb_proxy = proxy.clone();
         if let Err(error) = thumb_worker.spawn(move || thumb_proxy.wake()) {
             log::warn!("Dock cannot take window previews: {error}");
@@ -1405,6 +1511,31 @@ mod tests {
             .nodes
             .iter()
             .any(|(_, node)| node.label() == Some(AUTO_HIDE)));
+    }
+
+    #[test]
+    fn a_preference_saved_by_another_process_is_applied_at_once() {
+        let mut dock = dock(vec![app("a")], Vec::new());
+        let mut control = Control::default();
+        assert!(
+            !dock.auto.enabled(),
+            "the test Dock starts with auto-hide off"
+        );
+        dock.apply_saved_autohide(true, &mut control);
+        assert!(
+            dock.auto.enabled(),
+            "saved on: the running Dock turns it on"
+        );
+        dock.apply_saved_autohide(true, &mut control);
+        assert!(
+            dock.auto.enabled(),
+            "a repeat of the same value changes nothing"
+        );
+        dock.apply_saved_autohide(false, &mut control);
+        assert!(
+            !dock.auto.enabled(),
+            "saved off: the running Dock turns it off"
+        );
     }
 
     #[test]
