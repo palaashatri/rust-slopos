@@ -41,7 +41,7 @@ use slopos_ui::image::Image;
 use slopos_ui::platform::{self, App, Control, WindowOptions};
 use slopos_ui::primitives::button_plate::ButtonPlateVariant;
 use slopos_ui::render::{RasterSurface, RenderError};
-use slopos_ui::text::{measure, Font};
+use slopos_ui::text::{fit_with_ellipsis, measure, Font};
 use slopos_ui::theme::palette;
 use thumbs::Lookup;
 use trash::TrashItem;
@@ -1858,16 +1858,17 @@ impl FilesApp {
                 }
             }
             let room = rect.width as i32 - 6;
-            let label_w = measure(&row.name, font).width as i32;
-            let label_x = rect.x + 3 + (room - label_w).max(0) / 2;
             let label_area = Rect {
                 x: rect.x + 3,
                 y: rect.y + side + 8,
                 width: room.max(1) as u32,
                 height: 18,
             };
+            let shown = fit_with_ellipsis(&row.name, font, label_area.width as f32);
+            let label_w = measure(&shown, font).width as i32;
+            let label_x = rect.x + 3 + (room - label_w).max(0) / 2;
             surface.with_clip(label_area, || {
-                surface.draw_text(&row.name, label_x, label_area.y + 1, font, ink)
+                surface.draw_text(&shown, label_x, label_area.y + 1, font, ink)
             })
         })
     }
@@ -2738,7 +2739,8 @@ impl FilesApp {
                     } else {
                         colors.ink_secondary
                     };
-                    surface.with_clip(cell, || surface.draw_text(text, left, y, font, ink))?;
+                    let shown = fit_with_ellipsis(text, font, cell.width as f32);
+                    surface.with_clip(cell, || surface.draw_text(&shown, left, y, font, ink))?;
                 }
                 Ok(())
             })?;
