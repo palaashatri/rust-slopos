@@ -1,5 +1,5 @@
 [Default Applications]
-text/plain=org.xfce.mousepad.desktop
+text/plain=slopos-text-editor.desktop
 text/markdown=org.xfce.mousepad.desktop
 application/x-shellscript=org.xfce.mousepad.desktop
 application/pdf=org.pwmt.zathura.desktop
