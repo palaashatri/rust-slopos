@@ -170,8 +170,14 @@ impl AudioClient {
     }
 
     pub async fn connect() -> Result<Self, AudioError> {
-        let client = Self::new();
-        client.run(&["info"]).await?;
+        Self::connect_with(Self::new()).await
+    }
+
+    /// Probes the server with the same JSON form the snapshot uses, so a pactl
+    /// without `--format=json` fails here, where a retry can recover it, rather
+    /// than on the first snapshot of a connection that looked healthy.
+    async fn connect_with(client: Self) -> Result<Self, AudioError> {
+        client.run(&["--format=json", "info"]).await?;
         Ok(client)
     }
 
@@ -801,8 +807,34 @@ struct JsonDevice {
     name: Option<String>,
     description: Option<String>,
     mute: Option<bool>,
-    #[serde(default)]
-    volume: BTreeMap<String, JsonChannel>,
+    #[serde(default, deserialize_with = "ordered_channels")]
+    volume: Vec<(String, JsonChannel)>,
+}
+
+/// Reads a `volume` object as its channels in the order pactl wrote them.
+/// A `BTreeMap` would sort them by name and lose that order.
+fn ordered_channels<'de, D>(deserializer: D) -> Result<Vec<(String, JsonChannel)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Channels;
+    impl<'de> serde::de::Visitor<'de> for Channels {
+        type Value = Vec<(String, JsonChannel)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map of channel volumes")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut channels = Vec::new();
+            while let Some(entry) = map.next_entry::<String, JsonChannel>()? {
+                channels.push(entry);
+            }
+            Ok(channels)
+        }
+    }
+    deserializer.deserialize_map(Channels)
 }
 
 fn parse_devices(output: &str, direction: AudioDirection) -> Result<Vec<AudioDevice>, AudioError> {
@@ -834,15 +866,15 @@ fn parse_devices(output: &str, direction: AudioDirection) -> Result<Vec<AudioDev
 }
 
 /// Every channel's volume in thousandths of a percent, in pactl's order.
-fn channel_volumes(channels: &BTreeMap<String, JsonChannel>) -> Result<Vec<u32>, AudioError> {
+fn channel_volumes(channels: &[(String, JsonChannel)]) -> Result<Vec<u32>, AudioError> {
     if channels.is_empty() {
         return Err(AudioError::InvalidOutput(
             "device has no volume channels".into(),
         ));
     }
     channels
-        .values()
-        .map(|channel| parse_millipercent(&channel.value_percent))
+        .iter()
+        .map(|(_, channel)| parse_millipercent(&channel.value_percent))
         .collect()
 }
 
@@ -852,8 +884,8 @@ struct JsonStream {
     index: u32,
     sink: Option<u32>,
     mute: Option<bool>,
-    #[serde(default)]
-    volume: BTreeMap<String, JsonChannel>,
+    #[serde(default, deserialize_with = "ordered_channels")]
+    volume: Vec<(String, JsonChannel)>,
     #[serde(default)]
     properties: BTreeMap<String, serde_json::Value>,
 }
@@ -1533,6 +1565,34 @@ case "$1" in set-*|move-*) printf "Event 'change' on sink #1\n" >> "$root/event_
             client.set_output_volume("sink.two", 42).await,
             Err(AudioError::DeviceUnavailable(name)) if name == "sink.two"
         ));
+    }
+
+    #[tokio::test]
+    async fn connect_fails_when_pactl_cannot_print_json() {
+        // A pactl that accepts plain `info` but not `--format=json` must not
+        // connect: the first snapshot would fail on a connection that looked fine.
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("pactl");
+        write_script(
+            &executable,
+            "#!/bin/sh\nif [ \"${1:-}\" = --format=json ]; then echo 'unknown option' >&2; exit 2; fi\nexit 0\n",
+        );
+        let client = AudioClient {
+            executable,
+            revision: Arc::new(AtomicU64::new(0)),
+            mutation_lock: Arc::new(Mutex::new(())),
+        };
+        assert!(AudioClient::connect_with(client).await.is_err());
+    }
+
+    #[test]
+    fn channels_keep_the_order_pactl_wrote_them() {
+        // Non-alphabetical names with unequal levels: sorted order would give 50, 100.
+        let json = r#"[{"index":1,"name":"sink.one","description":"d","mute":false,
+            "volume":{"front-right":{"value":32768,"value_percent":"50%"},
+                      "front-left":{"value":65536,"value_percent":"100%"}}}]"#;
+        let devices = parse_devices(json, AudioDirection::Output).unwrap();
+        assert_eq!(devices[0].volume_millipercent, vec![50_000, 100_000]);
     }
 
     #[tokio::test]
