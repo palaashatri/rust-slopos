@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
     process::Stdio,
@@ -177,15 +178,15 @@ impl AudioClient {
     pub async fn snapshot(&self) -> Result<AudioSnapshot, AudioError> {
         let result = timeout(MUTATION_TIMEOUT, async {
             let (sinks, sources, info, streams) = tokio::try_join!(
-                self.run(&["list", "sinks"]),
-                self.run(&["list", "sources"]),
-                self.run(&["info"]),
-                self.run(&["list", "sink-inputs"]),
+                self.run(&["--format=json", "list", "sinks"]),
+                self.run(&["--format=json", "list", "sources"]),
+                self.run(&["--format=json", "info"]),
+                self.run(&["--format=json", "list", "sink-inputs"]),
             )?;
             let streams = parse_streams(&streams)?;
             let (default_output, default_input) = parse_defaults(&info)?;
-            let mut outputs = parse_devices(&sinks, "Sink", AudioDirection::Output)?;
-            let mut inputs = parse_devices(&sources, "Source", AudioDirection::Input)?;
+            let mut outputs = parse_devices(&sinks, AudioDirection::Output)?;
+            let mut inputs = parse_devices(&sources, AudioDirection::Input)?;
             inputs.retain(|device| !device.name.ends_with(".monitor"));
             for device in &mut outputs {
                 device.is_default = default_output.as_deref() == Some(&device.name);
@@ -756,26 +757,29 @@ fn map_command_error(error: String) -> AudioError {
     }
 }
 
+/// The longest text kept from a server property, in characters.
+const PROPERTY_LIMIT: usize = 120;
+
+/// `pactl --format=json info`. A key that is absent is an error; an empty
+/// value means no default device.
+#[derive(serde::Deserialize)]
+struct JsonInfo {
+    default_sink_name: Option<String>,
+    default_source_name: Option<String>,
+}
+
 fn parse_defaults(info: &str) -> Result<(Option<String>, Option<String>), AudioError> {
-    let mut output = None;
-    let mut input = None;
-    let mut has_output = false;
-    let mut has_input = false;
-    for line in info.lines() {
-        if let Some(value) = line.trim().strip_prefix("Default Sink:") {
-            has_output = true;
-            output = nonempty(value);
-        } else if let Some(value) = line.trim().strip_prefix("Default Source:") {
-            has_input = true;
-            input = nonempty(value);
-        }
-    }
-    if !has_output || !has_input {
+    let info: JsonInfo = serde_json::from_str(info).map_err(invalid_json)?;
+    let (Some(output), Some(input)) = (info.default_sink_name, info.default_source_name) else {
         return Err(AudioError::InvalidOutput(
             "Pactl info omitted default device fields".to_owned(),
         ));
-    }
-    Ok((output, input))
+    };
+    Ok((nonempty(&output), nonempty(&input)))
+}
+
+fn invalid_json(error: serde_json::Error) -> AudioError {
+    AudioError::InvalidOutput(format!("pactl printed invalid JSON: {error}"))
 }
 
 fn nonempty(value: &str) -> Option<String> {
@@ -783,216 +787,116 @@ fn nonempty(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-fn parse_devices(
-    output: &str,
-    header: &str,
-    direction: AudioDirection,
-) -> Result<Vec<AudioDevice>, AudioError> {
-    let mut devices = Vec::new();
-    let mut current = None;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if let Some(index) = trimmed
-            .strip_prefix(header)
-            .and_then(|value| value.strip_prefix(" #"))
-        {
-            if let Some(device) = current.take() {
-                devices.push(finish_device(device, direction)?);
-            }
-            let index = index
-                .split_whitespace()
-                .next()
-                .ok_or_else(|| AudioError::InvalidOutput("missing device index".into()))?
-                .parse()
-                .map_err(|error| {
-                    AudioError::InvalidOutput(format!("invalid device index: {error}"))
-                })?;
-            current = Some(PartialDevice {
-                index,
-                name: None,
-                description: None,
-                muted: None,
-                volume_millipercent: None,
-            });
-            continue;
-        }
-        let Some(device) = current.as_mut() else {
-            continue;
-        };
-        if let Some(value) = trimmed.strip_prefix("Name:") {
-            device.name = nonempty(value);
-        } else if let Some(value) = trimmed.strip_prefix("Description:") {
-            device.description = nonempty(value);
-        } else if let Some(value) = trimmed.strip_prefix("Mute:") {
-            device.muted = Some(match value.trim() {
-                "yes" => true,
-                "no" => false,
-                other => {
-                    return Err(AudioError::InvalidOutput(format!(
-                        "invalid mute value: {other}"
-                    )))
-                }
-            });
-        } else if let Some(value) = trimmed.strip_prefix("Volume:") {
-            device.volume_millipercent = Some(parse_volumes(value)?);
-        }
-    }
-    if let Some(device) = current {
-        devices.push(finish_device(device, direction)?);
-    }
-    if direction == AudioDirection::Input {
-        devices.retain(|device| !device.name.ends_with(".monitor"));
-    }
-    Ok(devices)
+/// One channel of a `volume` object. `value_percent` is pactl's own text,
+/// such as `"100%"` or `"50.00%"`.
+#[derive(serde::Deserialize)]
+struct JsonChannel {
+    value_percent: String,
 }
 
-/// `pactl list sink-inputs`: one block per application stream.
-fn parse_streams(output: &str) -> Result<Vec<AudioStream>, AudioError> {
-    let mut streams = Vec::new();
-    let mut current: Option<PartialStream> = None;
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if let Some(index) = trimmed.strip_prefix("Sink Input #") {
-            if let Some(stream) = current.take() {
-                streams.push(stream.finish()?);
-            }
-            let index = index.trim().parse().map_err(|error| {
-                AudioError::InvalidOutput(format!("invalid stream index: {error}"))
-            })?;
-            current = Some(PartialStream {
-                index,
-                ..PartialStream::default()
-            });
-            continue;
-        }
-        let Some(stream) = current.as_mut() else {
-            continue;
-        };
-        if let Some(value) = trimmed.strip_prefix("Sink:") {
-            stream.output = value.trim().parse().ok();
-        } else if let Some(value) = trimmed.strip_prefix("Mute:") {
-            stream.muted = match value.trim() {
-                "yes" => Some(true),
-                "no" => Some(false),
-                other => {
-                    return Err(AudioError::InvalidOutput(format!(
-                        "invalid mute value: {other}"
-                    )))
-                }
-            };
-        } else if let Some(value) = trimmed.strip_prefix("Volume:") {
-            stream.volume_millipercent = Some(parse_volumes(value)?);
-        } else if let Some(value) = property(trimmed, "application.name") {
-            stream.application = Some(value);
-        } else if let Some(value) = property(trimmed, "application.process.binary") {
-            stream.binary = Some(value);
-        } else if let Some(value) = property(trimmed, "media.name") {
-            stream.media = Some(value);
-        }
-    }
-    if let Some(stream) = current {
-        streams.push(stream.finish()?);
-    }
-    Ok(streams)
-}
-
-#[derive(Default)]
-struct PartialStream {
-    index: u32,
-    output: Option<u32>,
-    muted: Option<bool>,
-    volume_millipercent: Option<Vec<u32>>,
-    application: Option<String>,
-    binary: Option<String>,
-    media: Option<String>,
-}
-
-impl PartialStream {
-    fn finish(self) -> Result<AudioStream, AudioError> {
-        Ok(AudioStream {
-            index: self.index,
-            application: self
-                .application
-                .or(self.binary)
-                .unwrap_or_else(|| format!("Stream {}", self.index)),
-            media: self.media,
-            output: self
-                .output
-                .ok_or_else(|| AudioError::InvalidOutput("stream omitted its sink".into()))?,
-            muted: self
-                .muted
-                .ok_or_else(|| AudioError::InvalidOutput("stream omitted mute state".into()))?,
-            volume_millipercent: self
-                .volume_millipercent
-                .ok_or_else(|| AudioError::InvalidOutput("stream omitted volume".into()))?,
-        })
-    }
-}
-
-/// `key = "value"` from a property list, bounded and non-empty.
-fn property(line: &str, key: &str) -> Option<String> {
-    let value = line
-        .strip_prefix(key)?
-        .trim_start()
-        .strip_prefix('=')?
-        .trim();
-    let value = value.strip_prefix('"')?.strip_suffix('"')?;
-    (!value.is_empty()).then(|| value.chars().take(120).collect())
-}
-
-struct PartialDevice {
+/// One entry of `pactl --format=json list sinks` or `list sources`.
+#[derive(serde::Deserialize)]
+struct JsonDevice {
     index: u32,
     name: Option<String>,
     description: Option<String>,
-    muted: Option<bool>,
-    volume_millipercent: Option<Vec<u32>>,
+    mute: Option<bool>,
+    #[serde(default)]
+    volume: BTreeMap<String, JsonChannel>,
 }
 
-fn finish_device(
-    device: PartialDevice,
-    direction: AudioDirection,
-) -> Result<AudioDevice, AudioError> {
-    Ok(AudioDevice {
-        index: device.index,
-        name: device
+fn parse_devices(output: &str, direction: AudioDirection) -> Result<Vec<AudioDevice>, AudioError> {
+    let devices: Vec<JsonDevice> = serde_json::from_str(output).map_err(invalid_json)?;
+    let mut result = Vec::with_capacity(devices.len());
+    for device in devices {
+        let name = device
             .name
-            .ok_or_else(|| AudioError::InvalidOutput("device omitted name".into()))?,
-        description: device.description,
-        direction,
-        muted: device
-            .muted
-            .ok_or_else(|| AudioError::InvalidOutput("device omitted mute state".into()))?,
-        volume_millipercent: device
-            .volume_millipercent
-            .ok_or_else(|| AudioError::InvalidOutput("device omitted volume".into()))?,
-        is_default: false,
-    })
+            .as_deref()
+            .and_then(nonempty)
+            .ok_or_else(|| AudioError::InvalidOutput("device omitted name".into()))?;
+        if direction == AudioDirection::Input && name.ends_with(".monitor") {
+            continue;
+        }
+        let muted = device
+            .mute
+            .ok_or_else(|| AudioError::InvalidOutput("device omitted mute state".into()))?;
+        result.push(AudioDevice {
+            index: device.index,
+            name,
+            description: device.description.as_deref().and_then(nonempty),
+            direction,
+            muted,
+            volume_millipercent: channel_volumes(&device.volume)?,
+            is_default: false,
+        });
+    }
+    Ok(result)
 }
 
-fn parse_volumes(value: &str) -> Result<Vec<u32>, AudioError> {
-    let volumes = value
-        .split(',')
-        .map(|channel| {
-            let percent = channel
-                .split('/')
-                .nth(1)
-                .ok_or_else(|| AudioError::InvalidOutput("malformed channel volume".into()))?
-                .trim()
-                .strip_suffix('%')
-                .ok_or_else(|| AudioError::InvalidOutput("volume omitted percent".into()))?;
-            parse_millipercent(percent)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if volumes.is_empty() {
+/// Every channel's volume in thousandths of a percent, in pactl's order.
+fn channel_volumes(channels: &BTreeMap<String, JsonChannel>) -> Result<Vec<u32>, AudioError> {
+    if channels.is_empty() {
         return Err(AudioError::InvalidOutput(
             "device has no volume channels".into(),
         ));
     }
-    Ok(volumes)
+    channels
+        .values()
+        .map(|channel| parse_millipercent(&channel.value_percent))
+        .collect()
+}
+
+/// One entry of `pactl --format=json list sink-inputs`: an application stream.
+#[derive(serde::Deserialize)]
+struct JsonStream {
+    index: u32,
+    sink: Option<u32>,
+    mute: Option<bool>,
+    #[serde(default)]
+    volume: BTreeMap<String, JsonChannel>,
+    #[serde(default)]
+    properties: BTreeMap<String, serde_json::Value>,
+}
+
+fn parse_streams(output: &str) -> Result<Vec<AudioStream>, AudioError> {
+    let streams: Vec<JsonStream> = serde_json::from_str(output).map_err(invalid_json)?;
+    streams
+        .into_iter()
+        .map(|stream| {
+            let property = |key: &str| {
+                stream
+                    .properties
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|value| {
+                        nonempty(value).map(|v| v.chars().take(PROPERTY_LIMIT).collect())
+                    })
+            };
+            let application = property("application.name")
+                .or_else(|| property("application.process.binary"))
+                .unwrap_or_else(|| format!("Stream {}", stream.index));
+            Ok(AudioStream {
+                index: stream.index,
+                application,
+                media: property("media.name"),
+                output: stream
+                    .sink
+                    .ok_or_else(|| AudioError::InvalidOutput("stream omitted its sink".into()))?,
+                muted: stream
+                    .mute
+                    .ok_or_else(|| AudioError::InvalidOutput("stream omitted mute state".into()))?,
+                volume_millipercent: channel_volumes(&stream.volume)?,
+            })
+        })
+        .collect()
 }
 
 fn parse_millipercent(value: &str) -> Result<u32, AudioError> {
-    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let percent = value
+        .trim()
+        .strip_suffix('%')
+        .ok_or_else(|| AudioError::InvalidOutput("volume omitted percent".into()))?;
+    let (whole, fraction) = percent.split_once('.').unwrap_or((percent, ""));
     let whole = whole
         .parse::<u32>()
         .map_err(|error| AudioError::InvalidOutput(format!("invalid volume: {error}")))?;
@@ -1138,6 +1042,7 @@ root=${0%/*}
 if [ -f "$root/server_down" ]; then printf 'Connection refused\n' >&2; exit 1; fi
 waiter=0
 if [ "${1:-}" = --client-name=slopos-audio-wait ]; then shift; waiter=1; fi
+if [ "${1:-}" = --format=json ]; then shift; fi
 case "$1" in
   set-*|move-*)
     [ ! -f "$root/writes_fail" ] || { printf 'Failure: Access denied\n' >&2; exit 1; }
@@ -1145,29 +1050,35 @@ case "$1" in
 esac
         case "$1" in
   info)
-    printf 'Server Name: PulseAudio (on PipeWire)\nDefault Sink: %s\nDefault Source: %s\n' "$(cat "$root/default_output")" "$(cat "$root/default_input")"
+    printf '{"server_name":"fixture","default_sink_name":"%s","default_source_name":"%s"}\n' "$(cat "$root/default_output")" "$(cat "$root/default_input")"
     ;;
   list)
     if [ "$2" = sink-inputs ]; then
-      printf 'Sink Input #42\n\tDriver: protocol-native.c\n\tSink: %s\n\tMute: %s\n\tVolume: front-left: 65536 / %s%% / 0 dB, front-right: 65536 / %s%% / 0 dB\n\tProperties:\n\t\tmedia.name = "Playback"\n\t\tapplication.name = "Fixture Player"\n\t\tapplication.process.binary = "fixture"\n' "$(cat "$root/stream_sink")" "$(cat "$root/stream_mute")" "$(cat "$root/stream_volume")" "$(cat "$root/stream_volume")"
+      mute=false; [ "$(cat "$root/stream_mute")" = yes ] && mute=true
+      printf '[{"index":42,"sink":%s,"mute":%s,"volume":{"front-left":{"value":65536,"value_percent":"%s%%"},"front-right":{"value":65536,"value_percent":"%s%%"}},"properties":{"media.name":"Playback","application.name":"Fixture Player","application.process.binary":"fixture"}}]\n' "$(cat "$root/stream_sink")" "$mute" "$(cat "$root/stream_volume")" "$(cat "$root/stream_volume")"
     elif [ "$2" = sinks ]; then
+      sep=
+      printf '['
       for index in 1 2 3 4; do
         case "$index" in 1) name=sink.one ;; 2) name=sink.two ;; 3) name=sink.denied ;; *) name=sink.failed ;; esac
         [ "$name" != sink.two ] || [ "$(cat "$root/remove_sink_two")" != 2 ] || continue
         volume=$(cat "$root/output_volume")
-        mute=$(cat "$root/output_mute")
-        [ "$mute" = 1 ] && mute=yes || mute=no
-        printf 'Sink #%s\n\tName: %s\n\tDescription: Fixture output %s\n\tMute: %s\n\tVolume: front-left: 65536 / %s%% / 0 dB, front-right: 65536 / %s%% / 0 dB\n' "$index" "$name" "$index" "$mute" "$volume" "$volume"
+        mute=false
+        [ "$(cat "$root/output_mute")" = 1 ] && mute=true
+        printf '%s{"index":%s,"name":"%s","description":"Fixture output %s","mute":%s,"volume":{"front-left":{"value":65536,"value_percent":"%s%%"},"front-right":{"value":65536,"value_percent":"%s%%"}}}' "$sep" "$index" "$name" "$index" "$mute" "$volume" "$volume"
+        sep=,
       done
+      printf ']\n'
     else
-      printf 'Source #0\n\tName: sink.one.monitor\n\tMute: no\n\tVolume: mono: 65536 / 100%% / 0 dB\n'
+      volume=$(cat "$root/input_volume")
+      mute=false
+      [ "$(cat "$root/input_mute")" = 1 ] && mute=true
+      printf '[{"index":0,"name":"sink.one.monitor","description":"Monitor","mute":false,"volume":{"mono":{"value":65536,"value_percent":"100%%"}}}'
       for index in 1 2; do
         name="source.$([ "$index" = 1 ] && printf one || printf two)"
-        volume=$(cat "$root/input_volume")
-        mute=$(cat "$root/input_mute")
-        [ "$mute" = 1 ] && mute=yes || mute=no
-        printf 'Source #%s\n\tName: %s\n\tDescription: Fixture input %s\n\tMute: %s\n\tVolume: mono: 65536 / %s%% / 0 dB\n' "$index" "$name" "$index" "$mute" "$volume"
+        printf ',{"index":%s,"name":"%s","description":"Fixture input %s","mute":%s,"volume":{"mono":{"value":65536,"value_percent":"%s%%"}}}' "$index" "$name" "$index" "$mute" "$volume"
       done
+      printf ']\n'
     fi
     ;;
   set-sink-volume)
@@ -1225,46 +1136,54 @@ case "$1" in set-*|move-*) printf "Event 'change' on sink #1\n" >> "$root/event_
 
     #[test]
     fn sink_and_source_output_preserves_device_identity_state_and_channels() {
-        let sinks = "Sink #3\n\tName: alsa_output.usb-test\n\tDescription: USB Speakers\n\tMute: no\n\tVolume: front-left: 32768 / 50.00% / -18.06 dB, front-right: 65536 / 100% / 0.00 dB\n";
-        let sources = "Source #4\n\tName: alsa_input.usb-test\n\tDescription: USB Microphone\n\tMute: yes\n\tVolume: mono: 49152 / 75% / -7.50 dB\n";
-        let outputs = parse_devices(sinks, "Sink", AudioDirection::Output).unwrap();
-        let inputs = parse_devices(sources, "Source", AudioDirection::Input).unwrap();
+        let sinks = r#"[{"index":3,"name":"alsa_output.usb-test","description":"USB Speakers","mute":false,"volume":{"front-left":{"value":32768,"value_percent":"50.00%","db":"-18.06 dB"},"front-right":{"value":65536,"value_percent":"100%","db":"0.00 dB"}}}]"#;
+        let sources = r#"[{"index":4,"name":"alsa_input.usb-test","description":"USB Microphone","mute":true,"volume":{"mono":{"value":49152,"value_percent":"75%","db":"-7.50 dB"}}}]"#;
+        let outputs = parse_devices(sinks, AudioDirection::Output).unwrap();
+        let inputs = parse_devices(sources, AudioDirection::Input).unwrap();
         assert_eq!(outputs[0].name, "alsa_output.usb-test");
         assert_eq!(outputs[0].volume_millipercent, [50_000, 100_000]);
         assert!(!outputs[0].muted);
         assert_eq!(inputs[0].volume_millipercent, [75_000]);
         assert!(inputs[0].muted);
     }
-
     #[test]
     fn empty_devices_and_missing_default_are_not_replaced_with_fixtures() {
-        assert!(parse_devices("", "Sink", AudioDirection::Output)
+        assert!(parse_devices("[]", AudioDirection::Output)
             .unwrap()
             .is_empty());
         assert_eq!(
-            parse_defaults("Default Sink: \nDefault Source: \n").unwrap(),
+            parse_defaults(r#"{"default_sink_name":"","default_source_name":""}"#).unwrap(),
             (None, None)
         );
-    }
-
-    #[test]
-    fn malformed_device_state_fails_closed() {
-        let malformed =
-            "Sink #1\n\tName: output\n\tMute: maybe\n\tVolume: mono: 65536 / 100% / 0 dB\n";
         assert!(matches!(
-            parse_devices(malformed, "Sink", AudioDirection::Output),
+            parse_defaults(r#"{"default_sink_name":"x"}"#),
             Err(AudioError::InvalidOutput(_))
         ));
     }
-
+    #[test]
+    fn malformed_device_state_fails_closed() {
+        let bad_mute = r#"[{"index":1,"name":"output","mute":"maybe","volume":{"mono":{"value":65536,"value_percent":"100%"}}}]"#;
+        assert!(matches!(
+            parse_devices(bad_mute, AudioDirection::Output),
+            Err(AudioError::InvalidOutput(_))
+        ));
+        let no_percent = r#"[{"index":1,"name":"output","mute":false,"volume":{"mono":{"value":65536,"value_percent":"100"}}}]"#;
+        assert!(matches!(
+            parse_devices(no_percent, AudioDirection::Output),
+            Err(AudioError::InvalidOutput(_))
+        ));
+        assert!(matches!(
+            parse_devices("Sink #1\n\tName: output\n", AudioDirection::Output),
+            Err(AudioError::InvalidOutput(_))
+        ));
+    }
     #[test]
     fn monitor_sources_are_not_reported_as_microphone_inputs() {
-        let sources = "Source #0\n\tName: alsa_output.test.monitor\n\tMute: no\n\tVolume: mono: 65536 / 100% / 0 dB\nSource #1\n\tName: alsa_input.test\n\tMute: no\n\tVolume: mono: 65536 / 100% / 0 dB\n";
-        let inputs = parse_devices(sources, "Source", AudioDirection::Input).unwrap();
+        let sources = r#"[{"index":0,"name":"alsa_output.test.monitor","mute":false,"volume":{"mono":{"value":65536,"value_percent":"100%"}}},{"index":1,"name":"alsa_input.test","mute":false,"volume":{"mono":{"value":65536,"value_percent":"100%"}}}]"#;
+        let inputs = parse_devices(sources, AudioDirection::Input).unwrap();
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].name, "alsa_input.test");
     }
-
     #[test]
     fn availability_preserves_service_and_permission_states() {
         assert_eq!(
@@ -1550,15 +1469,36 @@ case "$1" in set-*|move-*) printf "Event 'change' on sink #1\n" >> "$root/event_
 
     #[test]
     fn stream_blocks_without_names_or_with_bad_fields() {
-        let unnamed = "Sink Input #3\n\tSink: 0\n\tMute: no\n\tVolume: mono: 65536 / 100% / 0 dB\n\tProperties:\n\t\tapplication.process.binary = \"mpv\"\n";
-        assert_eq!(parse_streams(unnamed).unwrap()[0].application, "mpv");
-        let bare = "Sink Input #4\n\tSink: 0\n\tMute: no\n\tVolume: mono: 65536 / 100% / 0 dB\n";
-        assert_eq!(parse_streams(bare).unwrap()[0].application, "Stream 4");
-        assert!(
-            parse_streams("Sink Input #5\n\tMute: no\n\tVolume: mono: 1 / 1% / 0 dB\n").is_err()
+        let channel = r#""volume":{"mono":{"value":65536,"value_percent":"100%"}}"#;
+        let unnamed = format!(
+            r#"[{{"index":3,"sink":0,"mute":false,{channel},"properties":{{"application.process.binary":"mpv"}}}}]"#
         );
+        assert_eq!(parse_streams(&unnamed).unwrap()[0].application, "mpv");
+        let bare = format!(r#"[{{"index":4,"sink":0,"mute":false,{channel}}}]"#);
+        assert_eq!(parse_streams(&bare).unwrap()[0].application, "Stream 4");
+        let no_sink = format!(r#"[{{"index":5,"mute":false,{channel}}}]"#);
+        assert!(parse_streams(&no_sink).is_err());
         assert!(parse_streams("Sink Input #x\n").is_err());
-        assert!(parse_streams("").unwrap().is_empty());
+        assert!(parse_streams("[]").unwrap().is_empty());
+    }
+    /// Records copied from `pactl` 16.1 (PulseAudio) output, not written by
+    /// hand, so the parsers are checked against what a real server prints.
+    #[test]
+    fn parses_records_printed_by_pactl_16() {
+        let sink = r#"[{"index":0,"state":"IDLE","name":"testsink","description":"Null Output","driver":"module-null-sink.c","sample_specification":"s16le 2ch 44100Hz","channel_map":"front-left,front-right","owner_module":0,"mute":false,"volume":{"front-left":{"value":65536,"value_percent":"100%","db":"0.00 dB"},"front-right":{"value":65536,"value_percent":"100%","db":"0.00 dB"}},"balance":0.00,"base_volume":{"value":65536,"value_percent":"100%","db":"0.00 dB"},"monitor_source":"testsink.monitor","latency":{"actual":1980245.00,"configured":2000000.00},"flags":["DECIBEL_VOLUME","LATENCY","SET_FORMATS"],"properties":{"device.description":"Null Output"},"ports":[],"active_port":null,"formats":["pcm"]}]"#;
+        let outputs = parse_devices(sink, AudioDirection::Output).unwrap();
+        assert_eq!(outputs[0].name, "testsink");
+        assert_eq!(outputs[0].description.as_deref(), Some("Null Output"));
+        assert_eq!(outputs[0].volume_millipercent, [100_000, 100_000]);
+        assert!(!outputs[0].muted);
+
+        let stream = r#"[{"index":0,"driver":"protocol-native.c","owner_module":"1","client":"5","sink":0,"sample_specification":"s16le 2ch 44100Hz","channel_map":"front-left,front-right","format":"pcm","corked":false,"mute":false,"volume":{"front-left":{"value":65536,"value_percent":"100%","db":"0.00 dB"},"front-right":{"value":65536,"value_percent":"100%","db":"0.00 dB"}},"balance":0.00,"buffer_latency_usec":2000000.00,"sink_latency_usec":1919694.00,"resample_method":"","properties":{"application.name":"slopos-fixture-app","media.name":"Test tone","native-protocol.peer":"UNIX socket client","application.process.id":"1001","application.process.binary":"pacat"}}]"#;
+        let streams = parse_streams(stream).unwrap();
+        assert_eq!(streams[0].index, 0);
+        assert_eq!(streams[0].output, 0);
+        assert_eq!(streams[0].application, "slopos-fixture-app");
+        assert_eq!(streams[0].media.as_deref(), Some("Test tone"));
+        assert_eq!(streams[0].volume_millipercent, [100_000, 100_000]);
     }
 
     #[tokio::test]
