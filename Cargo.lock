@@ -3498,6 +3498,8 @@ dependencies = [
  "async-io",
  "futures",
  "libc",
+ "serde",
+ "serde_json",
  "slopos-core",
  "tempfile",
  "thiserror 1.0.69",

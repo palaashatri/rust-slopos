@@ -1,24 +1,45 @@
 #!/bin/sh
 # Runtime fixture for the Volume Mixer check: a PulseAudio-compatible pactl over
 # state files. One output (speakers), one input (microphone), one application.
+# The provider reads `pactl --format=json ...`, so list and info answer in that
+# JSON form, as PulseAudio 16 does.
 set -eu
 root=${FAKE_PACTL_STATE:-$(dirname "$0")/state}
 # Every call is logged, so a check can tell whether the server was reached at all.
 printf '%s\n' "$*" >> "$root/calls"
+if [ "${1:-}" = --format=json ]; then shift; fi
+# A state file holds 1/yes for muted and 0/no otherwise.
+flag() {
+  case "$(cat "$1")" in
+    1|yes) printf true ;;
+    *) printf false ;;
+  esac
+}
+# One channel map entry set; PulseAudio reports value, value_percent and db.
+channels() {
+  names=$1; v=$2
+  first=1; printf '{'
+  for ch in $names; do
+    [ "$first" = 1 ] || printf ','
+    first=0
+    printf '"%s":{"value":65536,"value_percent":"%s%%","db":"0.00 dB"}' "$ch" "$v"
+  done
+  printf '}'
+}
 case "$1" in
   info)
-    printf 'Server Name: fixture\nDefault Sink: %s\nDefault Source: %s\n' "$(cat "$root/default_output")" "$(cat "$root/default_input")" ;;
+    printf '{"server_name":"fixture","default_sink_name":"%s","default_source_name":"%s"}\n' \
+      "$(cat "$root/default_output")" "$(cat "$root/default_input")" ;;
   list)
     if [ "$2" = sink-inputs ]; then
-      printf 'Sink Input #42\n\tDriver: protocol-native.c\n\tSink: 1\n\tMute: %s\n\tVolume: front-left: 65536 / %s%% / 0 dB, front-right: 65536 / %s%% / 0 dB\n\tProperties:\n\t\tmedia.name = "Playback"\n\t\tapplication.name = "Fixture Player"\n' "$(cat "$root/stream_mute")" "$(cat "$root/stream_volume")" "$(cat "$root/stream_volume")"
+      printf '[{"index":42,"sink":1,"mute":%s,"volume":%s,"properties":{"media.name":"Playback","application.name":"Fixture Player"}}]\n' \
+        "$(flag "$root/stream_mute")" "$(channels 'front-left front-right' "$(cat "$root/stream_volume")")"
     elif [ "$2" = sinks ]; then
-      mute=$(cat "$root/output_mute"); [ "$mute" = 1 ] && mute=yes || mute=no
-      v=$(cat "$root/output_volume")
-      printf 'Sink #1\n\tName: sink.one\n\tDescription: Fixture speakers\n\tMute: %s\n\tVolume: front-left: 65536 / %s%% / 0 dB, front-right: 65536 / %s%% / 0 dB\n' "$mute" "$v" "$v"
+      printf '[{"index":1,"name":"sink.one","description":"Fixture speakers","mute":%s,"volume":%s}]\n' \
+        "$(flag "$root/output_mute")" "$(channels 'front-left front-right' "$(cat "$root/output_volume")")"
     else
-      mute=$(cat "$root/input_mute"); [ "$mute" = 1 ] && mute=yes || mute=no
-      v=$(cat "$root/input_volume")
-      printf 'Source #1\n\tName: source.one\n\tDescription: Fixture microphone\n\tMute: %s\n\tVolume: mono: 65536 / %s%% / 0 dB\n' "$mute" "$v"
+      printf '[{"index":1,"name":"source.one","description":"Fixture microphone","mute":%s,"volume":%s}]\n' \
+        "$(flag "$root/input_mute")" "$(channels 'mono' "$(cat "$root/input_volume")")"
     fi ;;
   set-sink-volume) printf '%s\n' "${3%%%}" > "$root/output_volume" ;;
   set-source-volume) printf '%s\n' "${3%%%}" > "$root/input_volume" ;;
