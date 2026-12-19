@@ -27,6 +27,7 @@ use model::{Action, Item};
 use slopos_core::desktop_entry::{scan_desktop_apps, DesktopApp};
 use slopos_core::dock_prefs as prefs;
 use slopos_ui::animation::MotionPreference;
+use slopos_ui::contrast::contrast_ratio;
 use slopos_ui::controls::menu::{Menu, MenuItem, MenuOutcome};
 use slopos_ui::event::{AccessibilityRequest, Event, PointerButton};
 use slopos_ui::foundation::color::Color;
@@ -36,6 +37,7 @@ use slopos_ui::image::Image;
 use slopos_ui::platform::{self, App, Control, Edge, WindowKind, WindowOptions};
 use slopos_ui::render::RasterSurface;
 use slopos_ui::text::{measure, Font};
+use slopos_ui::theme::Palette;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::io::FromRawFd;
@@ -95,12 +97,76 @@ const HEIGHT: u32 = PADDING + TILE + INDICATOR + 2;
 /// Gap between pinned and unpinned (running-only) tiles.
 const SEPARATOR: u32 = 9;
 
-const BODY: Color = rgb(0xdd, 0xdd, 0xdd);
-const LIGHT: Color = rgb(0xff, 0xff, 0xff);
-const SHADOW: Color = rgb(0x88, 0x88, 0x88);
-const ACTIVE_TILE: Color = rgb(0xbb, 0xbb, 0xbb);
-const HOVER_TILE: Color = rgb(0xcc, 0xcc, 0xcc);
+/// The amber dot of a tile that asks for attention. It is a state signal, not
+/// a theme surface, so it is the one fixed colour the Dock paints.
 const ATTENTION: Color = rgb(0xd0, 0x70, 0x00);
+
+/// The Dock's paint colours for one palette. Every surface comes from a role,
+/// so a dark theme gets a dark Dock (AGENTS.md: components read roles, never
+/// primitives).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tones {
+    /// The panel and popup background (`surface`).
+    body: Color,
+    /// The raised highlight line and the reveal strip (`bevel_light`).
+    light: Color,
+    /// The shadow edge and the preview cells (`bevel_shadow`).
+    shadow: Color,
+    /// Frames and tile outlines (`border`).
+    outline: Color,
+    /// Labels and the running-window dots (`ink`).
+    ink: Color,
+    /// The placeholder icon's face (`content`).
+    content: Color,
+    /// Text on a preview cell, whichever of `ink` or `content` reads better.
+    on_shadow: Color,
+    /// A hovered tile or preview, a step from `surface` toward `bevel_shadow`.
+    hover_tile: Color,
+    /// A pressed tile, a further step toward `bevel_shadow`.
+    active_tile: Color,
+}
+
+/// `from` moved `numerator / denominator` of the way toward `to`, per channel,
+/// rounded to the nearest value. Integer maths only.
+fn toward(from: Color, to: Color, numerator: u32, denominator: u32) -> Color {
+    let step = |a: u8, b: u8| {
+        let (a, b) = (u32::from(a), u32::from(b));
+        let mixed = a * (denominator - numerator) + b * numerator + denominator / 2;
+        (mixed / denominator) as u8
+    };
+    Color {
+        red: step(from.red, to.red),
+        green: step(from.green, to.green),
+        blue: step(from.blue, to.blue),
+        alpha: 0xff,
+    }
+}
+
+fn tones_for(roles: &Palette) -> Tones {
+    let on_shadow = if contrast_ratio(roles.ink, roles.bevel_shadow)
+        >= contrast_ratio(roles.content, roles.bevel_shadow)
+    {
+        roles.ink
+    } else {
+        roles.content
+    };
+    Tones {
+        body: roles.surface,
+        light: roles.bevel_light,
+        shadow: roles.bevel_shadow,
+        outline: roles.border,
+        ink: roles.ink,
+        content: roles.content,
+        on_shadow,
+        hover_tile: toward(roles.surface, roles.bevel_shadow, 1, 5),
+        active_tile: toward(roles.surface, roles.bevel_shadow, 2, 5),
+    }
+}
+
+/// The Dock's colours for the theme the process is using now.
+fn tones() -> Tones {
+    tones_for(slopos_ui::theme::palette())
+}
 
 const fn rgb(red: u8, green: u8, blue: u8) -> Color {
     Color {
@@ -521,11 +587,12 @@ impl Dock {
     }
 
     fn paint_key_label(&self, surface: &RasterSurface) {
+        let t = tones();
         let Some(tile) = self.focused_tile() else {
             return;
         };
         let (width, height) = (surface.logical_width(), surface.logical_height());
-        let _ = surface.clear(BODY);
+        let _ = surface.clear(t.body);
         let _ = surface.stroke_rect(
             Rect {
                 x: 0,
@@ -533,10 +600,10 @@ impl Dock {
                 width,
                 height,
             },
-            Color::BLACK,
+            t.outline,
         );
         let text = self.items.get(tile).map_or("", Item::name);
-        let _ = surface.draw_text(text, 8, 4, &self.label_font(), Color::BLACK);
+        let _ = surface.draw_text(text, 8, 4, &self.label_font(), t.ink);
     }
 
     fn handle_key_popup(&mut self, event: &Event, control: &mut Control) {
@@ -763,10 +830,11 @@ impl Dock {
     }
 
     fn paint_preview(&self, surface: &RasterSurface) {
+        let t = tones();
         let Some(preview) = &self.preview else { return };
         let width = surface.logical_width();
         let height = surface.logical_height();
-        let _ = surface.clear(BODY);
+        let _ = surface.clear(t.body);
         let _ = surface.stroke_rect(
             Rect {
                 x: 0,
@@ -774,7 +842,7 @@ impl Dock {
                 width,
                 height,
             },
-            Color::BLACK,
+            t.outline,
         );
         let font = Font::system(12.0);
         for (index, (window, cell)) in preview
@@ -791,10 +859,10 @@ impl Dock {
                         width: cell.width + 8,
                         height: cell.height + preview::TITLE_HEIGHT + 8,
                     },
-                    HOVER_TILE,
+                    t.hover_tile,
                 );
             }
-            let _ = surface.fill_rect(*cell, SHADOW);
+            let _ = surface.fill_rect(*cell, t.shadow);
             match self.thumb_images.get(&window.id) {
                 Some(Some(image)) => {
                     let (iw, ih) = (image.width() / self.scale, image.height() / self.scale);
@@ -808,7 +876,7 @@ impl Dock {
                     } else {
                         "No preview"
                     };
-                    let _ = surface.draw_text(text, cell.x + 8, cell.y + 8, &font, LIGHT);
+                    let _ = surface.draw_text(text, cell.x + 8, cell.y + 8, &font, t.on_shadow);
                 }
             }
             let title = preview::fit_text(&window.title, &font, cell.width);
@@ -817,7 +885,7 @@ impl Dock {
                 cell.x,
                 cell.y + cell.height as i32 + 3,
                 &font,
-                Color::BLACK,
+                t.ink,
             );
         }
     }
@@ -1048,9 +1116,10 @@ impl App for Dock {
     }
 
     fn paint(&mut self, surface: &RasterSurface) {
+        let t = tones();
         if self.auto.hidden() && self.sliding.is_none() {
             // The reveal strip: a light line along the Dock's edge.
-            let _ = surface.clear(BODY);
+            let _ = surface.clear(t.body);
             let _ = surface.fill_rect(
                 Rect {
                     x: 0,
@@ -1058,13 +1127,13 @@ impl App for Dock {
                     width: surface.logical_width(),
                     height: 1,
                 },
-                LIGHT,
+                t.light,
             );
             return;
         }
         let width = surface.logical_width();
         let height = surface.logical_height();
-        let _ = surface.clear(BODY);
+        let _ = surface.clear(t.body);
         // Raised Platinum panel: black frame, white top-left, grey bottom-right.
         let line = |x: i32, y: i32, w: u32, h: u32, color: Color| {
             let _ = surface.fill_rect(
@@ -1084,18 +1153,18 @@ impl App for Dock {
                 width,
                 height,
             },
-            Color::BLACK,
+            t.outline,
         );
-        line(1, 1, width - 2, 1, LIGHT);
-        line(1, 1, 1, height - 2, LIGHT);
-        line(1, height as i32 - 2, width - 2, 1, SHADOW);
-        line(width as i32 - 2, 1, 1, height - 2, SHADOW);
+        line(1, 1, width - 2, 1, t.light);
+        line(1, 1, 1, height - 2, t.light);
+        line(1, height as i32 - 2, width - 2, 1, t.shadow);
+        line(width as i32 - 2, 1, 1, height - 2, t.shadow);
 
         if self.has_separator() {
             let pinned = self.items.iter().take_while(|item| item.pinned).count();
             let x = self.tile_bounds(pinned).x - SEPARATOR as i32 / 2 - 1;
-            line(x, PADDING as i32 + 6, 1, TILE - 12, SHADOW);
-            line(x + 1, PADDING as i32 + 6, 1, TILE - 12, LIGHT);
+            line(x, PADDING as i32 + 6, 1, TILE - 12, t.shadow);
+            line(x + 1, PADDING as i32 + 6, 1, TILE - 12, t.light);
         }
 
         let active = self.snapshot.active;
@@ -1110,17 +1179,17 @@ impl App for Dock {
                     bounds.y,
                     bounds.width - 4,
                     bounds.height,
-                    ACTIVE_TILE,
+                    t.active_tile,
                 );
-                line(bounds.x + 2, bounds.y, bounds.width - 4, 1, SHADOW);
-                line(bounds.x + 2, bounds.y, 1, bounds.height, SHADOW);
+                line(bounds.x + 2, bounds.y, bounds.width - 4, 1, t.shadow);
+                line(bounds.x + 2, bounds.y, 1, bounds.height, t.shadow);
             } else if self.hovered == Some(index) {
                 line(
                     bounds.x + 2,
                     bounds.y,
                     bounds.width - 4,
                     bounds.height,
-                    HOVER_TILE,
+                    t.hover_tile,
                 );
             }
             if self.focused_tile() == Some(index) {
@@ -1132,7 +1201,7 @@ impl App for Dock {
                         width: bounds.width - 2,
                         height: bounds.height + 2,
                     },
-                    Color::BLACK,
+                    t.outline,
                 );
             }
             let offset = (TILE - ICON) as i32 / 2 + i32::from(pressed);
@@ -1145,11 +1214,7 @@ impl App for Dock {
             }
             // One dot per window, up to three; amber when asking for attention.
             let dots = item.windows.len().min(3) as i32;
-            let color = if item.attention() {
-                ATTENTION
-            } else {
-                Color::BLACK
-            };
+            let color = if item.attention() { ATTENTION } else { t.ink };
             let dots_width = dots * 4 + (dots - 1).max(0) * 3;
             let mut x = bounds.x + (TILE as i32 - dots_width) / 2;
             let y = bounds.y + TILE as i32 + 1;
@@ -1255,14 +1320,15 @@ impl App for Dock {
 /// A framed tile with the application's initial, for apps whose icon is not
 /// installed.
 fn paint_placeholder_icon(surface: &RasterSurface, x: i32, y: i32, name: &str, font: &Font) {
+    let t = tones();
     let frame = Rect {
         x: x + 4,
         y: y + 4,
         width: ICON - 8,
         height: ICON - 8,
     };
-    let _ = surface.fill_rect(frame, LIGHT);
-    let _ = surface.stroke_rect(frame, Color::BLACK);
+    let _ = surface.fill_rect(frame, t.content);
+    let _ = surface.stroke_rect(frame, t.outline);
     let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
     let extent = measure(&initial, font);
     let _ = surface.draw_text(
@@ -1270,7 +1336,7 @@ fn paint_placeholder_icon(surface: &RasterSurface, x: i32, y: i32, name: &str, f
         frame.x + (frame.width as i32 - extent.width as i32) / 2,
         frame.y + (frame.height as i32 - extent.height as i32) / 2,
         font,
-        Color::BLACK,
+        t.ink,
     );
 }
 
@@ -2225,5 +2291,61 @@ mod tests {
         reduced.event(&Event::PointerMoved { x: 10, y: 1 }, &mut control);
         assert!(reduced.sliding.is_none(), "reduced motion does not slide");
         assert_eq!(control.geometry_request(), Some(reduced.geometry()));
+    }
+
+    #[test]
+    fn platinum_tones_are_the_colours_the_dock_always_painted() {
+        let t = tones_for(&slopos_ui::theme::platinum().palette);
+        assert_eq!(t.body, rgb(0xdd, 0xdd, 0xdd));
+        assert_eq!(t.light, rgb(0xff, 0xff, 0xff));
+        assert_eq!(t.shadow, rgb(0x88, 0x88, 0x88));
+        assert_eq!(t.outline, rgb(0x00, 0x00, 0x00));
+        assert_eq!(t.ink, rgb(0x00, 0x00, 0x00));
+        assert_eq!(t.content, rgb(0xff, 0xff, 0xff));
+        assert_eq!(t.hover_tile, rgb(0xcc, 0xcc, 0xcc));
+        assert_eq!(t.active_tile, rgb(0xbb, 0xbb, 0xbb));
+    }
+
+    #[test]
+    fn a_tile_shade_steps_from_the_surface_toward_the_shadow() {
+        let surface = rgb(0xdd, 0xdd, 0xdd);
+        let shadow = rgb(0x88, 0x88, 0x88);
+        assert_eq!(toward(surface, shadow, 0, 5), surface);
+        assert_eq!(toward(surface, shadow, 5, 5), shadow);
+        // 221 - 85 * 1/5 = 204.0 and 221 - 85 * 2/5 = 187.0, so rounding is exact here.
+        assert_eq!(toward(surface, shadow, 1, 5), rgb(0xcc, 0xcc, 0xcc));
+        assert_eq!(toward(surface, shadow, 2, 5), rgb(0xbb, 0xbb, 0xbb));
+        // Rounds to nearest rather than down: 0 to 255 at 1/2 is 128, not 127.
+        assert_eq!(toward(rgb(0, 0, 0), rgb(255, 255, 255), 1, 2).red, 128);
+    }
+
+    #[test]
+    fn a_dark_theme_paints_a_dark_dock_with_readable_labels() {
+        let dark = slopos_ui::theme::theme_by_name("Classic Dark").expect("built in");
+        let t = tones_for(&dark.palette);
+        assert!(slopos_ui::contrast::relative_luminance(t.body) < 0.05);
+        assert_ne!(t.outline, rgb(0x00, 0x00, 0x00), "no fixed black frame");
+        assert_ne!(t.body, rgb(0xdd, 0xdd, 0xdd), "no fixed Platinum panel");
+        assert!(slopos_ui::contrast::contrast_ratio(t.ink, t.body) >= 4.5);
+        assert!(slopos_ui::contrast::contrast_ratio(t.on_shadow, t.shadow) >= 4.5);
+    }
+
+    #[test]
+    fn every_built_in_theme_keeps_dock_labels_readable() {
+        for theme in slopos_ui::theme::builtin_themes() {
+            let t = tones_for(&theme.palette);
+            let ink = slopos_ui::contrast::contrast_ratio(t.ink, t.body);
+            let on_shadow = slopos_ui::contrast::contrast_ratio(t.on_shadow, t.shadow);
+            assert!(
+                ink >= 4.5,
+                "{}: label ink on the Dock is {ink:.2}:1",
+                theme.name
+            );
+            assert!(
+                on_shadow >= 4.5,
+                "{}: preview text is {on_shadow:.2}:1",
+                theme.name
+            );
+        }
     }
 }
