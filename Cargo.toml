@@ -76,3 +76,8 @@ ed25519-dalek = "3"
 gstreamer = "0.23"
 gstreamer-app = "0.23"
 gstreamer-video = "0.23"
+
+# The software rasteriser runs per frame; unoptimised it takes ~450 ms per
+# 320x240 video frame, so debug-built apps lag their input by over a second.
+[profile.dev.package.tiny-skia]
+opt-level = 3
