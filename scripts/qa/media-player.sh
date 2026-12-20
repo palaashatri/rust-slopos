@@ -9,7 +9,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/.work/qa-runtime/media-player"
-BIN="${SLOPOS_MEDIA:-$ROOT/target/debug/slopos-media}"
+BIN="${SLOPOS_MEDIA:-$ROOT/target/debug/slopos-media}"  # debug build: dev profile optimises tiny-skia (Cargo.toml)
 DISPLAY_NUMBER=:66
 FAILED=0
 XVFB= OPENBOX= PLAYER= PLAYER2=
@@ -76,12 +76,14 @@ import -window "$win" "$OUT/2-playing-b.png"
 moving=$(compare -metric AE "$OUT/1-playing-a.png" "$OUT/2-playing-b.png" null: 2>&1 || true)
 [ "${moving:-0}" -gt 0 ] 2>/dev/null; check "k starts playback: frames change ($moving pixels)" $?
 
-xdotool key --window "$win" k; sleep 1.5
+# Pause must take effect promptly: the picture is sampled 0.6 s and 1.2 s after the
+# k press, so a UI that keeps painting frames for a second or more after the press fails.
+xdotool key --window "$win" k; sleep 0.6
 import -window "$win" "$OUT/3-paused-a.png"
-sleep 1.5
+sleep 0.6
 import -window "$win" "$OUT/4-paused-b.png"
 still=$(compare -metric AE "$OUT/3-paused-a.png" "$OUT/4-paused-b.png" null: 2>&1 || true)
-[ "${still:-1}" -eq 0 ] 2>/dev/null; check "k pauses: picture still over 1.5 s ($still pixels changed)" $?
+[ "${still:-1}" -eq 0 ] 2>/dev/null; check "k pauses: picture still 0.6 s after the press ($still pixels changed)" $?
 
 xdotool key --window "$win" k; sleep 1.5
 import -window "$win" "$OUT/5-resumed-a.png"
