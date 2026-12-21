@@ -49,8 +49,10 @@ fn parse_globs2(content: &str) -> Vec<Glob> {
 fn glob_matches(pattern: &str, name: &str) -> bool {
     match pattern.strip_prefix('*') {
         Some(suffix) if !suffix.contains(['*', '?', '[']) => {
+            // Bytes, not `str` slicing: the cut can fall inside a character.
             name.len() >= suffix.len()
-                && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+                && name.as_bytes()[name.len() - suffix.len()..]
+                    .eq_ignore_ascii_case(suffix.as_bytes())
         }
         Some(_) => false,
         None => pattern == name,
@@ -584,5 +586,12 @@ mod tests {
         let name = std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9 \xff.png");
         let argv = viewer.command_for(&[Path::new(name)]).unwrap();
         assert_eq!(argv[1].clone().into_vec(), b"/tmp/caf\xe9 \xff.png");
+    }
+
+    #[test]
+    fn globs_accept_names_with_multibyte_characters() {
+        assert!(glob_matches("*.txt", "日本語.TXT"));
+        assert!(!glob_matches("*.txt", "日本語"));
+        assert!(!glob_matches("*.c", "éééé"));
     }
 }
