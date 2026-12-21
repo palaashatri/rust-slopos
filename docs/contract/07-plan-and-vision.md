@@ -157,9 +157,9 @@ Nothing in this section may be marked COMPLETE without implementation and task-s
 
 ## 21.7 Cross-generation vision: SLOPOS as a coherent desktop platform
 
-**Status: FUTURE FEATURE GOALS / NOT IMPLEMENTED**, except for individually audited foundations elsewhere in this contract. This section captures long-term aspirations, not new deliverables or hidden release gates for SLOPOS-I. Keep §3's SLOPOS-I scope and §21.5's milestones authoritative: **Rust + X11/Openbox + Platinum Classic** remain settled for the present generation. Do not start a Wayland compositor, PARAMA port, Loom port or model feature merely because this roadmap exists. Evaluate ambitious work as independently scoped, explicitly approved follow-on milestones, without derailing the required UI-first migration.
+**Status: FUTURE FEATURE GOALS / NOT IMPLEMENTED**, except for individually audited foundations elsewhere in this contract. This section captures long-term aspirations, not new deliverables or hidden release gates for SLOPOS-I. Keep §3's SLOPOS-I scope and §21.5's milestones authoritative: **Rust + X11/Openbox + Platinum Classic** remain settled for the present generation. Do not start a Wayland compositor, Loom port or model feature merely because this roadmap exists. Evaluate ambitious work as independently scoped, explicitly approved follow-on milestones, without derailing the required UI-first migration.
 
-The long-term product aim is one cohesive SLOPOS experience across session, window management, native applications, creative tools, accessibility, on-device intelligence and eventually an independent operating-system host. Keep the SLOPOS, [Loom](https://github.com/palaashatri/rust-loom) and [PARAMA](https://github.com/palaashatri/parama) repositories separate: each has its own architectural contract, release matrix and evidence ledger. Cross-project integration means versioned interfaces, not an unsupported claim of compatibility.
+The long-term product aim is one cohesive SLOPOS experience across session, window management, native applications, creative tools, accessibility, on-device intelligence and eventually an independent operating-system host. Keep the SLOPOS, [Loom](https://github.com/palaashatri/rust-loom) repositories separate: each has its own architectural contract, release matrix and evidence ledger. Cross-project integration means versioned interfaces, not an unsupported claim of compatibility.
 
 ### 21.7.1 Fully themeable desktop and original shared icon family
 
@@ -180,7 +180,7 @@ The long-term product aim is one cohesive SLOPOS experience across session, wind
 
 **Symbolic icon reference assets added with this proposal:** `assets/icons/symbolic/app-symbols.json` maps the 12 pictured default SLOPOS application list entries—Files (folder), Terminal (terminal), Control Panels (settings), Software (package), System Monitor (activity), Screenshot (camera), Image Viewer (image), Calculator (calculator), Notes (notebook-pen), Downloads (download), Dictation (mic), Intelligence (brain-circuit)—to real pinned Lucide SVG glyphs under `assets/icons/symbolic/lucide/`. These are **licensed third-party symbolic prototypes**, not custom-created SLOPOS artwork, not the colorful Sinty Dock icon artwork, and **not yet wired into the running desktop**. Retain the included ISC/MIT upstream license and `NOTICE.txt`. The canonical colorful brand-icon set must be individually designed/reviewed later, with original, coordinated silhouettes, palette, optical sizes, accessibility and visual QA. This reference subset does not license copying Sinty's icons.
 
-**Toolkit and cross-platform contract:** only shared theme/style and appkit interfaces control first-party app surfaces; no app-specific restyling, hardcoded bitmaps, or duplicate shell theme logic. Per-platform display/input/compositor backends remain isolated. Third-party GTK/Qt/Slint/Electron/Wine apps receive best-effort portal/style/icon bridges where implemented, **not** false claims of exact cross-toolkit theme parity. Loom stays Rust + Slint; expose an explicit token/chrome adapter instead of forcing a rewrite. On future PARAMA, the same SLOPOS themes, layout profiles, app IDs and icon semantics are hosted under SURYA through a native adapter, without a second PARAMA theme engine.
+**Toolkit and cross-platform contract:** only shared theme/style and appkit interfaces control first-party app surfaces; no app-specific restyling, hardcoded bitmaps, or duplicate shell theme logic. Per-platform display/input/compositor backends remain isolated. Third-party GTK/Qt/Slint/Electron/Wine apps receive best-effort portal/style/icon bridges where implemented, **not** false claims of exact cross-toolkit theme parity. Loom stays Rust + Slint; expose an explicit token/chrome adapter instead of forcing a rewrite.
 
 **Future quality gates (FUT-UI, not current SLOPOS-I release gates):** a machine-readable schema for safe declarative packages and theme/layout/icon separation; schema validator and malicious-theme rejection; component gallery and pixel/geometry comparisons at 1×/2×/mixed DPI; both built-in themes and at least one third-party theme; switching theme and layout independently, including combinations, with no restart or data loss; same symbolic/brand icons at multiple sizes and high-contrast fallback; minimum three native apps + Dock/menu bar/Settings; keyboard/AT-SPI focus invariants, contrast/reduced motion, login/restart persistence, bounded frame latency, revert-on-failure and platform-specific visual evidence. All unimplemented requirements remain clearly PLANNED.
 
@@ -210,6 +210,8 @@ Provide local-first, opt-in media and text intelligence inspired by useful **App
 
 ### 21.7.4 Future SLOPOS-owned Wayland compositor and advanced display stack
 
+**Superseded in part (2026-12-21):** work has started and the direction and gates are in [platform-decisions.md](../platform-decisions.md).
+
 After the X11/Openbox desktop reaches a defensible quality bar, investigate a **SLOPOS-owned compositor** with display-server/window-manager authority rather than depending indefinitely on Openbox. This is a **new-generation feasibility gate**, not permission to change SLOPOS-I. Evaluate **Rust/Smithay** against an explicitly designed **C/C++** alternative for protocol completeness, isolation, maintenance, resource use and testability before fixing the implementation language.
 
 - Planned protocol/service coverage: Wayland xdg-shell, appropriate layer surfaces, XWayland interoperability, clipboard/drag-drop, portals, screenshot/recording and permissioned input/remote-desktop facilities, focus/modal constraints, global menu/action bridges, workspaces/Spaces, animated transitions, multi-monitor hotplug, varied DPI/fractional scaling and resilience to compositor restart.
@@ -220,47 +222,31 @@ After the X11/Openbox desktop reaches a defensible quality bar, investigate a **
 
 **Acceptance direction:** cold boot and restart to a **real** Wayland session, compositing/surface/input/focus tests, XWayland and modal/clipboard coverage, mixed-DPI/display hotplug and real hardware HDR/VRR demonstrations. SLOPOS-I's X11 status is unchanged until independently verified migration gates exist.
 
-### 21.7.5 SLOPOS is PARAMA's intended eventual desktop environment
+### 21.7.5 Future platform backlog and sequencing
 
-**Architecture goal: SLOPOS is the intended complete PARAMA desktop, while SURYA remains PARAMA's graphics/compositor authority.** This replaces the idea of a second, separate production desktop UI in PARAMA, **not** the minimal demonstration shell required to validate PARAMA's own M7 GPU/input/supervision gate. It is a future portability target, not an assertion that PARAMA can run Linux, SLOPOS or Loom today.
-
-- **SURYA** owns surface composition, input dispatch, focus, window registration and capability-mediated screenshot/remote-control services. **SLOPOS** owns the shared UI/theme framework, shell, Dock, desktop profiles, menus, launcher, Settings, notifications, appkit and first-party desktop interaction. One compositor only: default proposal is a capability-restricted SLOPOS shell as a SURYA client; integrating SLOPOS compositor technology into SURYA would require an explicitly reviewed alternate ownership/ABI decision.
-- On **Linux now**, SLOPOS-I is Rust + X11/Openbox; a later Wayland backend/compositor has a separate gate (§21.7.4). PARAMA-specific services, processes, storage, graphics, security, fonts, input and clipboard require an independently proven, versioned `PlatformBackend`; GTK/Linux kernel/Wayland/Wine interfaces cannot be presumed portable.
-- SLOPOS's **Classic**, **Sinty-inspired Modern**, future community themes and independent desktop-layout profiles should use the *same semantic theme and icon manifests* across Linux and PARAMA. The native renderers and capability adapters differ. PARAMA must not maintain a competing full theme engine or second native app UI library.
-- PARAMA must verify ring-3 apps, isolation, capability IPC, native executable loading, user-mode graphics/input and stable SURYA/GARUDA restart (M3–M7). Storage, networking, drivers and robust update/recovery are additional prerequisites for general-purpose use. Third-party application and Loom compatibility require separate tested runtimes, not branding or screenshots.
-- SLOPOS Vision and Intelligence run only under revocable, scoped user privileges; user-installed themes and icon packs are data, not executable system authority.
-
-**Acceptance:** boot a real PARAMA VM, launch a SLOPOS component sample as an independently isolated user process rendered through SURYA, exercise keyboard/pointer/focus/denied capability and restart behavior, demonstrate Classic and Modern token states plus theme rollback; compare to the Linux reference only on implemented features. Still not a gate for SLOPOS-I or PARAMA M0–M10.
-
-### 21.7.6 Future platform backlog and sequencing
-
-The above initiatives form a **coordinated long-term product vision**, not a single giant implementation milestone. First make the present desktop truthful and usable, then add cross-app integration and ML, and pursue compositor/PARAMA experiments in independently guarded tracks. Useful additional goals retained from prior product discussions include full native app consistency, modern global search, on-device text/vision flows, live wallpapers, reliable screenshot/recording, customizable window buttons, robust gaming/fullscreen behavior, HDR/VRR, multi-display ergonomics and eventually privacy-conscious device/Android interoperability. Each must receive an explicit scope, dependency list, test fixtures and current evidence before any readiness claim.
+The above initiatives form a **coordinated long-term product vision**, not a single giant implementation milestone. First make the present desktop truthful and usable, then add cross-app integration and ML, and pursue compositor experiments in independently guarded tracks. Useful additional goals retained from prior product discussions include full native app consistency, modern global search, on-device text/vision flows, live wallpapers, reliable screenshot/recording, customizable window buttons, robust gaming/fullscreen behavior, HDR/VRR, multi-display ergonomics and eventually privacy-conscious device/Android interoperability. Each must receive an explicit scope, dependency list, test fixtures and current evidence before any readiness claim.
 
 | Future ID | Area | Prerequisite and proposed verification |
 |---|---|---|
-| FUT-UI | Extensible XP-class theming and native toolkit | Shared tokens, installable safe visual themes, independent shell layouts, brand/symbolic icon packs, UI/AT-SPI QA and native app consistency |
-| FUT-LOOM | Loom desktop adapters | Existing Loom native Linux builds and SLOPOS services; real Writer/Sheets/Present workflow in a graphical Linux VM |
+| FUT-UI | Extensible XP-class theming and native toolkit |
+| FUT-LOOM | Loom desktop adapters |
 | FUT-VISION | Offline vision/ML system | Permissioned capture, model provider, image/document handoff; OCR, subject copy and local-inference QA with privacy checks |
 | FUT-COMP | Own compositor + graphics | Proven X11 baseline, dedicated compositor design/VM/hardware gate; working Wayland session, XWayland, HDR/VRR on capable displays |
-| FUT-PARAMA | SLOPOS as intended PARAMA desktop | Independent PARAMA Ring 3, capabilities, drivers, SURYA and loader milestones; single compositor owner, sandboxed SLOPOS native sample with shared themes |
 
 Do not promote **FUT-*** into SLOPOS-I's required §37 acceptance or source-code task backlog automatically. Review the scope and platform compatibility with the owner and independently record evidence before scheduling any feature implementation.
 
 **Counterpart gates in the sibling repositories.** These IDs only point across projects. Each project owns and evidences its own gate, and passing one never passes another.
 
-| SLOPOS ID | Loom counterpart (`rust-loom/AGENTS.md`) | PARAMA counterpart (`parama/AGENTS.md`) |
-|---|---|---|
-| FUT-UI | LOOM-SLOPOS-03: Slint semantic-token and icon-role mapping | §5.1 shared-presentation rule; future additional design gate |
-| FUT-LOOM | §15 LOOM-SLOPOS-01, -02 and -04 | §5.1 PRM-SLOPOS-04: Loom portability is separate work |
-| FUT-PARAMA | §15 last bullet: no PARAMA Loom target is assumed | §5.1 PRM-SLOPOS-01 to -04 |
-| EDGE-03 | §17 LOOM-EDGE-01 to -03 | — |
-| EDGE-04 | §17 LOOM-EDGE-04 | §5.3 ARM-04 |
+| SLOPOS ID | Loom counterpart (`rust-loom/AGENTS.md`) |
+|---|---|
+| FUT-UI | LOOM-SLOPOS-03: Slint semantic-token and icon-role mapping |
+| FUT-LOOM | §15 LOOM-SLOPOS-01, -02 and -04 |
 
 ---
 
 ## 21.8 Platform compatibility, reuse and evidence discipline
 
-**Applies immediately to newly scoped work; not a claim that the targets below are implemented.** This discipline takes lessons from experimental Windows compatibility runtimes such as [Raven](https://useraven.org/news/introducing-raven/), without making Raven a required dependency or replacing the release gates in §21.5 or §37. Preserve SLOPOS-I's Linux, X11/Openbox, Rust, UI-first and VM-only constraints (§3, §28). The future SLOPOS compositor and PARAMA compatibility remain separate, unapproved implementation tracks.
+**Applies immediately to newly scoped work; not a claim that the targets below are implemented.** This discipline takes lessons from experimental Windows compatibility runtimes such as [Raven](https://useraven.org/news/introducing-raven/), without making Raven a required dependency or replacing the release gates in §21.5 or §37. Preserve SLOPOS-I's Linux, X11/Openbox, Rust, UI-first and VM-only constraints (§3, §28). The future SLOPOS compositor remains a separate implementation track.
 
 ### Own differentiated experience; reuse proven infrastructure
 
@@ -268,7 +254,7 @@ Do not promote **FUT-*** into SLOPOS-I's required §37 acceptance or source-code
 2. Keep SLOPOS-owned typed interfaces for launch, windows/surfaces, file/URI associations, notifications, menus/actions, accessibility, capture and input permission, theme tokens and provider-backed state. Adapt upstream technology behind these contracts; do not leak vendor or window-server details into native apps. One implementation must own each system truth or command.
 3. Compatibility is an **end-to-end user promise**, not evidence that a process launches. Install, discover, open, interact, persist, update, uninstall, and recover from failure using the actual applications and desktop UI. Define which guarantees cover native SLOPOS, GTK/Qt/Slint, Electron, AppImage, Wine/Proton, and—only if independently demonstrated—alternative Windows runtimes.
 4. **Windows applications:** on the existing Linux session, prefer Wine/Proton as the maintained default and test launchers, file associations, installation/prefix isolation, per-application configuration, restore/recovery and honest security boundaries. Keep a proposed **runtime-neutral launcher/manager** behind typed capabilities. Raven is a research candidate, not a shipped or assumed X11-compatible backend; establish its current host and display requirements in an isolated experiment before claiming support. Avoid developing a second PE/NT implementation inside SLOPOS.
-5. **Hardware:** on Linux, inherit graphics/input/audio/network drivers from the supported Linux kernel/userspace stack; SLOPOS does not "port drivers" to be a DE. A future custom compositor must consume real DRM/KMS, Mesa and driver capabilities with separate physical-hardware verification (§21.7.4). PARAMA driver adaptation belongs in PARAMA's own gates, never silently in a Linux-DE milestone.
+5. **Hardware:** on Linux, inherit graphics/input/audio/network drivers from the supported Linux kernel/userspace stack; SLOPOS does not "port drivers" to be a DE. A future custom compositor must consume real DRM/KMS, Mesa and driver capabilities with separate physical-hardware verification (§21.7.4).
 
 ### Compatibility proof and comparative measurements
 
@@ -292,7 +278,7 @@ A compatibility task must declare a **bounded matrix** rather than claim "all ap
 - Keep per-component provenance (source URL, exact version/commit, hash where distributable, license, redistribution obligations and update owner). Check licenses at source-file, library, model/asset and linked/distributed-artifact levels, not just the upstream website banner. GPL-licensed driver/runtime components require a reviewed architecture and redistribution decision; **no unreviewed code import or automatic change to SLOPOS's MIT license**.
 - A coding agent must identify the authoritative abstraction and existing implementation first, propose the smallest coherent change, enumerate affected contracts and security boundaries, and provide independent tests, failure traces and reviewable diffs. Do not accept a generated checklist, stub, sample screenshot or unconditional success message as feature proof.
 - Every task handoff and PR must state **scope, non-goals, dependencies reused, compatibility matrix rows exercised, exact commands/environment, observed failures, resource/benchmark data when relevant, license impact, and remaining `NOT_RUN` gates**. Keep current readiness in Part II; no separate truth file and no changing release gates to conceal a defect.
-- Cross-project experiments with Loom or PARAMA must preserve their independent ABI/design requirements and roadmap locks (§21.7). Future optional runtime work starts only after explicit owner-scoped authorization and a portable interface design.
+- Cross-project experiments with Loom must preserve their independent ABI/design requirements and roadmap locks (§21.7). Future optional runtime work starts only after explicit owner-scoped authorization and a portable interface design.
 
 ---
 
@@ -302,7 +288,7 @@ A compatibility task must declare a **bounded matrix** rather than claim "all ap
 
 - **VitruvianOS lesson: make the desktop coherent without replacing Linux.** Keep SLOPOS Linux-facing APIs abstract and make system-service extensions through stable, permissioned user-space adapters. Prefer existing Linux logind/systemd --user, D-Bus, XDG portals, inotify/fanotify and extended attributes over a bespoke privileged kernel module unless an independently measured gap justifies one. Use one provider for each capability.
 - **Janus-inspired session supervision, without copying Janus:** define a deterministic SLOPOS session lifecycle: authenticated login/seat, managed X11/Openbox or future compositor, session services, shell/application startup, health/restart, VT/seat handoff, orderly logout and resource cleanup. Validate display-manager and greeter paths equivalently. Reuse logind/libseat and user service managers where appropriate; no duplicated privilege escalation.
-- **Metadata-aware Files:** optional typed file tags and user-controlled metadata queries using supported filesystem attributes plus bounded, resumable indexing. Never replace the filesystem or assume all mounts support xattrs. Disable or throttle indexing on Pi Zero 2 W/microSD; basic Files must work without a daemon, database, network or full-tree scan.
+- **Metadata-aware Files:** optional typed file tags and user-controlled metadata queries using supported filesystem attributes plus bounded, resumable indexing. Never replace the filesystem or assume all mounts support xattrs. Disable or throttle indexing on low-end or slow storage; basic Files must work without a daemon, database, network or full-tree scan.
 - **Unified media capabilities:** prefer PipeWire for capture/playback, GStreamer/FFmpeg where a verified adapter fits, and shared permissions for media conversion/transcription across SLOPOS and Loom/ClipKit/JWhisper/JVosk. Don't fork codecs just to share branding; keep runtime dependencies lazy and optional.
 - **Vinix lesson: userspace compatibility and resource discipline matter.** SLOPOS on Linux already has Linux ABI support; do not reimplement it here. Make ELF native apps and Wine/Proton launch/install/persistence/rollback reliable through a test matrix. Test idle footprint and responsiveness of the **entire** desktop plus representative apps, not just one shell process; a lightweight shell does not guarantee a heavyweight suite can fit 512 MB.
 
@@ -310,7 +296,7 @@ A compatibility task must declare a **bounded matrix** rather than claim "all ap
 
 ### 21.8.2 Curated first-party application policy — owned sources only
 
-**First-party means independently authored/maintained SLOPOS ecosystem software with audited code/asset provenance, not merely a repository with `fork=false`.** Only owner-authored projects may be branded/curated as SLOPOS/PARAMA first-party applications. A GitHub fork or unreviewed third-party import may be used under its license as an *external dependency* or optional third-party package, never represented as original first-party software. Before inclusion, confirm source lineage, licenses, contributor notices, bundled models/media and redistributability. Retain project autonomy and upstream identities; SLOPOS provides desktop integration, not forced toolkit rewrites.
+**First-party means independently authored/maintained SLOPOS ecosystem software with audited code/asset provenance, not merely a repository with `fork=false`.** Only owner-authored projects may be branded/curated as SLOPOS first-party applications. A GitHub fork or unreviewed third-party import may be used under its license as an *external dependency* or optional third-party package, never represented as original first-party software. Before inclusion, confirm source lineage, licenses, contributor notices, bundled models/media and redistributability. Retain project autonomy and upstream identities; SLOPOS provides desktop integration, not forced toolkit rewrites.
 
 **Eligible candidate repositories, all still subject to real packaging, supported-host and owner-authorship reviews:**
 
@@ -323,56 +309,26 @@ A compatibility task must declare a **bounded matrix** rather than claim "all ap
 | [Donkey](https://github.com/palaashatri/donkey) | Reverse-engineering workbench | Optional developer app; lazy disassembly/indexing and bounded decompiler jobs |
 | [ICStudio](https://github.com/palaashatri/icstudio) | EDA workbench | Optional professional app; lazy schematic rendering/simulation, cache caps |
 
-**Not first-party desktop candidates (even as optional catalog entries):** [JTorch](https://github.com/palaashatri/jtorch) remains an independent Java tensor/autograd **library**; [Benchmarks](https://github.com/palaashatri/benchmarks) remains an independent JVM benchmarking/QA **tool**. Do not add branded launcher icons, first-party app entries, SLOPOS/PARAMA-specific integration milestones or default runtime dependencies for either. Their normal source distributions may remain usable on any independently supported platform, and their Pi Zero 2 W resource-efficiency goals remain valuable. An actual future GUI product would require a separate owner decision and full app acceptance; a library's demos or a CLI do not automatically qualify it.
+**Not first-party desktop candidates (even as optional catalog entries):** [JTorch](https://github.com/palaashatri/jtorch) remains an independent Java tensor/autograd **library**; [Benchmarks](https://github.com/palaashatri/benchmarks) remains an independent JVM benchmarking/QA **tool**. Do not add branded launcher icons, first-party app entries, SLOPOS-specific integration milestones or default runtime dependencies for either. Their normal source distributions may remain usable on any independently supported platform, and their resource-efficiency goals remain valuable. An actual future GUI product would require a separate owner decision and full app acceptance; a library's demos or a CLI do not automatically qualify it.
 
 **Explicit fork exclusions:** [Tricycle](https://github.com/palaashatri/tricycle) is a fork of `kmcclive/tricycle`; [texture-auto-upscaler](https://github.com/palaashatri/texture-auto-upscaler) is a fork of `veryCoolTimo/texture-auto-upscaler`. **Neither is an owner-authored first-party bundle candidate.** Avoid duplicate brand/product slots for their features; choose authored ClipKit's existing FFmpeg adapter for media tasks, and separately review licensing for any permitted upstream reuse. Other verified original projects may be proposed later through the same policy, never added to this list by name similarity alone.
 
-**Distribution tiers:** (1) `core-minimal`: only fundamental SLOPOS shell, settings, files and recovery tools; (2) `first-party-catalog`: user-selectable supported applications, no implicit background services; (3) `desktop-full`: convenience meta-package on sufficiently capable hardware, subject to image size/RAM and opt-in review. Only apps proven functional and compatible are installable, and no unsupported PARAMA executables or 512 MB-heavy model stacks may be advertised as ready.
+**Distribution tiers:** (1) `core-minimal`: only fundamental SLOPOS shell, settings, files and recovery tools; (2) `first-party-catalog`: user-selectable supported applications, no implicit background services; (3) `desktop-full`: convenience meta-package on sufficiently capable hardware, subject to image size/RAM and opt-in review. Only apps proven functional and compatible are installable, and no unsupported executables or oversized model stacks may be advertised as ready.
 
-**Platform targets:** Linux/SLOPOS is the first real integration target. **PARAMA/SURYA is a future source-port/backend target** contingent on user processes, ABI, graphics, input, filesystem, security and a compatible runtime/toolkit. A Java Swing app implies future Java/JDK/AWT/Swing port; Python/Diffusers implies future interpreter/native dependency/graphics port; Rust/Iced/Slint implies platform backends. A written roadmap is not binary compatibility. Desktop entry, file dialogs, theme/icon roles, menu integration, accessibility and permissioned document actions must be tested per actual host.
+**Platform targets:** Linux/SLOPOS is the first real integration target.
 
 **Acceptance:** build/package provenance, real launch+file/clipboard/menu flow and failure recovery under Linux SLOPOS; low-memory/offload profile as relevant; no bundled binary unless the exact platform/runtime is proven; first-party curated source inventory must pass a fork/original-asset/licensing audit. Track readiness without claiming shipped support.
 
 ---
 
-## 21.9 Edge-first efficiency and Raspberry Pi Zero 2 W reference target
+## 21.9 Efficiency budgets
 
-**Status: FUTURE PORTABILITY / PERFORMANCE GOAL, NOT VERIFIED SUPPORT AND NOT AN AUTOMATIC SLOPOS-I RELEASE BLOCKER.** The Raspberry Pi Zero 2 W is the deliberate **floor-reference efficiency device** for SLOPOS and its optional applications, not the only supported computer. Hardware reference: 4× 1 GHz Cortex-A53 (ARMv8-A/AArch64), **512 MB LPDDR2 shared with graphics**, VideoCore IV GPU, microSD I/O and 2.4 GHz Wi-Fi. The official hardware specification must be used rather than assumptions based on modern Pi 4/5 hardware: https://www.raspberrypi.com/documentation/computers/zero.html. Inference, driver and framework compatibility on this board require actual investigation; running a CI build or AArch64 VM is *not* proof of board compatibility.
+**Status: future performance goal, not verified.** SLOPOS should stay light enough to be a reason to choose it over GNOME and KDE.
 
-### User-visible performance contract
-
-- **Responsive small work:** ordinary desktop navigation, app menu operations, typing, window switching, settings changes, file browsing, opening a small note and calculator tasks must feel interactive with no UI-thread waits on network, disk, parsing, codecs, model loading or D-Bus. External network and storage latency may increase *completion time* but must not freeze unrelated input or misrepresent pending state.
-- **Graceful large work:** batch operations, large archives/files, long transcoding, scans and AI jobs may take longer, but must stay bounded, cancellable, progress-reporting and recoverable. Streaming, bounded queues, incremental parsing/painting and backpressure are preferred over materializing entire large datasets. Distinguish cancellation from successful completion.
-- **Feature/capability tiers:** a **minimum edge session** includes shell, Files, Control Panels, terminal, calculator, notes and basic services with a simple visual theme; a **standard session** may add richer media and document functionality as separately measured; **accelerated/high-end features** (HDR/VRR, animated wallpapers, demanding local ML, heavy app workloads) are optional and never start expensive background daemons by default on edge hardware. Give truthful unavailable/degraded explanations and permit remote/offloaded jobs only with explicit user consent. Core offline navigation must work without an AI model or network.
-- **Implementation mechanisms:** lazy application/services startup; task-local bounded worker pools; memory-mapped or streamed data only where correct; texture/thumbnail/icon caches with explicit upper bounds and eviction; window/damage-based redraw; avoid idle animations, polling and excessive compositing; use efficient icon assets and lightweight fallbacks for blur/shadows. Do not replace a proven system library with homegrown code without benchmark and maintenance evidence (§21.8).
-- **Architecture/platform:** SLOPOS-I remains Linux/X11/Openbox (§3). Research a **Linux AArch64** armv8 baseline (armhf optional if dependency/API and ABI tests justify it), cross-build and package dependencies, actual kernel GPU/display/graphics stack, and GTK/X11 functionality. Future Wayland and PARAMA ARM64 are independent gates. Don't label a Pi-compatible CPU binary a supported device without real display/input/audio/network integration.
-
-### Instrumented edge benchmarks and provisional budgets
-
-First record a clean **actual Pi Zero 2 W baseline**: OS image/32- or 64-bit ABI, kernel, Xorg or other session, storage type, resolution (begin with **1280×720**, then test 1920×1080), GPU memory reservation, CMA, swap/zram status, services, device clocks, temperature/throttling and free memory. Run both cold and warmed cases over repeated trials; keep machine-wide and process-tree PSS/RSS, `MemAvailable`, swap pressure, CPU usage, UI event latency, frame pacing, disk I/O and energy if measurable. VM/emulation results are separate evidence with limitations.
-
-**Initial design targets only—subject to actual hardware calibration, not claimed passes:**
-
-| Scenario | Provisional quality target |
-|---|---|
-| Minimal idle desktop | **≥128 MiB `MemAvailable`** with all required edge-session services running at 720p, on the declared OS image; stable steady-state idle CPU without unnecessary high-frequency timers; distinguish kernel/cache accounting from per-process PSS. |
-| Local input/menus | Keyboard input/visible state **p95 ≤150 ms** and ordinary menu invocation **p95 ≤250 ms** during idle/light load, separately report worst-case and blocked operations. |
-| Window/frame responsiveness | Damage-driven rendering, no continuously rendered frames while visually idle; prefer **30 fps or better when interaction warrants it** at 720p if the actual driver permits, with honest frame-time distribution instead of an empty animation benchmark. |
-| Memory pressure and reliability | No application/system OOM, unbounded resident-growth loop, uncontrolled swap storm or unsaved-data loss in the declared small-workload suite; demonstrate cancellation/clean restart under constrained memory. |
-| Heavy/unsupported operation | UI remains usable, task can be cancelled or safely offloaded, and the exact local CPU/GPU/model/codec or dependency limitation is reported. No fabricated "fast" or "supported" status. |
-
-These are **aspirational candidate limits** until the hardware baseline and user-approved budgets are recorded. Missing hardware measurements remain `NOT_RUN`. Never weaken safety, output correctness, keyboard/accessibility, data integrity or a reproducible failure to meet a speed target.
-
-### Future acceptance backlog
-
-| ID | Depends on | Evidence to collect |
-|---|---|---|
-| EDGE-01 | QA-01, platform boot baseline | Real Pi Zero 2 W system inventory, instrumented reference workloads, memory/CPU/frame traces, temperature/power conditions and file/ABI/toolchain matrix. Record inability to test as `BLOCKED`, not pass. |
-| EDGE-02 | Minimum shell/apps, EDGE-01 | Run real Files/Settings/Calculator/Notes, menu/Dock and lifecycle journeys within validated memory/interaction budgets. Verify idle, repeated launch, low-storage and cancellation/failure cases. |
-| EDGE-03 | Optional media/Vision/Loom adapters | Capability-aware feature loading, small real document/media handoff, absence of idle ML/model loading and safe offload/unsupported cases under 512 MB. Report per-app compatibility separately. |
-| EDGE-04 | Future compositor or PARAMA backend as applicable | Repeat hardware tests on the relevant *actual* backend; never transfer X11 performance or emulator success to Wayland/PARAMA by assumption. |
-
-For *all future first-party apps*, require an **edge profile** (memory budget, normal startup and steady-state measurements, idle CPU/polling, no-network behavior, bounded input/file work, cancellation), plus a justified exception matrix where hardware or format constraints make some features unavailable. Optimize after profiling and preserve the modern and Classic design system/feature contracts; edge mode is an implementation capability tier, not a separate ugly, inaccessible product.
+- No UI-thread waits on network, disk, parsing, codecs or D-Bus. Long work is bounded, cancellable and reports progress.
+- Lazy service startup, bounded caches with eviction, damage-based redraw, no idle polling or idle animation.
+- Expensive features (HDR/VRR, animated wallpapers, local ML) are optional and start no daemons by default.
+- Before claiming any budget, measure idle memory, idle CPU, input and menu latency, frame times and launch time on a named machine, and compare with GNOME and KDE on the same machine. Unmeasured values are `NOT_RUN`.
 
 ---
 
@@ -402,7 +358,7 @@ For *all future first-party apps*, require an **edge profile** (memory budget, n
 
 **Comparison against the stated criteria:**
 
-- **(a) Stay on pinned gtk3-rs — rejected.** The bindings carry disputed "unmaintained" advisories, the `glib` 0.18 pin blocks upgrades, and fixes may never arrive. It keeps Classic pixel exactness hostage to a third-party theme engine and does nothing for the 2027 Wayland/PARAMA route.
+- **(a) Stay on pinned gtk3-rs — rejected.** The bindings carry disputed "unmaintained" advisories, the `glib` 0.18 pin blocks upgrades, and fixes may never arrive. It keeps Classic pixel exactness hostage to a third-party theme engine and does nothing for the 2027 Wayland route.
 - **(b) Move to GTK 4 through gtk4-rs — rejected.** GTK 4 deprecated its X11 backend and plans to remove it in GTK 5. It buys a newer dependency, not a secure X11 future, and still does not give SLOPOS ownership of text metrics or control geometry.
 - **(c) SLOPOS-owned stack — selected.** It gives deterministic geometry, rendering and HiDPI, keeps X11 behind one adapter, and leaves a mapping path to a future host backend. Accessibility is delegated to AccessKit rather than reimplemented.
 
@@ -410,7 +366,7 @@ For *all future first-party apps*, require an **edge profile** (memory budget, n
 
 - SLOPOS now owns text shaping, line breaking, input-method integration, widget coverage, theme rendering and the accessibility bridge. A missing control is a `slopos-ui` gap fixed in the toolkit, not a per-app workaround (AGENTS.md rule 3).
 - The AT-SPI path uses AccessKit's Unix adapter. Named-surface, focus and Orca journeys still need recorded evidence (§25); building without the default `atspi` feature is not an acceptance configuration.
-- X11 is the only host backend this generation. Adding a Wayland or PARAMA host is `platform` work and must not leak host types into controls.
+- X11 is the only host backend this generation. Adding a Wayland host is `platform` work and must not leak host types into controls.
 - Legacy donor crates (`slopos-shell`, `slopos-settings`, `slopos-catalogue`) and future engine adapters such as VTE or WebKitGTK may still link GTK 3. They are outside `slopos-ui`; replacing them is a separate task under §2.2.
 - Classic pixel exactness and integer HiDPI remain enforced by the §11 geometry tests; the toolkit does not inherit a third-party theme's metrics.
 

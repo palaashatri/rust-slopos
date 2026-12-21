@@ -39,7 +39,7 @@ pub const MAX_DECODE_ALLOC: u64 = 192 * 1024 * 1024;
 pub const MAX_SIDE: u32 = 32_768;
 /// SVGs are rasterised so their longer side is this many pixels.
 pub const SVG_RASTER_SIZE: u32 = 2048;
-/// Decoded-image cache budget. Sized for the 512 MB Pi Zero 2 W goal: a
+/// Decoded-image cache budget. Sized for low-memory machines: a
 /// decode of a 40 MP JPEG peaks near 280 MB, and the image on screen is held
 /// outside the cache, so the cache stays small.
 pub const CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;

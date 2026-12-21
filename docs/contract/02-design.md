@@ -198,13 +198,12 @@ Every user-visible change, and every change to this section or a spec dataset, i
 - **Accessibility:** complete keyboard path; AT-SPI role, name and state; focus order and focus return; text-scale check; non-color status (§9.14, §25).
 - **Truthfulness and performance:** provider-backed state only; determinate progress where possible; a cancel path exists; no UI-thread blocking; empty and error states are specified.
 - **2027 baseline:** the change meets §5.2.10. Each new WCAG 2.2 criterion it touches is listed with its test or recorded as `NOT_RUN`.
-- **Cross-project impact:** a change to semantic roles or icon roles lists its effect on the Loom adapter (§21.7.2) and on the PARAMA backend (§21.7.5) as `NONE`, `ADAPTER_UPDATE_NEEDED` or `NOT_RUN`.
+- **Cross-project impact:** a change to semantic roles or icon roles lists its effect on the Loom adapter (§21.7.2) as `NONE`, `ADAPTER_UPDATE_NEEDED` or `NOT_RUN`.
 - **Verification:** named tests and gallery fixtures; captures for default, pressed, disabled, focused and error states; unrun gates recorded as `NOT_RUN` in Part II.
 
-### 5.2.9 Shared semantics across SLOPOS, Loom and PARAMA
+### 5.2.9 Shared semantics across SLOPOS and Loom
 
 - **SLOPOS ↔ Loom [FUT-LOOM]:** the theme-token and chrome adapter maps SLOPOS semantic roles (surface, ink, accent, focus, selection, border, status, menu and title-bar roles, text scale, reduced motion, high contrast) onto Loom's semantic roles in `loom-design-bible/tokens/loom.toml`. The mapping lives in a versioned adapter, never in either project's core tokens. Where no role matches, Loom keeps its own default. Document content is never re-themed.
-- **SLOPOS ↔ PARAMA [FUT-PARAMA]:** PARAMA consumes the same theme datasets, layout profiles, icon manifests and app IDs through its `PlatformBackend`. It has no second theme engine (§21.7.5; PARAMA `AGENTS.md` §5.1).
 - **Independence:** each repository keeps its own release gates and evidence ledger. A change in one project's tokens never silently changes another's. The adapter version records what was mapped and tested.
 
 ### 5.2.10 2027 UX baseline

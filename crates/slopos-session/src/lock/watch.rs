@@ -64,6 +64,28 @@ pub fn decide(event: LogindEvent, locker_running: bool) -> Decision {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inhibitor {
+    /// Hold a sleep delay (taking one if none is held).
+    Take,
+    Release,
+    Keep,
+}
+
+/// What a message means for the delay inhibitor. It must be held whenever the
+/// screen is uncovered, so that suspend waits for the next lock.
+pub fn inhibitor_after(message: Message, locker_running: bool) -> Inhibitor {
+    match message {
+        Message::Logind(LogindEvent::PrepareForSleep(false)) | Message::LockerExited { .. } => {
+            Inhibitor::Take
+        }
+        // The screen is covered: suspend may go ahead. A "ready" that arrives
+        // after the locker already ended covers nothing.
+        Message::LockerReady if locker_running => Inhibitor::Release,
+        _ => Inhibitor::Keep,
+    }
+}
+
 /// The time since the last user input, from the X screensaver extension.
 pub struct IdleSource {
     conn: RustConnection,
@@ -140,24 +162,22 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
         let Some(message) = message else {
             continue;
         };
+        match inhibitor_after(message, watcher.locker_running) {
+            Inhibitor::Take if inhibitor.is_none() => {
+                inhibitor = bus.as_ref().and_then(take_inhibitor);
+            }
+            Inhibitor::Release => inhibitor = None,
+            Inhibitor::Take | Inhibitor::Keep => {}
+        }
         match message {
             Message::Logind(event) => {
-                if let LogindEvent::PrepareForSleep(false) = event {
-                    // Awake again: take the delay inhibitor for the next sleep.
-                    if inhibitor.is_none() {
-                        inhibitor = bus.as_ref().and_then(take_inhibitor);
-                    }
-                }
                 if decide(event, watcher.locker_running) == Decision::Lock {
                     log::info!("locking the screen for {event:?}");
                     watcher.start_locker();
                 }
             }
             Message::LockerExited { clean, lived } => watcher.locker_ended(clean, lived),
-            Message::LockerReady => {
-                // The screen is covered: suspend may go ahead.
-                inhibitor = None;
-            }
+            Message::LockerReady => {}
         }
     }
 }
@@ -451,6 +471,24 @@ mod tests {
             Decision::Nothing
         );
         assert_eq!(decide(LogindEvent::Unlock, false), Decision::Nothing);
+    }
+
+    #[test]
+    fn the_sleep_delay_is_held_again_after_every_unlock() {
+        let exited = Message::LockerExited {
+            clean: true,
+            lived: Duration::from_secs(60),
+        };
+        assert_eq!(
+            inhibitor_after(Message::LockerReady, true),
+            Inhibitor::Release
+        );
+        assert_eq!(inhibitor_after(exited, true), Inhibitor::Take);
+        assert_eq!(
+            inhibitor_after(Message::LockerReady, false),
+            Inhibitor::Keep,
+            "a late ready must not drop the delay"
+        );
     }
 
     #[test]

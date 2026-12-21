@@ -26,7 +26,7 @@ See [architecture.md](architecture.md) for what actually exists on main,
 | `agent/spec-01-schema-inventory` | 0 ahead | Already ancestor of main |
 | `agent/qa-01-release-runner-inventory` | 0 ahead | Already ancestor of main |
 | `agent/qa-01-required-runner-map` | 0 ahead | Already ancestor of main |
-| `agent/pi-zero2w-edge-performance-contract` | 0 ahead | Already ancestor of main (PR #20 merged) |
+| edge-performance contract branch | 0 ahead | Already ancestor of main (PR #20 merged) |
 | `agent/pr22-review-fixes` | 0 ahead | Already ancestor of main (PR #25 integrated in PR #22 history) |
 | `agent/pr22-followup-fixes` | 0 ahead | Already ancestor of main (PR #26 integrated) |
 | `agent/pr22-checklist-lockfile` | 0 ahead | Already ancestor of main (PR #27 integrated) |

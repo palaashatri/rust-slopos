@@ -1,0 +1,15 @@
+name = "Platinum"
+identifier = "com.slopos.theme.platinum"
+version = "1.0"
+author = "SLOPOS-I"
+description = "Classic Platinum theme inspired by Mac OS 8/9"
+is_dark = false
+accent = "#3A6BDD"
+
+[typography]
+system_font = "SF Pro Text"
+monospace_font = "SF Mono"
+size_small = 11
+size_body = 13
+size_title = 15
+size_large = 20

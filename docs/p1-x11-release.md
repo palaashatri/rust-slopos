@@ -21,7 +21,7 @@ are gated by the tasks IBUS-01, EDITOR-01, LOCK-01, PORTAL-01, SCREENSHOT-01,
 SHELL-02, SHELL-03, APP-06, FILES-03, PANELS-02 and TK-03 in
 [qa/p1-goal.json](../qa/p1-goal.json), and P1-RELEASE depends on them.
 
-**Not in P1:** PARAMA, custom Wayland compositor, Loom, Donkey, JWhisper,
+**Not in P1:** custom Wayland compositor, Loom, Donkey, JWhisper,
 JVosk, JForge or other independent repositories. Historic source work is
 preserved and selectively salvaged but does not become the active compositor.
 
@@ -152,7 +152,7 @@ Only each dependent native widget/screen waits for its shared control.
 - **VM integrated:** Xvfb/Openbox startup, click/keyboard/launch/window
   focus/resize/quit, actual directory/image/media files, app install,
   shell logout/restart, screenshots, package install/remove.
-- **Hardware:** low-end Pi Zero 2 W CPU/RAM profile where available;
+- **Hardware:** a low-end CPU/RAM profile where available;
   high-end GPU accelerated path separately; Wi-Fi/Bluetooth/display,
   HDR/VRR and input peripherals need explicit test hardware.
 - **Performance:** idle CPU/wakeups; cold launch; resident/private memory;

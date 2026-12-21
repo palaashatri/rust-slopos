@@ -44,7 +44,7 @@ pub fn format_of(name: &str) -> Option<(Format, &str)> {
         (".zip", Format::Zip),
     ];
     formats.into_iter().find_map(|(suffix, format)| {
-        let stem = &name[..name.len().checked_sub(suffix.len())?];
+        let stem = name.get(..name.len().checked_sub(suffix.len())?)?;
         (lower.ends_with(suffix) && !stem.is_empty()).then_some((format, stem))
     })
 }
@@ -999,5 +999,12 @@ mod tests {
         assert!(lands_inside(&root, &root.join("q"), Path::new("a/deep/x")));
         assert!(lands_inside(&root, &root.join("q"), Path::new("x/../a")));
         assert!(!lands_inside(&root, &root.join("q"), Path::new("/etc")));
+    }
+
+    #[test]
+    fn names_with_multibyte_characters_do_not_panic() {
+        assert!(format_of("éééé").is_none());
+        assert!(format_of("日本語.txt").is_none());
+        assert!(matches!(format_of("日本.zip"), Some((Format::Zip, "日本"))));
     }
 }

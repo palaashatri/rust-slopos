@@ -1,5 +1,10 @@
 # Preserved historical SLOPOS branches
 
+**2026-12-21:** every `archive/2026-10-30-*` tip and `classic-conformance` is now
+an ancestor of `main`, so their history survives without the branch names. The
+Wayland source is in [`wayland/`](../wayland/README.md). The icon proposals were
+not adopted and are in history (`assets/brand-proposals/` in commit `7d8f6da0`).
+
 Created on 2026-10-30 after auditing repository references. These are
 **permanent-intent archive branch names**, protecting old source independent
 of the original development branches. On 2026-10-30, a one-time GitHub Actions
@@ -33,7 +38,7 @@ verification; their histories remain in `main`.
 
 **Removed (14 original branch refs):**
 
-- Merged into `main` (10): `agent/pi-zero2w-edge-performance-contract`,
+- Merged into `main` (10): one edge-performance contract branch,
   `agent/pr22-checklist-lockfile`, `agent/pr22-followup-fixes`,
   `agent/pr22-rereview-fixes`, `agent/pr22-review-fixes`,
   `agent/qa-01-release-runner-inventory`,

@@ -1,0 +1,58 @@
+name: Wayland
+
+# The compositor workspace in wayland/ builds separately from the X11 product,
+# so it has its own job and only runs when it changes.
+on:
+  push:
+    branches: [main]
+    paths: ['wayland/**', '.github/workflows/wayland.yml', 'rust-toolchain.toml']
+  pull_request:
+    paths: ['wayland/**', '.github/workflows/wayland.yml', 'rust-toolchain.toml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wayland-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 3
+  RUST_BACKTRACE: 1
+
+jobs:
+  checks:
+    name: build, lint, test and headless protocol smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: wayland
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libclang-dev libdbus-1-dev libfontconfig-dev \
+            libwayland-dev wayland-protocols wayland-utils libxkbcommon-dev libxkbcommon-x11-dev \
+            libinput-dev libudev-dev libseat-dev libgbm-dev libdrm-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-dri3-dev libxcb-present-dev libxcb-shm0-dev libxcb-xfixes0-dev \
+            fonts-dejavu-core
+      - name: Select the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wayland
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Headless compositor protocol smoke
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          CARGO_TARGET_DIR="$PWD/target" bash scripts/verify-compositor-headless-runtime.sh

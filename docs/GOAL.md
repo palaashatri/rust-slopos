@@ -8,7 +8,7 @@ Control Panels, Software and real shell status/OSD/notifications.
 [p1-x11-release.md](p1-x11-release.md) and the real installed
 Linux QA passes, not a collection of compiling placeholder windows.
 
-This goal **excludes** a Wayland/Smithay compositor, PARAMA, Loom,
+This goal **excludes** a Wayland/Smithay compositor, Loom,
 Donkey and all other external repositories. Historic code is preserved
 under archive refs; selectively adapt only audited source/tests.
 

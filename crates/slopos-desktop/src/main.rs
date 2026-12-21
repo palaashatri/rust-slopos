@@ -957,6 +957,8 @@ mod tests {
                 format!("[Desktop Entry]\nType=Application\nName=T\nExec=/bin/sh -c true\n{extra}"),
             )
             .unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             path
         };
         let (argv, terminal) = launcher_command(&entry("a.desktop", "")).unwrap();

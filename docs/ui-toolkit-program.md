@@ -4,9 +4,7 @@ Status: **early foundation**, not a released general-purpose toolkit.
 Owner direction: one Rust-first, MIT-licensed first-party UI system
 **developed and maintained inside SLOPOS** for its shell and native apps;
 reusable by independent desktop applications (including Loom, ClipKit,
-Donkey and small utilities). PARAMA is an eventual source-port
-target, not a supported host. This program does not authorize a SLOPOS-II
-compositor rewrite or invalidate the existing X11/Openbox roadmap.
+Donkey and small utilities).
 
 ## Decision: SLOPOS owns the permanent toolkit by default
 
@@ -33,7 +31,7 @@ Target dependency direction:
     App/desktop shell
        -> portable widget/layout/state/theme/animation packages
        -> renderer-neutral command/scene packages
-       -> platform host (X11, Wayland, Win32, macOS, future PARAMA)
+       -> platform host (X11, Wayland, Win32, macOS)
        -> reference software renderer OR optional GPU renderer
 
 An app can also use a dedicated editor canvas while sharing the same
@@ -49,15 +47,15 @@ for a narrow use.
 
 **What was checked.** On 2026-12-12 the current documentation for each library
 was queried (Context7) for rendering model, repaint behaviour and accessibility.
-**What was not checked:** nothing was built or measured; no Raspberry Pi Zero 2 W
+**What was not checked:** nothing was built or measured; no low-end device
 was used; no licence or dependency audit was done; behaviour of versions other
 than the documentation indexed that day is unknown.
 
 | Toolkit | Findings from its documentation | Why not adopted |
 | --- | --- | --- |
-| Dear ImGui | The UI is issued every frame (`NewFrame` ... `Render`). Its wiki has a recipe for idling outside ImGui, so a power-saving loop is possible but is the application's job. The documentation retrieved says nothing about accessibility. | An idle-friendly loop must be built and kept correct (AGENTS.md rule 4, no polling, and idle CPU on the Pi Zero 2 W). No accessibility tree is documented, and SLOPOS requires one for every control. Classic's pixel-exact geometry is not what it draws. It would also replace every app. Reasonable for a debug overlay or tool. |
+| Dear ImGui | The UI is issued every frame (`NewFrame` ... `Render`). Its wiki has a recipe for idling outside ImGui, so a power-saving loop is possible but is the application's job. The documentation retrieved says nothing about accessibility. | An idle-friendly loop must be built and kept correct (AGENTS.md rule 4, no polling, and idle CPU on low-end machines). No accessibility tree is documented, and SLOPOS requires one for every control. Classic's pixel-exact geometry is not what it draws. It would also replace every app. Reasonable for a debug overlay or tool. |
 | egui | AccessKit support is on by default in native `eframe` apps (`Context::enable_accesskit()` for other integrations). `request_repaint` and `request_repaint_after` let an integration sleep until a repaint is requested; each request runs two passes. | The closest fit, but it is still immediate-mode: the whole UI runs again on each repaint, and the Classic System 7 look is pixel-exact bitmaps and 1 px bevels that SLOPOS already reproduces. Adopting it means rewriting every app and giving up a toolkit the project owns. |
-| GPUI | A GPU-accelerated "hybrid immediate and retained" framework. Its source shows X11 and Wayland platform code on Linux and a GPU renderer (Metal on macOS). No accessibility documentation was found in the results. | It needs a GPU API. The VideoCore IV of the Pi Zero 2 W is believed not to offer Vulkan; that was not verified and must be checked on the hardware before any GPU path is approved. Accessibility could not be confirmed. It is developed alongside Zed, and adopting it would reopen the settled decision that SLOPOS owns its toolkit. |
+| GPUI | A GPU-accelerated "hybrid immediate and retained" framework. Its source shows X11 and Wayland platform code on Linux and a GPU renderer (Metal on macOS). No accessibility documentation was found in the results. | It needs a GPU API. Low-end GPUs may not offer Vulkan; that was not verified and must be checked on hardware before any GPU path is approved. Accessibility could not be confirmed. It is developed alongside Zed, and adopting it would reopen the settled decision that SLOPOS owns its toolkit. |
 
 **Consequences.** Keep `slopos-ui` and the software `RasterSurface` as the
 reference. The optional GPU executor (`render::gpu`, behind the `gpu` feature)
@@ -81,7 +79,7 @@ that a prototype shows meets the idle-CPU goal.
 - Headless unit tests cover ordering, command-budget overflow, scale,
   clipping boundary pixels, invalid geometry and animation endpoints.
 - No GPU renderer, new text/layout engine, compositor, generic widget tree,
-  mobile support or PARAMA port is implied by M0.
+  mobile support is implied by M0.
 
 The current scene representation uses existing SLOPOS geometry and `std`.
 That is acceptable for incubation; a later independent portable core must
@@ -163,9 +161,8 @@ controls or force unreviewed public API changes.
 
 ## Baseline hardware and non-goals
 
-- **Low end:** Raspberry Pi Zero 2 W (512 MB) is an *aspirational test
-  target*, not yet verified. Budget memory and idle CPU, skip gratuitous
-  effects, keep render lists bounded, and lazy-load heavyweight resources.
+- **Low end:** no particular device is verified. Budget memory and idle CPU, skip
+  gratuitous effects, keep render lists bounded, and lazy-load heavyweight resources.
 - **High end:** use GPU acceleration when it produces measured improvement
   on powerful Windows/Linux/macOS computers. High refresh-rate rendering
   must not require busy polling while the UI is idle.
@@ -175,9 +172,6 @@ controls or force unreviewed public API changes.
 - **AI/ML inference, FFmpeg and hardware drivers:** existing mature native
   libraries may remain external. "One first-party language" is not a
   promise to rewrite every dependency in Rust.
-- **PARAMA:** needs separate input, allocator, surface, event loop and
-  capability/IPC adapters, plus proven userspace isolation and graphics;
-  Linux code cannot simply be recompiled for PARAMA.
 - **License:** our new source is MIT. Dependencies, firmware, icons, fonts
   and model files retain their own licenses; review redistributability and
   source attribution before packaging.

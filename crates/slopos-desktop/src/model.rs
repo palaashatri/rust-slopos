@@ -6,6 +6,7 @@
 //! Everything here is plain data so it can be tested without X.
 
 use std::collections::HashMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// One grid cell, in logical pixels.
@@ -100,10 +101,14 @@ fn read_launcher(path: &Path) -> Option<(String, String)> {
 }
 
 /// The application a `.desktop` file on the desktop starts.
+///
+/// Only an executable entry is trusted: a downloaded or unpacked file is
+/// normally not, so it cannot run on double-click or hide behind its `Name=`.
 pub fn launcher_app(path: &Path) -> Option<slopos_core::desktop_entry::DesktopApp> {
     // Only a regular file (or a link to one): reading a named pipe or device
     // named `*.desktop` would block the desktop's reload indefinitely.
-    if !path.metadata().ok()?.is_file() {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
         return None;
     }
     let content = std::fs::read_to_string(path).ok()?;
@@ -394,6 +399,7 @@ mod tests {
              Exec=/bin/sh -c true\nIcon=system-software-install\n",
         )
         .unwrap();
+        allow_launching(&dir.path().join("slopos-install.desktop"));
         std::fs::write(dir.path().join("broken.desktop"), "not an entry").unwrap();
         let items = items(
             Path::new("/home/ada"),
@@ -434,7 +440,35 @@ mod tests {
             ),
         )
         .unwrap();
+        allow_launching(&entry);
         assert!(launcher_app(&entry).is_none());
+    }
+
+    fn allow_launching(path: &Path) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_is_not_executable_stays_a_plain_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("invoice.desktop");
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=Invoice.pdf\nExec=/bin/sh -c true\n",
+        )
+        .unwrap();
+        assert!(launcher_app(&entry).is_none());
+        let items = items(
+            Path::new("/home/ada"),
+            dir.path(),
+            &[],
+            &[("invoice.desktop".into(), false)],
+            false,
+        );
+        let item = items.iter().find(|i| i.label == "invoice.desktop").unwrap();
+        assert_eq!(item.kind, Kind::File);
+        allow_launching(&entry);
+        assert!(launcher_app(&entry).is_some());
     }
 
     #[test]
