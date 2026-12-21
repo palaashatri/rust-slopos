@@ -93,7 +93,6 @@ None of these block SLOPOS-I releases. Details are in contract §21.6–21.10 ([
   - Integrate [Loom](https://github.com/palaashatri/rust-loom) Writer/Sheets/Present while Loom stays an independent cross-platform suite.
   - Offline Live Text, Copy Subject, Visual Look Up, dictation and writing tools, in the style of Apple Vision.
   - A SLOPOS-owned compositor for HDR/VRR, Spaces and live wallpapers.
-  - SLOPOS as [PARAMA](https://github.com/palaashatri/parama)'s desktop, once that OS can host secure native apps.
 - **Compatibility done properly:** run Windows apps through a verified Wine/Proton workflow; Raven stays an experimental evaluation. "It launches" is not enough: installation, real use, persistence, recovery and uninstall are tested per app and version, and GPU/display behaviour on real hardware.
 - **Lessons from other systems:**
   - [Vinix](https://vinix-os.org/): user-space ABI compatibility and memory discipline.
@@ -102,9 +101,7 @@ None of these block SLOPOS-I releases. Details are in contract §21.6–21.10 ([
 - **First-party apps:** only independently authored projects with verified rights can be bundled. The candidates are Loom, ClipKit, JWhisper, JVosk, JForge, PyForge, Donkey and ICStudio.
   - JTorch and Benchmarks stay independent tooling.
   - Tricycle and texture-auto-upscaler are upstream forks and are excluded.
-- **Small devices:** the Raspberry Pi Zero 2 W (4× Cortex-A53, 512 MB RAM) is the low-end reference.
-  - The approach: minimum, standard and accelerated capability tiers, lazy services, and memory and idle-CPU budgets.
-  - The targets (e.g. ≥128 MiB `MemAvailable` at idle) are unverified until measured on the board.
+- **Efficiency:** lazy services, bounded caches, no idle polling.
 - **2027 platform reality:** GNOME 50 dropped its X11 session, Plasma 6.8 is Wayland-only and GTK 4 has deprecated X11. SLOPOS-I stays on X11 for this generation and tracks the risks: which distributions still offer X11 logins, the GTK 3 bindings (the reason SLOPOS now has its own toolkit), Flatpak portals, WCAG 2.2-level accessibility and supply-chain hygiene.
 
 ## Design

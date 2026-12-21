@@ -18,7 +18,7 @@ usage remain required. The general-purpose toolkit and native apps must not
 require an active SLOPOS desktop session.
 
 SLOPOS-I remains X11 + Openbox; changes here do not authorize a compositor
-rewrite, Wayland migration or a PARAMA port. Classic visual geometry and
+rewrite, Wayland migration. Classic visual geometry and
 existing daily-use behavior remain protected.
 
 ## Dependency boundaries
@@ -33,7 +33,7 @@ existing daily-use behavior remain protected.
 | `apps/*` | UI controllers, isolated app models and user journeys | Private shell internals and raw GTK UI |
 
 All public toolkit primitives are platform-neutral. Hardware integrations
-are adapters. Native macOS/Windows/Wayland/PARAMA hosts require their own
+are adapters. Native macOS/Windows/Wayland hosts require their own
 port and acceptance gates; no unsupported portability claims.
 
 ### Shared ownership — do not fork it in each app
@@ -104,7 +104,7 @@ motion integration into shell. Do not block CPU-only apps on GPU milestone.
 **Wave 3 — platform portability/extended suite:**
 Native host adapters and on-platform Windows/macOS smoke tests; advanced
 Files/media features; Terminal, Notes, System Monitor, Screenshot and other
-contract apps; a *separately approved* PARAMA study. No implicit rewrite of
+contract apps. No implicit rewrite of
 the current compositor.
 
 ## Definition of done per vertical slice
@@ -129,8 +129,7 @@ the current compositor.
    For system settings: read-after-write, elevation denial, hotplug/reconnect
    and no secret disclosure.
 8. Actual performance results name hardware, OS, backend, input workload,
-   idle CPU/memory, p95 frame/input latency and test SHA. Raspberry Pi
-   Zero 2 W is *aspirational*, not verified.
+   idle CPU/memory, p95 frame/input latency and test SHA. No low-end device is verified.
 
 Follow [swarm-execution.md](swarm-execution.md) for task IDs, file leases,
 dependency gates and the coordinator's integration procedure. The original

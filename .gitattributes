@@ -1,4 +1,4 @@
-# Release and QA entry points must remain executable on Linux/FreeBSD checkouts.
+# Release and QA entry points must remain executable on Linux checkouts.
 /*.sh text eol=lf
 /scripts/** text eol=lf
 /packaging/**/*.sh text eol=lf

@@ -537,7 +537,6 @@ check_static_packaging() {
     packaging/vm/_stage2-verify.sh
     packaging/vm/_stage2-reqa.sh
     packaging/vm/task-3.10-dod.sh
-    scripts/verify_pi.sh
     scripts/verify_daily_driver_checklist.sh
     scripts/verify-compositor-completion.sh
     scripts/verify-compositor-gesture-runtime.sh

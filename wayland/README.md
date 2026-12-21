@@ -38,8 +38,9 @@ selection, drag and drop and text input with real clients.
 which Xvfb does not provide), DRM/KMS, XWayland, real input devices and any
 hardware. Treat everything outside the headless smoke as untested.
 
-## Known duplication
+## What survives
 
-The root workspace has newer versions of several of these pieces (`slopos-ui`,
-the native apps). Which toolkit the compositor desktop uses is an open decision.
-Do not copy code between the two without tests.
+See [docs/platform-decisions.md](../docs/platform-decisions.md): `slopos-ui`
+replaces the kit, SDK and renderer here, and the root shell and apps replace the
+old ones. Those crates stay until their replacements run on the compositor. Do not
+add features to them.

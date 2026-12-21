@@ -5,7 +5,7 @@
 //! anti-alias, and their goldens must not move, so these are separate
 //! commands ([`DrawCommand::SmoothRoundedRect`] and [`DrawCommand::Shadow`]).
 //!
-//! Bounds, for the 512 MB Pi Zero 2 W target:
+//! Bounds, for low-memory machines:
 //! - A shadow's blur is clamped to [`MAX_SHADOW_BLUR`] logical pixels.
 //! - The blur works on one 8-bit coverage mask, and the mask is capped at
 //!   [`MAX_SHADOW_MASK_PIXELS`] device pixels (about 2 MiB). A larger shadow

@@ -60,9 +60,7 @@ shell execution.
 - Authenticated IPC and app identities; no world-writable unauthenticated
   agent socket. Tests must cover prompt injection, forged app identities,
   revoked permissions, cancellation and result verification.
-- PARAMA: shared versioned protocol and service contract only, after native
-  Ring 3/IPC/capabilities; never place model inference into BRAHMA.
 
 **Non-goals:** claiming this preview hears, sees, manages files, remembers
-conversations, clicks GUI controls, or runs natively on PARAMA. All of those
+conversations, or clicks GUI controls. All of those
 need separate code and evidence.

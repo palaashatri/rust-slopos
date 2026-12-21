@@ -75,4 +75,4 @@ discovery. They need GStreamer installed.
 - Not built: playlists, full-screen, audio and subtitle track selection,
   hardware decoding, and embedded subtitle tracks.
 - Video synchronisation is handled by GStreamer. It has not been measured on
-  a Raspberry Pi or other low-end hardware.
+  low-end hardware.

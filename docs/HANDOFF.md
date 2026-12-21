@@ -106,7 +106,7 @@ and `figma-extract-screenshots.json` (colours sampled from owner screenshots).
    bevels, so a Modern theme is colours and metrics only; the picker has never been
    used in a running session.
 6. **#161**: the Modern look has NOT been matched to the gpui-kit pages (never viewed;
-   `MODERN` radii/shadow/padding are authored guesses). #159: Pi Zero 2 W cost of the
+   `MODERN` radii/shadow/padding are authored guesses). #159: low-end cost of the
    shadow is NOT measured (debug build: ~15 ms window-size, ~384 ms at the cap).
 7. Older: #93 (Software parses package-manager stdout), #89 (CI runs 3 of 22 QA
    journeys; needs owner approval for the CI step).

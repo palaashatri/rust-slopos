@@ -2,7 +2,7 @@ SLOPOS-I third-party notices
 ============================
 
 SLOPOS-I first-party code and original assets are MIT-licensed. Third-party
-Rust crates, fonts, model weights, Linux/FreeBSD components, drivers, firmware,
+Rust crates, fonts, model weights, Linux components, drivers, firmware,
 codecs and services remain owned by their respective authors and retain their
 own licenses. The repository-level LICENSE does not relicense them.
 
@@ -21,7 +21,7 @@ guessed crate inventory in project documentation.
 System substrate
 ----------------
 
-Externally supplied components may include the Linux or FreeBSD kernel, DRM/KMS
+Externally supplied components may include the Linux kernel, DRM/KMS
 drivers, Mesa, Vulkan/OpenGL implementations, PipeWire, NetworkManager, BlueZ,
 UDisks2, systemd/logind, XWayland and installed fonts. They are not covered by
 the SLOPOS-I MIT grant.

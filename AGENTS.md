@@ -47,7 +47,7 @@ For a quicker loop on one crate, use `cargo test -p <crate>`.
 1. **Show real state only.** Status, devices, networks and levels come from `slopos-services` providers. If a provider is missing, say "unavailable". Never hard-code a value or parse ad-hoc command output. The tests in `crates/slopos-session/tests/repo_invariants.rs` guard against the old fake strings and the retired GTK programs; keep them.
 2. **New UI uses the SLOPOS toolkit** (`crates/slopos-ui`), not GTK. Nothing under `apps/` may depend on GTK (`check-architecture.py` enforces this). The GTK 3 crates (`slopos-shell`, `slopos-settings`, `slopos-catalogue`) were deleted once their native replacements shipped; no first-party GTK surface may come back.
 3. **A control that's missing goes into the toolkit**, with a state machine, tests and an accessibility node. Don't build a one-off inside an app.
-4. **No busy loops or polling timers.** Block on events (X11 `wait_for_event`, poll(2), D-Bus signals) and wake threads explicitly. Idle CPU matters, because the low-end target is a Raspberry Pi Zero 2 W.
+4. **No busy loops or polling timers.** Block on events (X11 `wait_for_event`, poll(2), D-Bus signals) and wake threads explicitly. Idle CPU and memory matter on low-end machines.
 5. **Launch programs with `slopos_core::process::launch`.** It detaches the program and reaps it. Don't hard-code one terminal or editor; use the candidate lists in `process.rs`.
 6. **Every behaviour change gets a test.** Keep logic in plain modules that can be tested without X. Test UI by sending events and checking pixels or accessibility trees. If something can only be checked on a display, add it to `smoke-session.sh`.
 7. **Don't weaken tests or CI to get green.** If a check can't run, report it as not run, never as passed.
@@ -58,9 +58,10 @@ For a quicker loop on one crate, use `cargo test -p <crate>`.
 ## Settled decisions
 
 - X11 and Openbox is what ships in this generation. On 2026-12-21 the owner gave the go-ahead to resume the SLOPOS compositor and wgpu toolkit; that work lives in the separate workspace [wayland/](wayland/README.md). It must not change what the X11 packages and ISOs ship.
+- [docs/platform-decisions.md](docs/platform-decisions.md) (2026-12-21): Wayland is the target, `slopos-ui` is the only toolkit, wgpu is an optional backend of it, and one shell and app set survives. PARAMA, Raspberry Pi and FreeBSD are out of scope.
 - SLOPOS owns its toolkit: tiny-skia, cosmic-text, resvg and x11rb, with AccessKit for accessibility. Keep X11 types out of public toolkit APIs other than `platform`.
-- One monorepo. Loom and PARAMA are separate projects with their own repositories and gates.
-- Future goals (SLOPOS Intelligence, Modern style, compositor, PARAMA desktop, edge tiers) are in §21.6–21.10. They are planned, not current work, unless the owner asks for them.
+- One monorepo. Loom is a separate project with its own repository and gates.
+- Future goals (SLOPOS Intelligence, Modern style, compositor, efficiency budgets) are in §21.6–21.10. They are planned, not current work, unless the owner asks for them.
 
 ## Git
 
@@ -86,7 +87,7 @@ Rust applications without requiring a SLOPOS session, X11 or a Linux desktop.
    merely to add an abstraction.
 3. Keep renderers event driven. No animation frame timer when nothing is
    moving. Motion must respect reduced-motion preferences; effect complexity,
-   caches and draw-list sizes must be bounded for the 512 MB Pi Zero 2 W goal.
+   caches and draw-list sizes must be bounded for low-memory machines.
 4. Cross-platform public APIs must use toolkit-owned types rather than
    platform SDK types. Provide native host adapters and isolate any FFI.
 5. Every control needs keyboard navigation, focus behavior, pointer
@@ -159,7 +160,7 @@ application set: Calculator, Files, Image Viewer, Media, Control Panels,
 Software, basic shell status/OSDs, and (owner decision, 2026-11-28) the
 IBus input method, Text Editor, screen lock, file chooser portal and
 Screenshot app (PRs #53–#58). The exact phase/gate list is in
-[docs/p1-x11-release.md](docs/p1-x11-release.md). No Loom, Donkey, PARAMA,
+[docs/p1-x11-release.md](docs/p1-x11-release.md). No Loom, Donkey,
 custom compositor, or unapproved GPU backend work may displace these
 (the compositor work in `wayland/` runs beside P1, not ahead of it).
 

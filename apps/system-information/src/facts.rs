@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn arm_cpuinfo_uses_the_board_model_and_counts_cores() {
-        let text = "processor\t: 0\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\nHardware\t: BCM2835\nModel\t\t: Raspberry Pi Zero 2 W Rev 1.0\n";
+        let text = "processor\t: 0\nprocessor\t: 1\nprocessor\t: 2\nprocessor\t: 3\nHardware\t: BCM2835\nModel\t\t: Example ARM board Rev 1.0\n";
         let cpu = parse_cpuinfo(text).unwrap();
         assert_eq!(cpu.logical, 4);
         assert_eq!(cpu.model.as_deref(), Some("BCM2835"));

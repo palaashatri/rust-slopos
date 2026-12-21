@@ -24,7 +24,7 @@ decorate. The first set, in order, each its own slice with tests:
   `slopos_ui::animation::MotionPreference`. `animation::progress` already
   completes at once when motion is reduced.
 - **Bounded.** One or two animated properties per surface; no blur or
-  full-screen effects on the 512 MB Pi Zero 2 W target.
+  full-screen effects on low-memory machines.
 - **Tested.** Sampling is tested headless with injected elapsed time; the
   scheduler is tested to request no frame once the animation ends.
 
