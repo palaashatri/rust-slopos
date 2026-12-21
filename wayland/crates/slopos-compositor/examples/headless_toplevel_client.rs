@@ -128,7 +128,9 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for State {
                     return;
                 }
                 let states = states
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .map(|bytes| u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
                     .collect();
                 state.last_toplevel_configure = Some(ToplevelConfigure {

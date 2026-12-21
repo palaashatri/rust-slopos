@@ -566,9 +566,13 @@ fn rasterize_cosmic_glyph(
     let pixel_count = width.checked_mul(height)? as usize;
     let data = match image.content {
         SwashContent::Mask => image.data,
-        SwashContent::Color | SwashContent::SubpixelMask => {
-            image.data.chunks_exact(4).map(|pixel| pixel[3]).collect()
-        }
+        SwashContent::Color | SwashContent::SubpixelMask => image
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect(),
     };
     if data.len() != pixel_count {
         return None;

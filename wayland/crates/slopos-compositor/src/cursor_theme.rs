@@ -639,7 +639,7 @@ mod tests {
         let c = default_arrow();
         let mut has_black = false;
         let mut has_white = false;
-        for px in c.argb.chunks_exact(4) {
+        for px in c.argb.as_chunks::<4>().0 {
             let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
             if a == 0xFF && b == 0x00 && g == 0x00 && r == 0x00 {
                 has_black = true;
@@ -669,7 +669,13 @@ mod tests {
     #[test]
     fn shape_is_non_trivial_and_bounded() {
         let c = default_arrow();
-        let opaque = c.argb.chunks_exact(4).filter(|px| px[3] == 0xFF).count();
+        let opaque = c
+            .argb
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] == 0xFF)
+            .count();
         // Comfortably more than a stray pixel, comfortably less than the whole canvas.
         assert!(opaque > 20);
         assert!(opaque < (c.width * c.height) as usize);
