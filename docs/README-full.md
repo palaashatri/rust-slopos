@@ -10,9 +10,9 @@ SLOPOS-I is an experimental Linux desktop environment with a compact, Classic-Ma
 
 **Status: alpha.** It runs, and the pieces below work, but it is not ready for daily use and is nowhere near GNOME or KDE in coverage.
 
-![A SLOPOS-I session: the menu bar at the top, Calculator in the middle, and the Dock at the bottom with Files and XTerm pinned and Calculator running](screenshots/session-dock-calculator.png)
+![A SLOPOS-I session: the menu bar at the top, Calculator in the middle, and the Dock at the bottom with the pinned apps and Calculator running](screenshots/session-dock-calculator.png)
 
-*A session from the CI smoke test (Xvfb, 1280×800, Openbox). Calculator shows 42 after `7*6=`. The Dock has two pinned apps and Calculator running and active; its icon is the generic one because the test tree has no desktop entry for it. This shows the session working, not a visual-conformance result.*
+*A session capture (Xvfb, 1280×800, Openbox, SLOPOS Platinum theme). Calculator shows 144 after `12*12=`. The Dock carries the pinned apps and a tile for the running Calculator. This shows the session working, not a visual-conformance result.*
 
 ## Screenshots
 
@@ -22,8 +22,8 @@ Captured from real sessions (Xvfb + Openbox with the SLOPOS top bar, and the liv
 |---|---|
 | ![Files with the Places sidebar, theme icons and its menus in the global menu bar](screenshots/p1/files.png) | ![Control Panels on the Desktop page](screenshots/p1/control-panels-desktop.png) |
 | Files: its File/Edit/View/Go menus live in the top bar | Control Panels: choosing a desktop picture repaints the desktop |
-| ![Software listing a signed catalogue](screenshots/p1/software.png) | ![The live ISO's desktop in QEMU](screenshots/p1/iso-amd64-desktop.png) |
-| Software: a QA catalogue signed with a throwaway key | The amd64 live ISO booted in QEMU |
+| ![Software on its Native (apt) tab](screenshots/p1/software.png) | ![The live ISO's desktop in QEMU](screenshots/p1/iso-amd64-desktop.png) |
+| Software: the Native (apt) tab; the SLOPOS tab beside it lists the signed catalogue | The amd64 live ISO booted in QEMU |
 
 ## What works today
 

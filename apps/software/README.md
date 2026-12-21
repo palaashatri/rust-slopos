@@ -4,7 +4,7 @@ The native software installer. It shows a catalogue of AppImage applications
 and installs, updates and removes them. Every catalogue and every entry is
 signed, and it checks the signature before it shows anything.
 
-![Software with a QA catalogue](screenshots/software.png)
+![Software on its Native (apt) tab](screenshots/software.png)
 
 *Captured 2026-11-27 (`scripts/capture-p1-screenshots.sh`). The catalogue is a
 QA fixture signed with a key generated for that capture. It is not a real
