@@ -1,5 +1,11 @@
 # Preserved historical SLOPOS branches
 
+**2026-12-21:** every `archive/2026-10-30-*` tip and `classic-conformance` is now
+an ancestor of `main`, so their history survives without the branch names. The
+Wayland source is in [`wayland/`](../wayland/README.md) and the icon proposals in
+`assets/brand-proposals/`. The branches have not been deleted; that needs the
+owner's approval.
+
 Created on 2026-10-30 after auditing repository references. These are
 **permanent-intent archive branch names**, protecting old source independent
 of the original development branches. On 2026-10-30, a one-time GitHub Actions

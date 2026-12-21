@@ -57,7 +57,7 @@ For a quicker loop on one crate, use `cargo test -p <crate>`.
 
 ## Settled decisions
 
-- X11 and Openbox for this generation. No Wayland compositor work without the owner's go-ahead (§21.10 lists when to raise it).
+- X11 and Openbox is what ships in this generation. On 2026-12-21 the owner gave the go-ahead to resume the SLOPOS compositor and wgpu toolkit; that work lives in the separate workspace [wayland/](wayland/README.md). It must not change what the X11 packages and ISOs ship.
 - SLOPOS owns its toolkit: tiny-skia, cosmic-text, resvg and x11rb, with AccessKit for accessibility. Keep X11 types out of public toolkit APIs other than `platform`.
 - One monorepo. Loom and PARAMA are separate projects with their own repositories and gates.
 - Future goals (SLOPOS Intelligence, Modern style, compositor, PARAMA desktop, edge tiers) are in §21.6–21.10. They are planned, not current work, unless the owner asks for them.
@@ -160,7 +160,8 @@ Software, basic shell status/OSDs, and (owner decision, 2026-11-28) the
 IBus input method, Text Editor, screen lock, file chooser portal and
 Screenshot app (PRs #53–#58). The exact phase/gate list is in
 [docs/p1-x11-release.md](docs/p1-x11-release.md). No Loom, Donkey, PARAMA,
-custom compositor, or unapproved GPU backend work may displace these.
+custom compositor, or unapproved GPU backend work may displace these
+(the compositor work in `wayland/` runs beside P1, not ahead of it).
 
 The existing SLOPOS Design Bible lives at
 [docs/contract/02-design.md](docs/contract/02-design.md) §5.2. Do not
