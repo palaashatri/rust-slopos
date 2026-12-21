@@ -37,6 +37,8 @@ pub enum OpError {
     Cancelled,
     #[error("“{}” already exists", .0.display())]
     Exists(PathBuf),
+    #[error("replacing “{}” would delete the item being moved or copied", .0.display())]
+    ReplacesParent(PathBuf),
     #[error("can't use the name “{0}”: {1}")]
     InvalidName(String, &'static str),
     #[error("can't put “{}” inside itself", .0.display())]
@@ -350,7 +352,9 @@ fn resolve_target(
     if fs::symlink_metadata(&target).is_err() {
         return Ok(Some((target, false)));
     }
-    if target == source {
+    // By folder identity, so a symlinked or bind-mounted path to the same
+    // folder can never "replace" a file with itself.
+    if source.parent().is_some_and(|dir| same_dir(dir, dest_dir)) {
         // Duplicating in place always keeps both.
         let unique = unique_name(dest_dir, &name.to_string_lossy());
         return Ok(Some((dest_dir.join(unique), false)));
@@ -364,6 +368,46 @@ fn resolve_target(
         ))),
         Conflict::Replace => Ok(Some((target, true))),
     }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    let id = |path: &Path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+    a == b || matches!((id(a), id(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Refuse a [`Conflict::Replace`] that would delete a folder holding one of the
+/// sources (moving `x/foo/foo` up into `x`), before anything is committed.
+fn refuse_replacing_a_parent(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    conflict: Conflict,
+) -> OpResult<()> {
+    if conflict != Conflict::Replace {
+        return Ok(());
+    }
+    let replaced: Vec<(PathBuf, u64, u64)> = sources
+        .iter()
+        .filter_map(|source| {
+            let target = dest_dir.join(source.file_name()?);
+            let meta = fs::symlink_metadata(&target).ok()?;
+            meta.is_dir().then(|| (target, meta.dev(), meta.ino()))
+        })
+        .collect();
+    for source in sources {
+        let Some(Ok(parent)) = source.parent().map(fs::canonicalize) else {
+            continue;
+        };
+        for folder in parent.ancestors() {
+            let Ok(meta) = fs::metadata(folder) else {
+                continue;
+            };
+            let id = (meta.dev(), meta.ino());
+            if let Some((target, ..)) = replaced.iter().find(|(_, d, i)| (*d, *i) == id) {
+                return Err(OpError::ReplacesParent(target.clone()));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn refuse_into_itself(source: &Path, dest_dir: &Path) -> OpResult<()> {
@@ -429,7 +473,7 @@ fn preflight_conflicts(
         return Ok(());
     }
     for source in sources {
-        if skip_same_folder_moves && source.parent() == Some(dest_dir) {
+        if skip_same_folder_moves && source.parent().is_some_and(|dir| same_dir(dir, dest_dir)) {
             continue;
         }
         let Some(name) = source.file_name() else {
@@ -465,6 +509,7 @@ pub fn copy_into(
     }
     job.total_bytes.store(total, Ordering::Relaxed);
     preflight_conflicts(sources, dest_dir, conflict, false)?;
+    refuse_replacing_a_parent(sources, dest_dir, conflict)?;
     let mut created = Vec::new();
     let mut done: Vec<PathBuf> = Vec::new();
     for source in sources {
@@ -511,11 +556,12 @@ pub fn move_into_reporting(
     done: &mut Vec<PathBuf>,
 ) -> OpResult<Vec<PathBuf>> {
     preflight_conflicts(sources, dest_dir, conflict, true)?;
+    refuse_replacing_a_parent(sources, dest_dir, conflict)?;
     let mut moved = Vec::new();
     for source in sources {
         job.check().map_err(|error| exists_after(error, done))?;
         refuse_into_itself(source, dest_dir).map_err(|error| exists_after(error, done))?;
-        if source.parent() == Some(dest_dir) {
+        if source.parent().is_some_and(|dir| same_dir(dir, dest_dir)) {
             moved.push(source.clone());
             done.push(source.clone());
             continue;
@@ -932,5 +978,38 @@ mod tests {
         assert_eq!(moved, [dst.path().join("a")]);
         assert_eq!(done, [a]);
         assert!(b.exists(), "the skipped source stays");
+    }
+
+    #[test]
+    fn replace_through_a_link_to_the_same_folder_keeps_the_file() {
+        let root = dir();
+        let a = root.path().join("a");
+        fs::create_dir(&a).unwrap();
+        fs::write(a.join("doc.txt"), "only copy").unwrap();
+        let link = root.path().join("link");
+        symlink(&a, &link).unwrap();
+        let sources = [a.join("doc.txt")];
+        move_into(&sources, &link, Conflict::Replace, &Job::default()).unwrap();
+        assert_eq!(fs::read_to_string(a.join("doc.txt")).unwrap(), "only copy");
+        copy_into(&sources, &link, Conflict::Replace, &Job::default()).unwrap();
+        assert_eq!(fs::read_to_string(a.join("doc.txt")).unwrap(), "only copy");
+    }
+
+    #[test]
+    fn replace_never_deletes_a_folder_that_holds_the_source() {
+        let x = dir();
+        let inner = x.path().join("foo/foo");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(x.path().join("foo/sibling"), "keep").unwrap();
+        for operation in [copy_into, move_into] {
+            let result = operation(
+                std::slice::from_ref(&inner),
+                x.path(),
+                Conflict::Replace,
+                &Job::default(),
+            );
+            assert!(matches!(result, Err(OpError::ReplacesParent(_))));
+            assert!(inner.is_dir() && x.path().join("foo/sibling").is_file());
+        }
     }
 }
