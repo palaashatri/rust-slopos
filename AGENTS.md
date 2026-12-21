@@ -1,7 +1,7 @@
 # AGENTS.md — SLOPOS-I
 
 **ONE-SHOT GOAL: If asked to "deliver SLOPOS X11" or handed an unbounded
-coding objective, start at [GOAL.md](GOAL.md), then
+coding objective, start at [GOAL.md](docs/GOAL.md), then
 [docs/autonomous-execution.md](docs/autonomous-execution.md).**
 Run `python3 scripts/p1_goal.py validate`, `status`, `next` before coding
 (Windows: `py -3`). Follow the manifest dependency graph, checkpoint

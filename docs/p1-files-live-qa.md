@@ -2,7 +2,7 @@
 
 **This file is a test plan, not evidence that QA passed.** It exists so a
 less capable coding agent can work against known runnable code instead
-of redesigning the feature. Start with [GOAL.md](../GOAL.md) and the
+of redesigning the feature. Start with [GOAL.md](GOAL.md) and the
 [SLOPOS Design Bible](contract/02-design.md). No test log or screenshot
 may be described as PASS unless actually executed/inspected.
 

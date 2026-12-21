@@ -738,7 +738,7 @@ New engine/compatibility exceptions must name exact crate/path, API boundary, re
 
 ## P. P1 autonomous delivery log
 
-Rows written by the single coordinator following [GOAL.md](../../GOAL.md).
+Rows written by the single coordinator following [GOAL.md](../GOAL.md).
 Guest: disposable Ubuntu 24.04.5 x86_64 cloud container (4 CPUs, 15 GiB RAM),
 Xvfb + Openbox 3.6 + xdotool installed from the Ubuntu archive inside the
 container only. Single-agent verification: no independent reviewer was

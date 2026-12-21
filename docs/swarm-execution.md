@@ -1,6 +1,6 @@
 # SLOPOS application-platform swarm execution playbook
 
-**Autonomous goal mode:** [GOAL.md](../GOAL.md) and
+**Autonomous goal mode:** [GOAL.md](GOAL.md) and
 [autonomous-execution.md](autonomous-execution.md) take precedence
 for agent kickoff, portable CLI and checkpoint/resume. The initial
 dependency-ready task order comes from [qa/p1-goal.json](../qa/p1-goal.json),

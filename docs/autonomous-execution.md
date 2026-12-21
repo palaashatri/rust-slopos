@@ -2,7 +2,7 @@
 
 **Audience:** a fast/low-reasoning coding model inside Antigravity,
 Claude Code or other tool-capable IDE. **Entry:** repository-root
-[GOAL.md](../GOAL.md). This document is operational, not new product scope.
+[GOAL.md](GOAL.md). This document is operational, not new product scope.
 
 The orchestration is **harness-agnostic**. We do not depend on an
 undocumented Antigravity slash command, permission bypass, background
