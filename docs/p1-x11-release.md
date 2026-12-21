@@ -1,6 +1,6 @@
 # P1 release program — ship SLOPOS X11
 
-**Autonomous agent entry point:** [GOAL.md](../GOAL.md).
+**Autonomous agent entry point:** [GOAL.md](GOAL.md).
 The validated machine-readable work graph is
 [qa/p1-goal.json](../qa/p1-goal.json) and the durable checkpoint ledger is
 [qa/p1-progress.json](../qa/p1-progress.json). See
@@ -201,7 +201,7 @@ probes and Software trust transaction tests, concurrently.
 
 ## Automated one-goal release preflight
 
-[GOAL.md](../GOAL.md) is the entry point. The task graph and durable state
+[GOAL.md](GOAL.md) is the entry point. The task graph and durable state
 are `qa/p1-goal.json` and `qa/p1-progress.json`. From the isolated Linux
 VM only, `SLOPOS_P1_GUEST=1 bash scripts/verify-p1-release.sh` refuses
 an incomplete/untested ledger, checks storage and runs the existing

@@ -5,7 +5,7 @@ Objective: ship a usable **Linux X11/Openbox desktop** with SLOPOS's
 MIT-first-party Rust UI toolkit, Calculator, Files, Image Viewer, Media,
 Control Panels, Software and real shell status/OSD/notifications.
 **Definition of "ship":** every gate in
-[docs/p1-x11-release.md](docs/p1-x11-release.md) and the real installed
+[p1-x11-release.md](p1-x11-release.md) and the real installed
 Linux QA passes, not a collection of compiling placeholder windows.
 
 This goal **excludes** a Wayland/Smithay compositor, PARAMA, Loom,
@@ -14,10 +14,10 @@ under archive refs; selectively adapt only audited source/tests.
 
 ## Agent instructions — act, test, checkpoint, continue
 
-1. Read **this file first**, then [AGENTS.md](AGENTS.md) and
-   [docs/autonomous-execution.md](docs/autonomous-execution.md).
+1. Read **this file first**, then [AGENTS.md](../AGENTS.md) and
+   [autonomous-execution.md](autonomous-execution.md).
    The P1 release plan overrides larger deferred-feature lists; the
-   existing [Design Bible](docs/contract/02-design.md) §5.2 governs
+   existing [Design Bible](contract/02-design.md) §5.2 governs
    appearance. Do not dump all docs into context every iteration.
 2. Check Git status/disk/VM, then run **on the host**:
    `python3 scripts/p1_goal.py validate`,

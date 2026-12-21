@@ -7,7 +7,7 @@ This file is deliberately comprehensive. A harness may supply only its beginning
 ## 0.0 One-shot P1 execution entry
 
 If the owner supplies a high-level "deliver SLOPOS X11" goal, the
-authoritative first read is [GOAL.md](../../GOAL.md), followed by
+authoritative first read is [GOAL.md](../GOAL.md), followed by
 [docs/autonomous-execution.md](../autonomous-execution.md).
 The coordinator can select dependency-ready P1 tasks through
 `scripts/p1_goal.py`, with a hard maximum of one non-overlapping

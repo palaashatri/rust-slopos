@@ -2,7 +2,7 @@
   "schema_version": 1,
   "goal": "Deliver SLOPOS-I X11/Openbox with a first-party Rust toolkit and minimum usable daily-app suite; NOT Wayland, PARAMA, Loom or unrelated repositories",
   "authorities": [
-    "GOAL.md",
+    "docs/GOAL.md",
     "AGENTS.md",
     "docs/p1-x11-release.md",
     "docs/contract/02-design.md",
