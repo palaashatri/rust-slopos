@@ -9,7 +9,7 @@ anti-pattern 19).
 
 Taken with `scripts/capture-p1-screenshots.sh .work/p1/target/release`
 (release build of this branch): Xvfb 1280×800, Openbox with the SLOPOS
-Platinum theme, `slopos-desktop`, `slopos-topbar`, `slopos-dock`, the bundled
+Platinum theme, `slopos-desktop`, `slopos-shell` (then `slopos-topbar` and `slopos-dock`), the bundled
 SLOPOS-Platinum icon theme and wallpapers, and a throwaway home folder. The
 container has no NetworkManager, sound server or BlueZ, so status items and
 panels honestly show those as unavailable.

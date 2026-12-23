@@ -2,7 +2,7 @@
 
 The model behind the Volume Mixer. It is a library, used by both the standalone
 app ([`apps/volume-mixer`](../../apps/volume-mixer/README.md)) and the top bar's
-popover ([`crates/slopos-topbar`](../slopos-topbar/README.md)).
+popover ([`crates/slopos-shell`](../slopos-shell/README.md)).
 
 ## What it does
 

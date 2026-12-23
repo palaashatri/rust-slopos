@@ -21,13 +21,15 @@ desktop icons and the Dock are the programs the session starts.*
   before anything sizes itself to the screen.
 - **Environment:** sets the `XDG_*` paths, the GTK theme and the Openbox config
   for the chosen appearance (Platinum, Classic, Graphite or OLED). A user's own
-  `~/.config/slopos-i/openbox/rc.xml` takes priority.
+  `~/.config/slopos-i/openbox/rc.xml` takes priority. A copy that still runs the
+  old `slopos-topbar` commands is brought up to date at log-in.
 - **Desktop picture:** paints the saved picture, or the appearance's colour, on
   the X root window. `--paint-desktop` repaints it after a change.
 - **Supervision:** Openbox is required, and its failure ends the session. The
-  top bar and the Dock are important and restart with a back-off (250 ms × 2ⁿ).
-  After five fast failures in a row a program is given up, and that is reported
-  once. The desktop picture program and the compositor are optional.
+  shell (menu bar and Dock) is important and restarts with a back-off
+  (250 ms × 2ⁿ). After five fast failures in a row a program is left alone for
+  five minutes, and that is reported once. A program told to stop with SIGTERM,
+  as `slopos-appearance` does, starts again at once and is not counted. The desktop picture program and the compositor are optional.
 - **Log-out:** `slopos-session --logout` sends SIGTERM to the running supervisor,
   which stops the children in reverse order (SIGKILL after 2 s if needed). The
   Openbox root menu and the top bar's System menu use this.
@@ -40,8 +42,8 @@ start-slopos-i ─► slopos-session
                    ├─ openbox               required
                    ├─ picom / xcompmgr      optional, skipped if missing
                    ├─ slopos-desktop        optional, off with SLOPOS_NO_DESKTOP
-                   ├─ slopos-topbar         important
-                   └─ slopos-dock           important, off with SLOPOS_NO_DOCK
+                   └─ slopos-shell          important: the menu bar and the Dock;
+                                            SLOPOS_NO_DOCK leaves the Dock out
 ```
 
 Applications started from the top bar, the desktop or the Dock are detached,
