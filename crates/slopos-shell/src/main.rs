@@ -13,12 +13,10 @@
 mod apps;
 mod bar;
 mod dock;
+mod restart;
 mod signals;
 mod wake;
 mod windows;
-
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::time::{Duration, Instant};
 
 use slopos_core::dock_prefs;
 
@@ -28,13 +26,6 @@ use windows::Feeds;
 
 const USAGE: &str =
     "usage: slopos-shell [--media-key <action> | --autohide on|off | --pin-defaults]";
-
-/// A Dock that ran this long was healthy; its next failure is a first one.
-const HEALTHY: Duration = Duration::from_secs(30);
-/// Quick failures in a row before the Dock is left alone for a while.
-const MAX_QUICK_FAILURES: u32 = 5;
-/// How long it is then left alone. Matches the session's own policy.
-const COOLDOWN: Duration = Duration::from_secs(300);
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
@@ -56,7 +47,7 @@ fn main() {
         let feeds = feeds.clone();
         let spawned = std::thread::Builder::new()
             .name("dock".into())
-            .spawn(move || keep_dock_running(|| dock::run(&feeds, &dock_slot)));
+            .spawn(move || restart::keep_running("the Dock", || dock::run(&feeds, &dock_slot)));
         if let Err(error) = spawned {
             log::error!("the Dock could not be started: {error}");
         }
@@ -111,39 +102,6 @@ fn run_command(arguments: &[String]) -> Option<i32> {
     }
 }
 
-/// Run the Dock for as long as the program lives, starting it again whenever it
-/// ends: a lost X connection, a closed window or a panic.
-fn keep_dock_running(run: impl Fn() -> Result<(), String>) {
-    let mut failures = 0;
-    loop {
-        let started = Instant::now();
-        // The Dock is dropped whole when it unwinds, and what it shares with the
-        // menu bar is behind locks that tolerate a panic.
-        let reason = match catch_unwind(AssertUnwindSafe(&run)) {
-            Ok(Ok(())) => "was closed".to_owned(),
-            Ok(Err(error)) => format!("stopped: {error}"),
-            Err(_) => "crashed".to_owned(),
-        };
-        if started.elapsed() >= HEALTHY {
-            failures = 0;
-        }
-        let delay = restart_delay(&mut failures);
-        log::warn!("the Dock {reason}; starting it again in {delay:?}");
-        std::thread::sleep(delay);
-    }
-}
-
-/// How long to wait after one more failure. Quick failures wait longer each
-/// time; after [`MAX_QUICK_FAILURES`] the Dock rests and the count starts over.
-fn restart_delay(failures: &mut u32) -> Duration {
-    *failures += 1;
-    if *failures >= MAX_QUICK_FAILURES {
-        *failures = 0;
-        return COOLDOWN;
-    }
-    Duration::from_millis(250 << (*failures).min(4))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,44 +111,6 @@ mod tests {
             .chain(rest.iter().copied())
             .map(str::to_owned)
             .collect()
-    }
-
-    #[test]
-    fn a_dock_that_keeps_failing_backs_off_then_rests_and_gets_new_attempts() {
-        let mut failures = 0;
-        let delays: Vec<Duration> = (0..6).map(|_| restart_delay(&mut failures)).collect();
-        let millis = Duration::from_millis;
-        assert_eq!(
-            delays,
-            [
-                millis(500),
-                millis(1000),
-                millis(2000),
-                millis(4000),
-                COOLDOWN,
-                millis(500)
-            ]
-        );
-    }
-
-    #[test]
-    fn a_dock_that_panics_is_started_again_and_the_program_lives_on() {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let runs = AtomicU32::new(0);
-        std::thread::spawn(move || {
-            keep_dock_running(|| {
-                let run = runs.fetch_add(1, Ordering::SeqCst);
-                sender.send(run).unwrap();
-                assert_ne!(run, 0, "the first Dock crashes on purpose");
-                loop {
-                    std::thread::park();
-                }
-            })
-        });
-        let wait = Duration::from_secs(10);
-        assert_eq!(receiver.recv_timeout(wait), Ok(0));
-        assert_eq!(receiver.recv_timeout(wait), Ok(1));
     }
 
     #[test]
