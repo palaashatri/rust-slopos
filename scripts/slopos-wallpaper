@@ -143,7 +143,7 @@ case "$action" in
     if [[ -r "$wallpaper_file" ]]; then
       cat "$wallpaper_file"
     else
-      echo "assets/wallpapers/03_slate_blue.png"
+      echo "assets/wallpapers/06_slate.png"
     fi
     ;;
   list)

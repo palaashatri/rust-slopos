@@ -8,7 +8,7 @@
   <placement><policy>Smart</policy><center>yes</center></placement>
   <theme>
     <name>slopos-openbox-classic</name>
-    <titleLayout>CLMI</titleLayout>
+    <titleLayout>CLSMI</titleLayout>
     <keepBorder>no</keepBorder>
     <animateIconify>no</animateIconify>
     <font place="ActiveWindow"><name>Liberation Sans</name><size>9</size><weight>Bold</weight></font>
@@ -27,6 +27,7 @@
     <keybind key="W-q"><action name="Close"/></keybind>
     <keybind key="W-m"><action name="Iconify"/></keybind>
     <keybind key="W-f"><action name="ToggleMaximize"/></keybind>
+    <keybind key="W-r"><action name="ToggleShade"/></keybind>
     <keybind key="W-Left"><action name="DesktopLeft"><wrap>yes</wrap></action></keybind>
     <keybind key="W-Right"><action name="DesktopRight"><wrap>yes</wrap></action></keybind>
     <keybind key="Print"><action name="Execute"><command>slopos-screenshot --mode screen --take</command></action></keybind>
@@ -65,6 +66,10 @@
     <context name="Close">
       <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/><action name="Unshade"/></mousebind>
       <mousebind button="Left" action="Click"><action name="Close"/></mousebind>
+    </context>
+    <context name="Shade">
+      <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="Left" action="Click"><action name="ToggleShade"/></mousebind>
     </context>
     <context name="Maximize">
       <mousebind button="Left" action="Press"><action name="Focus"/><action name="Raise"/><action name="Unshade"/></mousebind>

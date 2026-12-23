@@ -54,9 +54,9 @@ impl Appearance {
 
     pub fn root_color(self) -> &'static str {
         match self {
-            Self::Platinum => "#2B7798",
+            Self::Platinum => "#3B5575",
             Self::Classic => "#808080",
-            Self::Graphite => "#25272B",
+            Self::Graphite => "#1C2838",
             Self::Oled => "#000000",
         }
     }
@@ -122,8 +122,17 @@ pub fn configure() {
 
     // Programs the session starts get the toolkit theme of the saved
     // appearance; programs started later through `launch` re-read it.
-    if let Some(saved) = slopos_core::appearance::saved() {
-        set(slopos_core::appearance::THEME_ENV, saved.theme);
+    // With nothing saved they get the default, unless a theme was named.
+    let theme_env = slopos_core::appearance::THEME_ENV;
+    match slopos_core::appearance::saved() {
+        Some(saved) => set(theme_env, saved.theme),
+        None if env::var_os(theme_env).is_none() => {
+            set(
+                theme_env,
+                slopos_core::appearance::default_appearance().theme,
+            );
+        }
+        None => {}
     }
     let appearance = appearance();
     if env::var_os("GTK_THEME").is_none() && theme_installed(appearance.gtk_theme()) {

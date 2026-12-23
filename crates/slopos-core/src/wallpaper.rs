@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 /// The bundled wallpapers, as (file name, display name, mode). They are
 /// fine repeating patterns, so they tile at 1:1 instead of being scaled.
-pub const BUNDLED: [(&str, &str, &str); 5] = [
+pub const BUNDLED: [(&str, &str, &str); 6] = [
+    ("06_slate.png", "Slate", "tile"),
     ("03_slate_blue.png", "Slate Blue", "tile"),
     ("02_platinum_cool_slate.png", "Platinum Slate", "tile"),
     ("01_classic_system_gray.png", "Classic Gray", "tile"),
@@ -22,7 +23,7 @@ pub const BUNDLED: [(&str, &str, &str); 5] = [
 ];
 
 /// The picture used before the user chooses one.
-pub const DEFAULT: &str = "03_slate_blue.png";
+pub const DEFAULT: &str = "06_slate.png";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wallpaper {

@@ -49,6 +49,13 @@ def generate_slate_blue(width=1920, height=1080):
     print(f"Saved: {path}")
 
 
+def generate_slate():
+    """Flat slate, the default: quiet behind coloured icons. One small tile."""
+    path = os.path.join(OUTPUT_DIR, "06_slate.png")
+    Image.new("RGB", (64, 64), color=(59, 85, 117)).save(path, format="PNG")
+    print(f"Saved: {path}")
+
+
 def generate_retro_teal_grid(width=1920, height=1080):
     """Teal geometric desktop grid."""
     img = Image.new("RGB", (width, height), color=(0, 128, 128))
@@ -85,6 +92,7 @@ if __name__ == "__main__":
     generate_classic_dither()
     generate_platinum_slate()
     generate_slate_blue()
+    generate_slate()
     generate_retro_teal_grid()
     generate_oled_pure_dark()
     print("All SLOPOS-I wallpapers generated successfully.")
