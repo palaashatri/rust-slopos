@@ -1,5 +1,13 @@
 # Default font decision
 
+**Update 2026-12-23:** UI text now prefers **Atkinson Hyperlegible** (SIL OFL
+1.1; its "Next" version where installed), then Inter and the list below. Its I,
+l and 1, and its O and 0, are easier to tell apart. Packages:
+`fonts-atkinson-hyperlegible` (Debian, Ubuntu) and `ttf-atkinson-hyperlegible`
+(Arch). Files, Control Panels, Calculator, Media, Image Viewer, Software and
+Search were reviewed with it at 1x under Xvfb. NOT_RUN: a real display, and the
+licence texts in a built ISO. Monospace stays JetBrains Mono.
+
 Status: **applied** (text engine, packaging and test pin). Real-screen review of the Calculator and Dock with Inter is NOT_RUN here: this container has Inter installed but no reviewed reference images exist yet.
 
 ## Current behaviour

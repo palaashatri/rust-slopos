@@ -2,6 +2,24 @@
 
 # 5. Canonical visual reference
 
+> **Design direction, 2026-12-23 (owner decision).** SLOPOS has its own look and
+> no longer aims to reproduce a reference. The Classic Macintosh kit below stays
+> as the record of where the Platinum and Classic themes came from; it is not the
+> acceptance authority for Day and Night. The rules for new work:
+>
+> 1. **Chrome is grey; things have colour.** Folders, networks, speakers and
+>    documents carry colour, window furniture does not. One indigo accent marks
+>    selection, focus and the default action.
+> 2. **An icon shows state.** Two states never share a picture.
+> 3. **Quiet when normal.** Hardware that is not there is not mentioned. A service
+>    that fails is marked by shape, with the reason one click away.
+> 4. **Say what happened, then the details.** The first sentence is for a person;
+>    service names and errors go on a "Details:" line.
+> 5. **Targets of 24 px or more at 1x** (`style::SLOPOS`).
+> 6. **No shadow, blur or translucency**, so nothing depends on a compositor.
+>
+> Truthful state and accessibility (principles 6 and 8) still win every conflict.
+
 The canonical visual/component reference is:
 
 - **Classic Macintosh UI Kit (Community)**

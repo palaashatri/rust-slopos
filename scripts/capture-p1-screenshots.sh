@@ -11,6 +11,7 @@
 # Media shot, gst-launch-1.0 with vp8enc and webmmux. Software is shown with
 # a QA catalogue signed by a key generated for this run, never a real one.
 # These captures show the apps running; they are not conformance evidence.
+# SLOPOS_CAPTURE_APPEARANCE=night captures the Night appearance (default: day).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,7 +44,8 @@ mkdir -p "$SHARE/slopos-i" "$SHARE/icons" "$SHARE/themes" "$SHARE/applications"
 ln -s "$ROOT/assets/wallpapers" "$SHARE/slopos-i/wallpapers"
 ln -s "$ROOT/themes/platinum/icon-theme" "$SHARE/icons/SLOPOS-Platinum"
 for theme in "$ROOT"/themes/slopos-openbox*; do ln -s "$theme" "$SHARE/themes/"; done
-for entry in calculator files image-viewer media control-panels software; do
+for entry in calculator files image-viewer media control-panels software terminal text-editor; do
+  [[ -f "$ROOT/packaging/slopos-$entry.desktop" ]] || continue
   sed "s|^Exec=slopos-|Exec=$BIN/slopos-|; s|^TryExec=slopos-|TryExec=$BIN/slopos-|" \
     "$ROOT/packaging/slopos-$entry.desktop" >"$SHARE/applications/slopos-$entry.desktop"
 done
@@ -53,6 +55,15 @@ export XDG_DATA_DIRS="$SHARE:/usr/share" XDG_RUNTIME_DIR="$WORK/run"
 export PATH="$BIN:$PATH" SLOPOS_QA_NO_WELCOME=1 GDK_BACKEND=x11
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME"/{Desktop,Documents,Downloads,Music,Pictures,Videos}
 chmod 700 "$XDG_RUNTIME_DIR"
+
+appearance="${SLOPOS_CAPTURE_APPEARANCE:-day}"
+case "$appearance" in
+  day) export SLOPOS_UI_THEME=Day; RC=rc.xml ;;
+  night) export SLOPOS_UI_THEME=Night; RC=rc-graphite.xml ;;
+  *) echo "capture: SLOPOS_CAPTURE_APPEARANCE must be day or night" >&2; exit 2 ;;
+esac
+mkdir -p "$XDG_CONFIG_HOME/slopos-i"
+printf '%s\n' "$appearance" >"$XDG_CONFIG_HOME/slopos-i/appearance"
 
 # Sample content.
 printf '# Meeting notes\n\n- Ship SLOPOS X11\n' >"$HOME/Documents/Notes.md"
@@ -73,7 +84,7 @@ fi
 Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
 XVFB=$!
 sleep 1
-openbox --config-file "$ROOT/assets/config/openbox/rc.xml" >/dev/null 2>&1 &
+openbox --config-file "$ROOT/assets/config/openbox/$RC" >/dev/null 2>&1 &
 sleep 1
 slopos-session --paint-desktop
 slopos-desktop >"$WORK/desktop.log" 2>&1 &
@@ -84,8 +95,8 @@ slopos-dock >"$WORK/dock.log" 2>&1 &
 sleep 3
 
 shot() { sleep "${2:-2}"; import -window root "$OUT/$1.png"; echo "captured $1.png"; }
-# Click a top-bar menu title at x (offsets measured on the Platinum theme
-# at 1x: File 64, Edit 94, View 126, Go 157 for Files).
+# Click a top-bar menu title at x (offsets measured at 1x with Atkinson
+# Hyperlegible: File 100, Edit 139, View 180, Go 218 for Files).
 open_global_menu() { xdotool mousemove "$1" 12 click 1; }
 # Process names are truncated to 15 characters, so match on that.
 close_app() { pkill -x "${1:0:15}" 2>/dev/null || true; sleep 1; }
@@ -97,10 +108,17 @@ xdotool mousemove 500 400 click 3
 shot desktop-context-menu 1
 xdotool key Escape
 
+# The launcher, over the desktop.
+pkill -USR1 -x slopos-topbar
+sleep 1
+xdotool type sound
+shot launcher 1
+xdotool key Escape
+
 slopos-files "$HOME" >"$WORK/files.log" 2>&1 &
 shot files 4
 xdotool key Down Down
-open_global_menu 126   # View
+open_global_menu 180   # View
 shot files-view-menu 2
 xdotool key Escape
 close_app slopos-files
