@@ -8,9 +8,9 @@ use slopos_services::network::{NetworkDeviceType, NetworkSnapshot};
 use slopos_services::power::{BatteryStatus, BatteryWarning, PowerSnapshot, PowerSource};
 use slopos_services::timedate::TimedateSnapshot;
 
-use crate::history::History;
-use crate::notifications::Toast;
-use crate::status::State;
+use crate::bar::history::History;
+use crate::bar::notifications::Toast;
+use crate::bar::status::State;
 
 /// The most nearby networks the Wi-Fi popover lists.
 const NEARBY: usize = 5;

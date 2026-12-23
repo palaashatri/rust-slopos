@@ -45,7 +45,7 @@ For a quicker loop on one crate, use `cargo test -p <crate>`.
 ## Rules
 
 1. **Show real state only.** Status, devices, networks and levels come from `slopos-services` providers. If a provider is missing, say "unavailable". Never hard-code a value or parse ad-hoc command output. The tests in `crates/slopos-session/tests/repo_invariants.rs` guard against the old fake strings and the retired GTK programs; keep them.
-2. **New UI uses the SLOPOS toolkit** (`crates/slopos-ui`), not GTK. Nothing under `apps/` may depend on GTK (`check-architecture.py` enforces this). The GTK 3 crates (`slopos-shell`, `slopos-settings`, `slopos-catalogue`) were deleted once their native replacements shipped; no first-party GTK surface may come back.
+2. **New UI uses the SLOPOS toolkit** (`crates/slopos-ui`), not GTK. Nothing under `apps/` may depend on GTK (`check-architecture.py` enforces this). The GTK 3 crates (an earlier `slopos-shell`, `slopos-settings`, `slopos-catalogue`) were deleted once their native replacements shipped; no first-party GTK surface may come back. Today's `slopos-shell` is the native menu bar and Dock.
 3. **A control that's missing goes into the toolkit**, with a state machine, tests and an accessibility node. Don't build a one-off inside an app.
 4. **No busy loops or polling timers.** Block on events (X11 `wait_for_event`, poll(2), D-Bus signals) and wake threads explicitly. Idle CPU and memory matter on low-end machines.
 5. **Launch programs with `slopos_core::process::launch`.** It detaches the program and reaps it. Don't hard-code one terminal or editor; use the candidate lists in `process.rs`.

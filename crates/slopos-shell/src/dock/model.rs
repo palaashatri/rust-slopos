@@ -2,16 +2,7 @@
 
 use slopos_core::desktop_entry::DesktopApp;
 
-/// A top-level window the Dock may represent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Window {
-    pub id: u32,
-    /// `WM_CLASS` instance and class.
-    pub instance: String,
-    pub class: String,
-    pub title: String,
-    pub attention: bool,
-}
+use crate::windows::Window;
 
 /// One Dock tile.
 #[derive(Debug, Clone)]

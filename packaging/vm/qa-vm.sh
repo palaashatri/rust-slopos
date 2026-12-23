@@ -12,7 +12,7 @@ step() { printf '\n=== [%s] %s ===\n' "$(date +%H:%M:%S)" "$*"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 step "installed release assets"
-for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-software slopos-volume-mixer start-slopos-i slopos-recovery; do
+for binary in slopos-session slopos-shell slopos-desktop slopos-calculator slopos-control-panels slopos-software slopos-volume-mixer start-slopos-i slopos-recovery; do
   command -v "$binary" >/dev/null 2>&1 || fail "$binary is not installed"
 done
 session_asset=""
@@ -68,8 +68,8 @@ command -v xdotool >/dev/null || fail "xdotool is required"
 command -v wmctrl >/dev/null || fail "wmctrl is required"
 xdpyinfo -display "$DISPLAY" >/dev/null
 pgrep -x openbox >/dev/null || fail "Openbox is not running"
-pgrep -x slopos-topbar >/dev/null || fail "the top bar (the supervised shell child) is not running"
-test "$(pgrep -xc slopos-topbar)" -eq 1 || fail "exactly one shell instance is required"
+pgrep -x slopos-shell >/dev/null || fail "the top bar (the supervised shell child) is not running"
+test "$(pgrep -xc slopos-shell)" -eq 1 || fail "exactly one shell instance is required"
 xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null
 ! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
 
@@ -130,13 +130,13 @@ step "launcher singleton and keyboard behavior"
 # The launcher is a popup of the top bar (SIGUSR1, what Super+Space sends), so
 # it has no window name of its own: compare screenshots instead.
 command -v scrot >/dev/null 2>&1 || fail "scrot is required to observe the launcher"
-before="$(pgrep -xc slopos-topbar)"
+before="$(pgrep -xc slopos-shell)"
 scrot -z "$QA/launcher-idle.png"
-pkill -USR1 -x slopos-topbar
+pkill -USR1 -x slopos-shell
 sleep 1
 scrot -z "$QA/launcher-open.png"
 cmp -s "$QA/launcher-idle.png" "$QA/launcher-open.png" && fail "Search did not open"
-after="$(pgrep -xc slopos-topbar)"
+after="$(pgrep -xc slopos-shell)"
 test "$before" -eq 1 && test "$after" -eq 1 || fail "Search created a duplicate top bar"
 xdotool key Escape
 sleep 0.5
@@ -309,7 +309,7 @@ printf '%s\n' graphite >"$HOME/.config/slopos-i/appearance"
 printf '%s\n' preserve-installed-user-state >"$HOME/.config/slopos-i/qa-user-marker"
 supervisor_before="$(pgrep -xo slopos-session)"
 wm_before="$(pgrep -xo openbox)"
-shell_before="$(pgrep -xo slopos-topbar)"
+shell_before="$(pgrep -xo slopos-shell)"
 test -n "$supervisor_before" && test -n "$wm_before" && test -n "$shell_before" ||
   fail "cannot capture pre-recovery process identities"
 echo "RECOVERY_PROCESSES_BEFORE:"
@@ -318,7 +318,7 @@ SLOPOS_RECOVERY_BACKUP_DIR="$recovery_backup" slopos-recovery | tee "$QA/recover
 grep -Fqx 'SLOPOS_RECOVERY_STATUS_0' "$QA/recovery.log" || fail "installed recovery marker missing"
 supervisor_after="$(pgrep -xo slopos-session)"
 wm_after="$(pgrep -xo openbox)"
-shell_after="$(pgrep -xo slopos-topbar)"
+shell_after="$(pgrep -xo slopos-shell)"
 if [ "$supervisor_after" != "$supervisor_before" ]; then
   echo "RECOVERY_SUPERVISOR before=$supervisor_before after=$supervisor_after"
   echo "RECOVERY_PROCESSES_AFTER:"
@@ -329,7 +329,7 @@ test "$wm_after" != "$wm_before" || fail "installed recovery did not replace Ope
 test "$shell_after" != "$shell_before" || fail "installed recovery did not replace the shell"
 test "$(pgrep -xc slopos-session)" -eq 1 || fail "installed recovery created duplicate supervisors"
 test "$(pgrep -xc openbox)" -eq 1 || fail "installed recovery created duplicate Openbox processes"
-test "$(pgrep -xc slopos-topbar)" -eq 1 || fail "installed recovery created duplicate shells"
+test "$(pgrep -xc slopos-shell)" -eq 1 || fail "installed recovery created duplicate shells"
 grep -Fqx graphite "$recovery_backup/slopos-i/appearance" || fail "recovery did not preserve previous appearance"
 grep -Fqx preserve-installed-user-state "$recovery_backup/slopos-i/qa-user-marker" || fail "recovery did not preserve user config"
 grep -Fqx platinum "$HOME/.config/slopos-i/appearance" || fail "recovery did not stage Platinum reset state"

@@ -74,7 +74,7 @@ DOCK-AUTOHIDE, VOLUME-MIXER, REVIEW-37 and PR37-REVIEW-THREADS.
 
 **Done on this branch**
 
-- **Dock auto-hide:** right-click menu, `slopos-dock --autohide on|off`, saved
+- **Dock auto-hide:** right-click menu, `slopos-shell --autohide on|off`, saved
   in `dock.conf`, a 4-pixel reveal strip, an accessibility checkbox, and the
   strut follows the window manager's placement. `scripts/qa/dock-autohide.sh`.
 - **Volume Mixer:** the top-bar sound popover and the standalone app share
@@ -98,7 +98,7 @@ DOCK-AUTOHIDE, VOLUME-MIXER, REVIEW-37 and PR37-REVIEW-THREADS.
    support (`INSTALLER-SECURE-BOOT`, MISSING).
 5. **Shell surfaces (SHELL-01):** the Wi-Fi, Bluetooth, battery and clock
    popovers, the volume and brightness OSDs and the notification history are
-   built, with headless unit tests in `slopos-topbar` (CI is the check; see the
+   built, with headless unit tests in `slopos-shell` (CI is the check; see the
    ledger). Not yet verified on a display:
    the popovers, OSDs and bell under Xvfb or the VM, Wi-Fi and Bluetooth on real
    hardware, the volume keys, and Dock/menu/launcher parity. The brightness

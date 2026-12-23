@@ -37,7 +37,7 @@ fn every_component_the_session_starts_is_packaged() {
     let spawned = spawned_components();
     assert!(
         spawned.len() >= 4,
-        "the session starts the top bar, desktop, Dock and polkit agent; found {spawned:?}"
+        "the session starts the shell, desktop, polkit agent and session agents; found {spawned:?}"
     );
     for name in &spawned {
         assert!(
@@ -56,9 +56,15 @@ fn the_list_has_no_duplicates_and_includes_the_session_itself() {
     assert_eq!(sorted.len(), packaged.len(), "duplicate entries");
     assert!(packaged.iter().any(|name| name == "slopos-session"));
     assert!(packaged.iter().any(|name| name == "slopos-terminal"));
-    // The GTK 3 shell, settings and catalogue programs are replaced by the
-    // native top bar, Control Panels and Software; no installer ships them.
-    for retired in ["slopos-shell", "slopos-settings", "slopos-catalogue"] {
+    // The GTK 3 settings and catalogue programs are replaced by Control Panels
+    // and Software, and the separate menu bar and Dock by slopos-shell; no
+    // installer ships them.
+    for retired in [
+        "slopos-topbar",
+        "slopos-dock",
+        "slopos-settings",
+        "slopos-catalogue",
+    ] {
         assert!(
             !packaged.iter().any(|name| name == retired),
             "{retired} is retired and must not be packaged"

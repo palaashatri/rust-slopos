@@ -3,7 +3,7 @@
 #
 #   scripts/qa/dock-keyboard.sh BIN_DIR [OUT_DIR]
 #
-# Runs slopos-dock and two slopos-calculator windows on Xvfb + Openbox and
+# Runs slopos-shell and two slopos-calculator windows on Xvfb + Openbox and
 # sends only key presses (xdotool key; the pointer is parked in a corner):
 #   - Ctrl+F3 shows a name label above the focused tile;
 #   - Up opens that tile's window previews;
@@ -17,10 +17,14 @@ if [ "$#" -lt 1 ]; then echo "usage: dock-keyboard.sh BIN_DIR [OUT_DIR]" >&2; ex
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
 [ -n "$OUT" ] && mkdir -p "$OUT" && OUT="$(cd "$OUT" && pwd)"
-for bin in slopos-dock slopos-calculator; do
+# The shell owns names on the session bus, so it gets one of its own.
+if [ -z "${SLOPOS_DOCK_RUNTIME_IN_BUS:-}" ]; then
+  exec env SLOPOS_DOCK_RUNTIME_IN_BUS=1 dbus-run-session -- bash "$0" "$BIN_DIR" "$OUT"
+fi
+for bin in slopos-shell slopos-calculator; do
   [ -x "$BIN_DIR/$bin" ] || { echo "dock-keyboard: $BIN_DIR/$bin is not built" >&2; exit 2; }
 done
-for tool in Xvfb openbox xdotool xprop import convert compare; do
+for tool in Xvfb openbox dbus-run-session xdotool xprop import convert compare; do
   command -v "$tool" >/dev/null || { echo "dock-keyboard: $tool is required (NOT_RUN)" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
@@ -43,7 +47,7 @@ check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1;
 start_xvfb "$WORK/xvfb.log" || exit 2
 openbox >"$WORK/openbox.log" 2>&1 & PIDS="$PIDS $!"
 sleep 1
-RUST_LOG=debug "$BIN_DIR/slopos-dock" >"$WORK/dock.log" 2>&1 & DOCK=$!; PIDS="$PIDS $DOCK"
+RUST_LOG=debug "$BIN_DIR/slopos-shell" >"$WORK/dock.log" 2>&1 & DOCK=$!; PIDS="$PIDS $DOCK"
 sleep 2
 "$BIN_DIR/slopos-calculator" >"$WORK/calc1.log" 2>&1 & PIDS="$PIDS $!"
 sleep 1

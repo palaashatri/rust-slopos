@@ -51,7 +51,7 @@ sleep 1
 rm -rf "$OUT/tools" && mkdir -p "$OUT/tools"
 ln -s "$(command -v sleep)" "$OUT/tools/sleep"
 ln -s "$(command -v cat)" "$OUT/tools/cat"
-env PATH="$OUT/late-bin:$OUT/tools" RUST_LOG=info "$BIN/slopos-topbar" >"$OUT/topbar.log" 2>&1 &
+env PATH="$OUT/late-bin:$OUT/tools" RUST_LOG=info "$BIN/slopos-shell" >"$OUT/topbar.log" 2>&1 &
 BAR=$!
 sleep 3
 import -window root "$OUT/topbar-0-bar.png"

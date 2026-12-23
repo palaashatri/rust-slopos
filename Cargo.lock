@@ -3336,19 +3336,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "slopos-dock"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "env_logger",
- "libc",
- "log",
- "slopos-core",
- "slopos-ui",
- "x11rb",
-]
-
-[[package]]
 name = "slopos-fileops"
 version = "0.1.0"
 dependencies = [
@@ -3538,6 +3525,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "slopos-shell"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "env_logger",
+ "libc",
+ "log",
+ "slopos-core",
+ "slopos-fileops",
+ "slopos-mixer",
+ "slopos-services",
+ "slopos-ui",
+ "tempfile",
+ "tokio",
+ "x11rb",
+ "zbus 4.4.0",
+]
+
+[[package]]
 name = "slopos-software"
 version = "0.1.0"
 dependencies = [
@@ -3596,25 +3602,6 @@ dependencies = [
  "env_logger",
  "slopos-ui",
  "tempfile",
-]
-
-[[package]]
-name = "slopos-topbar"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "env_logger",
- "libc",
- "log",
- "slopos-core",
- "slopos-fileops",
- "slopos-mixer",
- "slopos-services",
- "slopos-ui",
- "tempfile",
- "tokio",
- "x11rb",
- "zbus 4.4.0",
 ]
 
 [[package]]

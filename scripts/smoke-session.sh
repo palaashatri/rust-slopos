@@ -21,7 +21,7 @@ export DISPLAY="${SMOKE_DISPLAY:-:97}"
 for tool in Xvfb openbox dbus-run-session xdotool; do
   command -v "$tool" >/dev/null || { echo "smoke: $tool is required" >&2; exit 2; }
 done
-for binary in slopos-session slopos-topbar; do
+for binary in slopos-session slopos-shell; do
   test -x "$BIN_DIR/$binary" || { echo "smoke: build $BIN_DIR/$binary first" >&2; exit 2; }
 done
 
@@ -56,7 +56,7 @@ fail() {
 # Session processes that belong to our display.
 session_pids() {
   local name pid
-  for name in slopos-session slopos-topbar slopos-desktop slopos-dock openbox; do
+  for name in slopos-session slopos-shell slopos-desktop openbox; do
     for pid in $(pgrep -x "$name" 2>/dev/null || true); do
       if { tr '\0' '\n' < "/proc/$pid/environ"; } 2>/dev/null | grep -qx "DISPLAY=$DISPLAY"; then
         echo "$pid"
@@ -216,6 +216,50 @@ expect_shaded yes "a click on the Shade button"
 xdotool mousemove "$SHADE_X" "$SHADE_Y" click 1
 expect_shaded no "a second click on the Shade button"
 echo "smoke: a window rolls up and back with Super+R and the Shade button"
+
+# The menu bar and the Dock are one program. Cutting the Dock's X connection
+# must bring back the Dock alone, knowing the open windows; the menu bar and
+# the program stay. Restarting the program must bring back both.
+surface() { xdotool search --name "^SLOPOS $1\$" 2>/dev/null | head -1 || true; }
+shell_pid() {
+  local pid
+  for pid in $(session_pids); do
+    if [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = slopos-shell ]; then echo "$pid"; fi
+  done
+}
+# X may give a new window an old one's number, so the checks go by process and
+# by the shell's own word that the Dock ended, never by the number changing.
+dock_endings() { grep -c 'the Dock .*; starting it again' "$OUT/session.log" || true; }
+owned_by() { # surface, process id
+  for _ in $(seq 1 50); do
+    [ "$(xdotool getwindowpid "$(surface "$1")" 2>/dev/null)" = "$2" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+SHELL_PID="$(shell_pid)" BAR_WINDOW="$(surface 'Top Bar')" DOCK_WINDOW="$(surface Dock)"
+[ "$(echo "$SHELL_PID" | wc -w)" -eq 1 ] || fail "expected one shell process, found: $SHELL_PID"
+ENDINGS="$(dock_endings)"
+xdotool windowkill "$DOCK_WINDOW"
+for _ in $(seq 1 50); do [ "$(dock_endings)" -gt "$ENDINGS" ] && break; sleep 0.1; done
+[ "$(dock_endings)" -gt "$ENDINGS" ] || fail "the shell did not notice that the Dock was cut off"
+owned_by Dock "$SHELL_PID" || fail "the Dock did not come back after it was cut off"
+[ "$(shell_pid)" = "$SHELL_PID" ] || fail "losing the Dock restarted the whole shell"
+[ "$(surface 'Top Bar')" = "$BAR_WINDOW" ] || fail "losing the Dock took the menu bar with it"
+sleep 1
+NEW_WIDTH="$(xdotool getwindowgeometry "$(surface Dock)" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')"
+[ "$NEW_WIDTH" = "$DOCK_WIDTH" ] || fail "the new Dock lost the open windows' tiles ($DOCK_WIDTH -> $NEW_WIDTH)"
+kill -TERM "$SHELL_PID"
+for _ in $(seq 1 50); do
+  NEW_SHELL="$(shell_pid)"
+  [ -n "$NEW_SHELL" ] && [ "$NEW_SHELL" != "$SHELL_PID" ] && break
+  sleep 0.1
+done
+[ "$(echo "$NEW_SHELL" | wc -w)" -eq 1 ] && [ "$NEW_SHELL" != "$SHELL_PID" ] || fail "the shell did not start again"
+owned_by 'Top Bar' "$NEW_SHELL" || fail "the menu bar did not come back with a new shell"
+owned_by Dock "$NEW_SHELL" || fail "the Dock did not come back with a new shell"
+sleep 1
+echo "smoke: the Dock recovers on its own, and a new shell brings back both"
 xdotool windowclose "$CALC_WINDOW"
 for _ in $(seq 1 25); do kill -0 "$CALC_PID" 2>/dev/null || break; sleep 0.2; done
 if kill -0 "$CALC_PID" 2>/dev/null; then

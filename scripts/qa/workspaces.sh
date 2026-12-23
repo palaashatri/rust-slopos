@@ -4,7 +4,7 @@
 #   scripts/qa/workspaces.sh
 #
 # Starts Xvfb and Openbox with the shipped assets/config/openbox/rc.xml, then:
-#   - runs the ignored slopos-topbar test that reads the desktops the window
+#   - runs the ignored slopos-shell test that reads the desktops the window
 #     manager advertises, switches with an EWMH request and moves a window;
 #   - presses the shipped Super+Right and Super+Left keys with xdotool and
 #     checks the visible desktop each time (wrapping from the last to the first).
@@ -36,7 +36,7 @@ start_xvfb "$WORK/xvfb.log" || exit 2
 openbox --config-file "$ROOT/assets/config/openbox/rc.xml" >"$WORK/openbox.log" 2>&1 & PIDS="$PIDS $!"
 sleep 1
 
-(cd "$ROOT" && cargo test -p slopos-topbar --locked -- --ignored live_switch_and_move) \
+(cd "$ROOT" && cargo test -p slopos-shell --locked -- --ignored live_switch_and_move) \
   >"$WORK/test.log" 2>&1
 check "topbar reads, switches and moves through Openbox" $?
 [ $FAILED -ne 0 ] && { grep -E "panicked|assert|left|right" "$WORK/test.log" | head; }
@@ -53,14 +53,13 @@ xdotool key super+Left; sleep 0.4
 
 # The top bar and the Dock belong on every desktop: they must stay on screen
 # after the user switches away from desktop 1.
-(cd "$ROOT" && cargo build -q -p slopos-topbar -p slopos-dock --locked) >"$WORK/build.log" 2>&1
+(cd "$ROOT" && cargo build -q -p slopos-shell --locked) >"$WORK/build.log" 2>&1
 check "top bar and Dock build" $?
 xdotool set_desktop 0
-# The top bar owns a name on the session bus; use a private bus so a host
-# session's top bar cannot make this one exit.
+# The shell owns a name on the session bus; use a private bus so a host
+# session's shell cannot make this one exit.
 RUNNER=(dbus-run-session --)
-"${RUNNER[@]}" "$ROOT/target/debug/slopos-topbar" >"$WORK/topbar.log" 2>&1 & PIDS="$PIDS $!"
-"${RUNNER[@]}" "$ROOT/target/debug/slopos-dock" >"$WORK/dock.log" 2>&1 & PIDS="$PIDS $!"
+"${RUNNER[@]}" "$ROOT/target/debug/slopos-shell" >"$WORK/shell.log" 2>&1 & PIDS="$PIDS $!"
 # Both windows must be on screen before the switch, or a late window could map
 # on the new desktop and hide the fault.
 for _ in $(seq 1 50); do

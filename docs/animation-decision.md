@@ -30,7 +30,7 @@ decorate. The first set, in order, each its own slice with tests:
 
 ## Built (2026-12-06)
 
-- **Dock auto-hide slide**: `crates/slopos-dock/src/slide.rs` (160 ms
+- **Dock auto-hide slide**: `crates/slopos-shell/src/dock/slide.rs` (160 ms
   ease-out, one 16 ms timer per frame only while sliding; none when idle or
   when motion is reduced). The window keeps its full height while it moves
   and shrinks to the reveal strip after it has slid out of view. Tests step

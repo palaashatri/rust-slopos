@@ -142,7 +142,7 @@ if ! ssh "${ssh_opts[@]}" "$remote" "
   for _ in \$(seq 1 180); do
     if DISPLAY=:0 XAUTHORITY=/home/$SSH_USER/.Xauthority xdpyinfo >/dev/null 2>&1 \
        && pgrep -x openbox >/dev/null 2>&1 \
-       && pgrep -x slopos-topbar >/dev/null 2>&1; then
+       && pgrep -x slopos-shell >/dev/null 2>&1; then
       exit 0
     fi
     sleep 2

@@ -90,7 +90,7 @@ jobs:
           paths=artifacts/arch-package/payload-paths.txt
           required=(
             'usr/bin/slopos-session'
-            'usr/bin/slopos-dock'
+            'usr/bin/slopos-shell'
             'usr/bin/slopos-calculator'
             'usr/bin/slopos-text-editor'
             'usr/bin/start-slopos-i'
@@ -133,7 +133,7 @@ jobs:
           root="$RUNNER_TEMP/slopos-arch-root"
           mkdir -p "$root"
           bsdtar -xf artifacts/arch-package/slopos-i.pkg.tar.zst -C "$root"
-          for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor; do
+          for binary in slopos-session slopos-shell slopos-desktop slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor; do
             test -x "$root/usr/bin/$binary"
           done
           grep -Fqx platinum "$root/usr/share/slopos-i/recovery/appearance"

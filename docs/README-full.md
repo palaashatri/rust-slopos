@@ -28,7 +28,7 @@ Captured from real sessions (Xvfb + Openbox with the SLOPOS top bar, and the liv
 ## What works today
 
 - **Session:** `slopos-session` supervises Openbox, an optional compositor, the top bar, the desktop window and the Dock, and re-applies the display, keyboard and mouse settings kept in Control Panels at login. It restarts crashed components with backoff and has a real **Log Out**: it stops every session process and nothing is left behind.
-- **Menu bar** (`slopos-topbar`, on the SLOPOS toolkit):
+- **Menu bar** (part of `slopos-shell`, on the SLOPOS toolkit):
   - the System menu, and desktop menus (New Folder, Empty Trash with confirmation, Control Panels, Software, About);
   - the focused app's own menus: SLOPOS apps export theirs over the GTK menu protocol (`org.gtk.Menus`), and so do GTK apps; other windows get window actions. If the top bar is not running, SLOPOS apps draw their menu bar in the window instead;
   - live sound, network and battery status, and the clock.

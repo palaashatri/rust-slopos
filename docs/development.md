@@ -67,7 +67,7 @@ It writes screenshots and logs to `artifacts/smoke/` and is safe to run on a des
 | Image Viewer headless screenshot | `cargo run -p slopos-image-viewer -- --snapshot preview.png /path/to/sample.png` |
 | Calculator, headless PNG | `cargo run -p slopos-calculator -- --snapshot calc.png` |
 | Component gallery | `cargo run -p slopos-ui-gallery -- --component buttons --scale 2` |
-| Dock on the current display | `cargo run -p slopos-dock` |
+| Menu bar and Dock on the current display | `cargo run -p slopos-shell` |
 | Whole session in a nested X server | `Xephyr :5 -screen 1280x800 & DISPLAY=:5 SLOPOS_SESSION_BIN=$PWD/target/debug/slopos-session dbus-run-session -- scripts/start-slopos-i` |
 
 These environment variables change a session's behaviour:

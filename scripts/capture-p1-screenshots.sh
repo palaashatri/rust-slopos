@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Capture review screenshots of the native SLOPOS apps in a real X session:
-# Xvfb + Openbox + slopos-topbar + slopos-dock, with the bundled themes, icons
+# Xvfb + Openbox + slopos-shell, with the bundled themes, icons
 # and wallpapers on XDG_DATA_DIRS and a throwaway home. Each shot is the
 # whole 1280x800 screen, so the global menu bar is visible.
 #
@@ -89,11 +89,9 @@ sleep 1
 slopos-session --paint-desktop
 slopos-desktop >"$WORK/desktop.log" 2>&1 &
 sleep 1
-slopos-topbar >"$WORK/topbar.log" 2>&1 &
+slopos-shell >"$WORK/shell.log" 2>&1 &
 TOPBAR=$!
-sleep 3
-slopos-dock >"$WORK/dock.log" 2>&1 &
-sleep 3
+sleep 4
 
 shot() { sleep "${2:-2}"; import -window root "$OUT/$1.png"; echo "captured $1.png"; }
 # Click a top-bar menu title at x (offsets measured at 1x with Atkinson

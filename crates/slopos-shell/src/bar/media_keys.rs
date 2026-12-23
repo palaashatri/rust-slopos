@@ -1,6 +1,6 @@
 //! One-shot handling of the volume and brightness keys.
 //!
-//! Openbox runs `slopos-topbar --media-key <action>` for each key. The process
+//! Openbox runs `slopos-shell --media-key <action>` for each key. The process
 //! changes the level through the same `slopos-services` providers the bar uses,
 //! then exits. It draws nothing: the running bar sees the change through its
 //! own sound-server and backlight watches and shows the OSD, so the overlay
@@ -46,7 +46,7 @@ impl Action {
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Request {
-    /// No media-key flag: start the top bar.
+    /// No media-key flag: start the shell.
     None,
     Run(Action),
     /// A media-key flag with a missing or unknown action.
@@ -288,10 +288,10 @@ mod tests {
     #[test]
     fn every_openbox_profile_binds_the_media_keys_to_actions_that_parse() {
         let profiles = [
-            include_str!("../../../assets/config/openbox/rc.xml"),
-            include_str!("../../../assets/config/openbox/rc-classic.xml"),
-            include_str!("../../../assets/config/openbox/rc-graphite.xml"),
-            include_str!("../../../assets/config/openbox/rc-oled.xml"),
+            include_str!("../../../../assets/config/openbox/rc.xml"),
+            include_str!("../../../../assets/config/openbox/rc-classic.xml"),
+            include_str!("../../../../assets/config/openbox/rc-graphite.xml"),
+            include_str!("../../../../assets/config/openbox/rc-oled.xml"),
         ];
         let keys = [
             ("XF86AudioRaiseVolume", "volume-up"),
@@ -302,7 +302,7 @@ mod tests {
         ];
         for rc in profiles {
             for (key, action) in keys {
-                let command = format!("slopos-topbar --media-key {action}</command>");
+                let command = format!("slopos-shell --media-key {action}</command>");
                 let line = rc
                     .lines()
                     .find(|line| line.contains(&format!("key=\"{key}\"")))

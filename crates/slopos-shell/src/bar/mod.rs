@@ -1,4 +1,4 @@
-//! SLOPOS top bar on the SLOPOS toolkit: the System menu, the focused
+//! The menu bar: the System menu, the focused
 //! application's menus (imported over `org.gtk.Menus`) or the desktop's own,
 //! live sound, network and battery status, the clock and Find Applications.
 //!
@@ -12,9 +12,9 @@ mod desktop_files;
 mod history;
 mod launcher;
 // Pure AppMenu model and registrar; phase 2 wires them to D-Bus and X11.
-mod media_keys;
+pub mod media_keys;
 #[allow(dead_code)]
-mod menu_registrar;
+pub mod menu_registrar;
 #[allow(dead_code)]
 mod menu_registrar_layout;
 mod menus;
@@ -24,15 +24,10 @@ mod popovers;
 mod registrar_bus;
 mod session;
 mod status;
-mod windows;
 mod workspaces;
 
 use std::collections::HashMap;
-use std::io::Read;
-use std::os::fd::FromRawFd;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use menu_registrar::MenuRef;
@@ -49,13 +44,19 @@ use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::icons::IconLookup;
 use slopos_ui::image::Image;
 use slopos_ui::platform::menu_import::{Imported, Importer, MenuSource, Update as MenuUpdate};
-use slopos_ui::platform::{self, App, Control, Edge, Proxy, WindowKind, WindowOptions};
+use slopos_ui::platform::{self, App, Control, Edge, WindowKind, WindowOptions};
 use slopos_ui::render::{RasterSurface, RenderError};
 use slopos_ui::text::{measure, Font};
 use slopos_ui::theme::palette;
 use status::{Status, Update as StatusUpdate};
-use windows::{Active, WindowAction};
 
+use crate::signals;
+use crate::wake::WakeSlot;
+use crate::windows::{self, Active, Feeds, WindowAction};
+
+/// The window class. It is the name the bar had as a program of its own, which
+/// window rules, compositor settings and scripts still match on.
+const APP_ID: &str = "slopos-topbar";
 const HEIGHT: u32 = 26;
 const POPUP_MENU: u64 = 1;
 const POPUP_LAUNCHER: u64 = 2;
@@ -140,36 +141,6 @@ enum Background {
     Failed(&'static str, String),
 }
 
-/// Signals that ask for the launcher (SIGUSR1) or System menu (SIGUSR2).
-static WANT_LAUNCHER: AtomicBool = AtomicBool::new(false);
-static WANT_SYSTEM_MENU: AtomicBool = AtomicBool::new(false);
-static SIGNAL_PIPE: AtomicI32 = AtomicI32::new(-1);
-
-extern "C" fn on_signal(signal: libc::c_int) {
-    match signal {
-        libc::SIGUSR1 => WANT_LAUNCHER.store(true, Ordering::SeqCst),
-        libc::SIGUSR2 => WANT_SYSTEM_MENU.store(true, Ordering::SeqCst),
-        _ => {}
-    }
-    let fd = SIGNAL_PIPE.load(Ordering::SeqCst);
-    if fd >= 0 {
-        // SAFETY: write(2) is async-signal-safe; the buffer is static.
-        unsafe {
-            libc::write(fd, [1u8].as_ptr().cast(), 1);
-        }
-    }
-}
-
-type WakeSlot = Arc<Mutex<Option<Proxy>>>;
-
-fn wake(slot: &WakeSlot) {
-    if let Ok(guard) = slot.lock() {
-        if let Some(proxy) = guard.as_ref() {
-            proxy.wake();
-        }
-    }
-}
-
 /// Run `work` on a thread made by `spawn`. A failure of the work, or a
 /// worker that cannot start at all, comes back as `Background::Failed`.
 fn run_off_thread(
@@ -183,7 +154,7 @@ fn run_off_thread(
     let job = Box::new(move || {
         if let Err(error) = work() {
             let _ = job_sender.send(Background::Failed(what, error));
-            wake(&job_slot);
+            job_slot.wake();
         }
     });
     if let Err(error) = spawn("topbar-action", job) {
@@ -191,41 +162,12 @@ fn run_off_thread(
             what,
             format!("Could not start a worker thread: {error}"),
         ));
-        wake(slot);
+        slot.wake();
     }
 }
 
-/// Signals write to a pipe; a thread blocked on it wakes the bar.
-fn install_signal_bridge(slot: WakeSlot) {
-    let mut fds = [0; 2];
-    // SAFETY: pipe2 fills two descriptors on success.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return;
-    }
-    SIGNAL_PIPE.store(fds[1], Ordering::SeqCst);
-    // SAFETY: we own fds[0] from here on.
-    let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    let _ = std::thread::Builder::new()
-        .name("topbar-signals".into())
-        .spawn(move || {
-            let mut byte = [0u8; 1];
-            while reader.read(&mut byte).is_ok_and(|n| n > 0) {
-                wake(&slot);
-            }
-        });
-    for signal in [libc::SIGUSR1, libc::SIGUSR2] {
-        // SAFETY: installing a handler that only touches atomics and write(2).
-        unsafe {
-            libc::signal(
-                signal,
-                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
-            );
-        }
-    }
-}
-
-/// Another top bar already holds the global-menu name on this session bus.
-fn another_bar_is_running() -> bool {
+/// Another shell already holds the global-menu name on this session bus.
+pub fn another_is_running() -> bool {
     let Ok(connection) = zbus::blocking::Connection::session() else {
         return false;
     };
@@ -333,7 +275,7 @@ pub struct TopBar {
     font: Font,
     bold: Font,
     active: Option<Active>,
-    window_updates: Option<Receiver<Option<Active>>>,
+    window_updates: Receiver<Option<Active>>,
     /// What the window manager advertises, once it has said.
     desktops: Option<workspaces::Desktops>,
     desktop_updates: Option<Receiver<workspaces::Desktops>>,
@@ -399,18 +341,18 @@ pub struct TopBar {
 }
 
 impl TopBar {
-    fn new(screen: (u32, u32), slot: WakeSlot, can: Capabilities) -> Self {
+    fn new(screen: (u32, u32), feeds: &Feeds, slot: WakeSlot, can: Capabilities) -> Self {
         let (clock, date, _) = local_time();
         let mut bar = Self {
             width: screen.0,
             screen,
+            window_updates: feeds.focus.subscribe(slot.clone()),
             slot,
             can,
             mark: load_mark(),
             font: Font::system(12.0),
             bold: Font::system(12.0).bold(),
             active: None,
-            window_updates: None,
             desktops: None,
             desktop_updates: None,
             importer: None,
@@ -460,26 +402,24 @@ impl TopBar {
     fn start_sources(&mut self) {
         self.hardware = status::Hardware::read();
         let slot = self.slot.clone();
-        self.window_updates = windows::watch(move || wake(&slot));
+        self.desktop_updates = workspaces::watch(move || slot.wake());
         let slot = self.slot.clone();
-        self.desktop_updates = workspaces::watch(move || wake(&slot));
+        self.importer = Importer::start(move || slot.wake());
         let slot = self.slot.clone();
-        self.importer = Importer::start(move || wake(&slot));
-        let slot = self.slot.clone();
-        self.status = Status::start(move || wake(&slot)).ok();
+        self.status = Status::start(move || slot.wake()).ok();
         // The Bluetooth item shows the adapter's state from the start; it is read
         // again when its popover opens.
         if let Some(status) = &self.status {
             status.send(status::Command::RefreshBluetooth);
         }
         let slot = self.slot.clone();
-        self.notifications = notifications::Notifications::start(move || wake(&slot));
+        self.notifications = notifications::Notifications::start(move || slot.wake());
         // Qt and dbusmenu applications register their windows here, and the
         // bar fetches their menus through the client.
         let slot = self.slot.clone();
-        self.registrar = registrar_bus::start(None, move || wake(&slot));
+        self.registrar = registrar_bus::start(None, move || slot.wake());
         let slot = self.slot.clone();
-        self.dbusmenu_client = dbusmenu::Client::start(None, move || wake(&slot));
+        self.dbusmenu_client = dbusmenu::Client::start(None, move || slot.wake());
         // Toolkit apps hand their menus to the bar while this name is owned.
         self.menu_name = zbus::blocking::connection::Builder::session()
             .and_then(|builder| builder.name(GLOBAL_MENU_NAME))
@@ -1477,7 +1417,7 @@ impl TopBar {
                     let files = launcher::scan_home(std::path::Path::new(&home));
                     // A closed launcher dropped the receiver: nothing to wake.
                     if tx.send(files).is_ok() {
-                        wake(&slot);
+                        slot.wake();
                     }
                 });
             if spawned.is_ok() {
@@ -1554,23 +1494,20 @@ impl TopBar {
                 changed = true;
             }
         }
-        if let Some(updates) = &self.window_updates {
-            let latest: Vec<Option<Active>> = updates.try_iter().collect();
-            if let Some(active) = latest.into_iter().last() {
-                changed = true;
-                let source = active.as_ref().and_then(|a| a.menus.clone());
-                let same_source = source.as_ref() == self.imported.as_ref().map(|(s, _)| s);
-                self.active = active;
-                self.sync_appmenu();
-                if !same_source {
-                    self.imported = None;
-                    if let (Some(importer), Some(source)) = (&self.importer, source) {
-                        importer.fetch(source);
-                    }
+        if let Some(active) = self.window_updates.try_iter().last() {
+            changed = true;
+            let source = active.as_ref().and_then(|a| a.menus.clone());
+            let same_source = source.as_ref() == self.imported.as_ref().map(|(s, _)| s);
+            self.active = active;
+            self.sync_appmenu();
+            if !same_source {
+                self.imported = None;
+                if let (Some(importer), Some(source)) = (&self.importer, source) {
+                    importer.fetch(source);
                 }
-                self.close_menu(control);
-                self.rebuild_specs();
             }
+            self.close_menu(control);
+            self.rebuild_specs();
         }
         if let Some(importer) = &self.importer {
             let wanted = self.active.as_ref().and_then(|a| a.menus.clone());
@@ -1695,7 +1632,7 @@ impl TopBar {
             self.message(what, &error, control);
             changed = true;
         }
-        if WANT_LAUNCHER.swap(false, Ordering::SeqCst) {
+        if signals::take_launcher() {
             if self.launcher.is_some() {
                 self.close_launcher(control);
             } else {
@@ -1703,7 +1640,7 @@ impl TopBar {
             }
             changed = true;
         }
-        if WANT_SYSTEM_MENU.swap(false, Ordering::SeqCst) {
+        if signals::take_system_menu() {
             self.close_launcher(control);
             self.open_bar_menu(0, true, control);
             changed = true;
@@ -2310,33 +2247,10 @@ impl App for TopBar {
     }
 }
 
-fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    // `--media-key <action>` is the volume/brightness key helper Openbox runs.
-    // It changes the level and exits; the running bar shows the OSD.
-    match media_keys::parse_args(std::env::args()) {
-        media_keys::Request::None => {}
-        media_keys::Request::Run(action) => match media_keys::run(action) {
-            Ok(()) => return,
-            Err(error) => {
-                eprintln!("slopos-topbar: {error}");
-                std::process::exit(1);
-            }
-        },
-        media_keys::Request::Invalid(message) => {
-            eprintln!("slopos-topbar: {message}");
-            std::process::exit(2);
-        }
-    }
+/// Show the menu bar until its window ends. `slot` wakes it.
+pub fn run(feeds: &Feeds, slot: WakeSlot) -> Result<(), String> {
     let screen = platform::x11::screen_size().unwrap_or((1280, 800));
-    let slot: WakeSlot = Arc::new(Mutex::new(None));
-    if another_bar_is_running() {
-        eprintln!("slopos-topbar: Refusing to start a second SLOPOS top bar on this session bus");
-        std::process::exit(0);
-    }
-    install_signal_bridge(slot.clone());
-    let mut bar = TopBar::new(screen, slot.clone(), capabilities());
-    let mut options = WindowOptions::new("SLOPOS Top Bar", "slopos-topbar", screen.0, HEIGHT);
+    let mut options = WindowOptions::new("SLOPOS Top Bar", APP_ID, screen.0, HEIGHT);
     options.kind = WindowKind::Dock {
         edge: Edge::Top,
         strut: HEIGHT,
@@ -2351,38 +2265,28 @@ fn main() {
             ..Modifiers::default()
         },
     )];
-    let start_slot = slot.clone();
-    let mut started = false;
-    // The sources need the wake proxy, so they start once it exists.
-    let result = platform::run(
+    let bar = TopBar::new(screen, feeds, slot.clone(), capabilities());
+    platform::run(
         options,
-        TopBarStarter {
-            bar: &mut bar,
-            started: &mut started,
+        Starter {
+            bar,
+            started: false,
         },
-        move |proxy| {
-            if let Ok(mut guard) = start_slot.lock() {
-                *guard = Some(proxy.clone());
-            }
-            proxy.wake();
-        },
-    );
-    if let Err(error) = result {
-        eprintln!("slopos-topbar: {error}");
-        std::process::exit(1);
-    }
+        |proxy| slot.fill(proxy),
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Starts the bar's sources on the first event, once the wake proxy is set.
-struct TopBarStarter<'a> {
-    bar: &'a mut TopBar,
-    started: &'a mut bool,
+struct Starter {
+    bar: TopBar,
+    started: bool,
 }
 
-impl App for TopBarStarter<'_> {
+impl App for Starter {
     fn event(&mut self, event: &Event, control: &mut Control) {
-        if !*self.started {
-            *self.started = true;
+        if !self.started {
+            self.started = true;
             self.bar.start_sources();
             let (_, _, next) = local_time();
             control.start_timer(Duration::from_millis(next), CLOCK_TIMER);
@@ -2412,7 +2316,8 @@ mod tests {
     fn bar() -> TopBar {
         TopBar::new(
             (1280, 800),
-            Arc::new(Mutex::new(None)),
+            &Feeds::new(Default::default()),
+            WakeSlot::default(),
             Capabilities::default(),
         )
     }
@@ -2535,7 +2440,7 @@ mod tests {
 
     #[test]
     fn workspaces_do_not_use_the_battery_icon() {
-        let source = include_str!("main.rs");
+        let source = include_str!("mod.rs");
         assert!(source.contains("StatusMenu::Workspaces => Some(\"view-grid-symbolic\")"));
     }
 
@@ -3211,8 +3116,8 @@ mod tests {
     #[test]
     fn a_worker_that_cannot_start_is_reported_and_its_work_never_runs() {
         let (sender, receiver) = mpsc::channel();
-        let slot: WakeSlot = Arc::new(Mutex::new(None));
-        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slot = WakeSlot::default();
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ran.clone();
         run_off_thread(
             &sender,

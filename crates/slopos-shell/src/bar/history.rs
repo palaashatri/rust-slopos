@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 
-use crate::notifications::Toast;
+use crate::bar::notifications::Toast;
 
 /// The most notices kept. The oldest is dropped when a newer one arrives.
 pub const LIMIT: usize = 50;
