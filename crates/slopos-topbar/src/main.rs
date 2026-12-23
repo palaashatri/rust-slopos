@@ -612,7 +612,10 @@ impl TopBar {
 
     /// The menus for the current focus: System menu first.
     fn rebuild_specs(&mut self) {
-        let mut specs = vec![menus::system_menu(&self.can)];
+        let mut specs = vec![menus::system_menu(
+            &self.can,
+            slopos_core::appearance::saved().map(|choice| choice.id),
+        )];
         let appmenu = self
             .dbusmenu
             .as_ref()
@@ -883,20 +886,23 @@ impl TopBar {
         let Some(Open::Status(kind)) = self.open else {
             return;
         };
-        let Some(lines) = self.popover_lines(kind) else {
-            return;
-        };
-        if self.popover.as_ref() == Some(&lines) {
-            return;
-        }
+        // The item can go away while it is open, as when a Bluetooth adapter is
+        // unplugged; what the popover says is then no longer true.
         let Some(rect) = self
             .status_rects()
             .into_iter()
             .find(|(k, _, _)| *k == kind)
             .map(|(_, rect, _)| rect)
         else {
+            self.close_menu(control);
             return;
         };
+        let Some(lines) = self.popover_lines(kind) else {
+            return;
+        };
+        if self.popover.as_ref() == Some(&lines) {
+            return;
+        }
         let (items, commands) = popover_items(&lines);
         self.menu = Menu::new(MENU_ID, items);
         self.status_commands = commands;
@@ -3072,6 +3078,20 @@ mod tests {
         );
         assert!(bar.open.is_none());
         assert!(bar.popover.is_none());
+    }
+
+    #[test]
+    fn a_popover_closes_when_its_item_goes_away() {
+        let mut bar = bar();
+        let mut control = Control::default();
+        bar.hardware.bluetooth = true;
+        bar.bluetooth = Some(Err("no BlueZ".into()));
+        bar.open_status_menu(StatusMenu::Bluetooth, false, &mut control);
+        assert_eq!(bar.open, Some(Open::Status(StatusMenu::Bluetooth)));
+        // The adapter was unplugged, so there is no Bluetooth item any more.
+        bar.hardware.bluetooth = false;
+        bar.refresh_popover(&mut control);
+        assert!(bar.open.is_none() && bar.popover.is_none());
     }
 
     #[test]

@@ -94,8 +94,9 @@ impl MenuSpec {
     }
 }
 
-/// The System menu behind the SLOPOS mark.
-pub fn system_menu(can: &Capabilities) -> MenuSpec {
+/// The System menu behind the SLOPOS mark. `appearance` is the id of the choice
+/// in use, which is listed even when it is no longer offered.
+pub fn system_menu(can: &Capabilities, appearance: Option<&str>) -> MenuSpec {
     let mut menu = MenuSpec::new("")
         .item("About SLOPOS-I…", Command::About, true)
         .separator()
@@ -112,7 +113,7 @@ pub fn system_menu(can: &Capabilities) -> MenuSpec {
             can.control_panels,
         )
         .separator();
-    for choice in slopos_core::appearance::offered(None) {
+    for choice in slopos_core::appearance::offered(appearance) {
         menu = menu.item(
             &format!("Appearance: {}", choice.label),
             Command::Appearance(choice.id),
@@ -251,7 +252,7 @@ mod tests {
     #[test]
     fn unavailable_actions_are_disabled_not_hidden() {
         let none = Capabilities::default();
-        let system = system_menu(&none);
+        let system = system_menu(&none, None);
         let find = |label: &str| {
             system
                 .items
@@ -270,11 +271,19 @@ mod tests {
             restart: true,
             ..Capabilities::default()
         };
-        let system = system_menu(&all);
+        let system = system_menu(&all, Some("platinum"));
         assert!(system
             .items
             .iter()
             .any(|(item, c)| item.enabled && *c == Some(Command::Restart)));
+        let appearances = |menu: &MenuSpec| {
+            menu.items
+                .iter()
+                .filter(|(_, c)| matches!(c, Some(Command::Appearance(_))))
+                .count()
+        };
+        assert_eq!(appearances(&system), 4, "the older choice in use is kept");
+        assert_eq!(appearances(&system_menu(&all, Some("night"))), 3);
         assert!(system.items.iter().any(|(item, c)| {
             item.label == "Volume Mixer…" && item.enabled && *c == Some(Command::VolumeMixer)
         }));

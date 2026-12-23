@@ -270,13 +270,26 @@ fn spawn_session_agents() -> Option<std::process::Child> {
 /// Start a SLOPOS component, preferring the copy next to this binary.
 fn spawn_component(name: &str) -> Option<std::process::Child> {
     let path = slopos_core::process::resolve_program(name).unwrap_or_else(|| PathBuf::from(name));
-    match std::process::Command::new(&path).spawn() {
+    match component_command(&path, slopos_core::appearance::saved()).spawn() {
         Ok(child) => Some(child),
         Err(error) => {
             log::error!("Could not start {}: {error}", path.display());
             None
         }
     }
+}
+
+/// A component restarted after an appearance change takes the saved choice,
+/// which is newer than the session's own environment.
+fn component_command(
+    path: &std::path::Path,
+    saved: Option<&slopos_core::appearance::Appearance>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(path);
+    if let Some(saved) = saved {
+        command.env(slopos_core::appearance::THEME_ENV, saved.theme);
+    }
+    command
 }
 
 /// Compositors in preference order. A compositor is optional: Openbox and the
@@ -509,6 +522,23 @@ extern "C" fn stop_handler(_signal: libc::c_int) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restarted_component_takes_the_saved_theme_and_otherwise_inherits() {
+        let theme = |saved| {
+            let command = component_command(std::path::Path::new("slopos-topbar"), saved);
+            let envs = command.get_envs().map(|(name, value)| {
+                let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+                (text(name), value.map(text))
+            });
+            envs.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            theme(slopos_core::appearance::find("night")),
+            [("SLOPOS_UI_THEME".to_owned(), Some("Night".to_owned()))]
+        );
+        assert!(theme(None).is_empty());
+    }
 
     #[test]
     fn display_names_become_safe_file_suffixes() {
