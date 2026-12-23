@@ -1,5 +1,6 @@
 //! Restart policy for supervised session processes.
 
+use std::os::unix::process::ExitStatusExt;
 use std::process;
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,9 @@ const MAX_FAST_FAILURES: u32 = 5;
 /// wait is a single wake-up, not a polling timer. A Required child is not
 /// retried: its loss ends the session.
 const COOLDOWN: Duration = Duration::from_secs(300);
+
+/// The pause before starting a child again that ended because of SIGTERM.
+const ASKED_TO_STOP_DELAY: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Policy {
@@ -70,7 +74,15 @@ impl Child {
                         self.given_up = true;
                         return Err(format!("{} exited normally; ending the session", self.name));
                     }
-                    self.record_failure(&format!("exited with {status}"))?;
+                    if self.policy != Policy::Required && status.signal() == Some(libc::SIGTERM) {
+                        // Somebody asked it to stop: `slopos-appearance` does, so
+                        // that the shell comes back in the new look. That is not
+                        // a crash, however often it happens.
+                        self.restart_after = Instant::now() + ASKED_TO_STOP_DELAY;
+                        log::info!("{} was asked to stop; starting it again", self.name);
+                    } else {
+                        self.record_failure(&format!("exited with {status}"))?;
+                    }
                 }
                 Err(error) => {
                     self.process = None;
@@ -192,6 +204,26 @@ mod tests {
         assert!(due > Instant::now());
         child.given_up = true;
         assert_eq!(child.next_wakeup(), None, "a given-up child needs none");
+    }
+
+    #[test]
+    fn a_child_told_to_stop_comes_back_every_time_and_is_never_left_alone() {
+        fn told_to_stop() -> Option<process::Child> {
+            process::Command::new("/bin/sh")
+                .args(["-c", "kill -TERM $$"])
+                .spawn()
+                .ok()
+        }
+        let mut child = Child::new("shell", Policy::Important, told_to_stop);
+        for _ in 0..3 * MAX_FAST_FAILURES {
+            let status = child.process.as_mut().expect("it was started").wait();
+            assert_eq!(status.unwrap().signal(), Some(libc::SIGTERM));
+            assert!(child.supervise().is_ok());
+            assert!(child.next_wakeup().unwrap() <= Instant::now() + ASKED_TO_STOP_DELAY);
+            child.restart_after = Instant::now();
+            assert!(child.supervise().is_ok());
+        }
+        assert_eq!(child.fast_failures, 0);
     }
 
     #[test]
