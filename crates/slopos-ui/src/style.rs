@@ -59,6 +59,7 @@ pub struct ThemeStyle {
 
     // Menus.
     pub menu_bar_height: u32,
+    pub menu_item_height: u32,
     pub menu_separator_height: u32,
     pub menu_padding_x: i32,
     pub menu_shadow: u32,
@@ -92,6 +93,7 @@ pub const CLASSIC: ThemeStyle = ThemeStyle {
     min_thumb: 16,
     knob_width: 11,
     menu_bar_height: 20,
+    menu_item_height: 20,
     menu_separator_height: 9,
     menu_padding_x: 18,
     menu_shadow: 2,
@@ -128,6 +130,7 @@ pub const MODERN: ThemeStyle = ThemeStyle {
     min_thumb: 24,
     knob_width: 16,
     menu_bar_height: 28,
+    menu_item_height: 20,
     menu_separator_height: 13,
     menu_padding_x: 24,
     menu_shadow: 4,
@@ -141,8 +144,9 @@ pub const MODERN: ThemeStyle = ThemeStyle {
 };
 
 /// The style of SLOPOS Day and Night: square corners and 1px bevels like
-/// [`CLASSIC`], with rows and tabs tall enough for the 24px minimum target of
-/// WCAG 2.2 (2.5.8) at 1x. No shadow, so nothing depends on a compositor.
+/// [`CLASSIC`], with rows, menu items and tabs tall enough for the 24px minimum
+/// target of WCAG 2.2 (2.5.8) at 1x. The scrollbar keeps its 15px width: the
+/// wheel and the keyboard scroll too. No shadow, so nothing depends on a compositor.
 pub const SLOPOS: ThemeStyle = ThemeStyle {
     text_padding: 6,
     row_height: 24,
@@ -150,8 +154,11 @@ pub const SLOPOS: ThemeStyle = ThemeStyle {
     table_header_height: 24,
     table_padding: 6,
     tree_indent: 16,
+    min_thumb: 24,
     menu_bar_height: 24,
+    menu_item_height: 24,
     tab_height: 26,
+    tab_arrow_width: 24,
     dialog_width: 380,
     ..CLASSIC
 };

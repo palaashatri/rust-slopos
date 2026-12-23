@@ -463,7 +463,13 @@ impl ListView {
                 }
                 paint_row(surface, index, rect, selected && active)?;
                 if self.focused && self.cursor == Some(index) {
-                    super::button::paint_focus_ring(surface, rect)?;
+                    // `focus` may be the selection's own colour.
+                    let ring = if selected {
+                        colors.selection_ink
+                    } else {
+                        colors.focus
+                    };
+                    super::button::paint_focus_ring_in(surface, rect, ring)?;
                 }
             }
             Ok(())
@@ -587,6 +593,25 @@ mod tests {
         list.set_len(len);
         list.focused = true;
         list
+    }
+
+    #[test]
+    fn the_keyboard_cursor_shows_on_a_selected_row() {
+        // In Day the focus colour is the selection colour.
+        let mut list = list(3);
+        list.select_only(0);
+        let surface = RasterSurface::new(220, 120, Scale::new(1).unwrap()).unwrap();
+        list.paint(&surface, |_, _, _, _| Ok(())).unwrap();
+        let ink = palette().selection_ink;
+        let ink = 0xff00_0000
+            | u32::from(ink.red) << 16
+            | u32::from(ink.green) << 8
+            | u32::from(ink.blue);
+        let row = list.row_rect(0);
+        let along = (row.x..row.x + row.width as i32)
+            .filter(|x| surface.pixel(*x as u32, row.y as u32) == Some(ink))
+            .count();
+        assert!(along > 20, "a dotted outline in the selection ink: {along}");
     }
 
     fn key(key: Key, shift: bool, control: bool) -> Event {

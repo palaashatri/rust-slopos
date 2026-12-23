@@ -201,8 +201,6 @@ impl Image {
         Some(&*self.pixmap)
     }
 
-    /// The part of the image inside `x, y, width × height`, clipped to the
-    /// image.
     /// The same shape in one colour: every pixel takes `color`, keeping its own
     /// opacity. For symbolic icons, which are drawn in black and must follow
     /// the text colour of the surface they sit on.
@@ -215,6 +213,8 @@ impl Image {
         Self::from_rgba(self.width(), self.height(), rgba)
     }
 
+    /// The part of the image inside `x, y, width × height`, clipped to the
+    /// image.
     pub fn cropped(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self, ImageError> {
         let x = x.min(self.width());
         let y = y.min(self.height());

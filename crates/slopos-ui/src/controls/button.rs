@@ -35,6 +35,9 @@ pub struct Button {
     /// Drawn instead of the label, which stays the accessible name. Toolbar
     /// buttons use it; the icon is dimmed while the button is disabled.
     pub icon: Option<crate::image::Image>,
+    /// The icon is a one-colour shape: draw it in the label's colour, so it
+    /// shows on a dark button and on a pressed one.
+    pub icon_symbolic: bool,
     hovered: bool,
     pressed: bool,
 }
@@ -55,6 +58,7 @@ impl Button {
             focused: false,
             id,
             icon: None,
+            icon_symbolic: false,
             hovered: false,
             pressed: false,
         }
@@ -160,6 +164,13 @@ impl Button {
                 width: side,
                 height: side,
             };
+            // The veil below dims a disabled icon, so it starts from full ink.
+            let tint = match state {
+                ButtonPlateState::Pressed => colors.card,
+                _ => colors.ink,
+            };
+            let tinted = self.icon_symbolic.then(|| icon.tinted(tint).ok()).flatten();
+            let icon = tinted.as_ref().unwrap_or(icon);
             surface.draw_image_scaled(icon, icon_rect.x, icon_rect.y, side, side)?;
             if state == ButtonPlateState::Disabled {
                 let mut veil = crate::theme::palette().surface;
@@ -362,5 +373,34 @@ mod tests {
         let dimmed = surface.pixel(15, 11).unwrap();
         assert_ne!(dimmed, 0xffff_0000, "a disabled icon is veiled");
         assert_eq!(dimmed >> 24, 0xff);
+    }
+
+    #[test]
+    fn a_symbolic_icon_takes_the_label_colour_so_it_shows_while_pressed() {
+        use crate::foundation::geometry::Scale;
+        let black = crate::image::Image::from_rgba(1, 1, vec![0, 0, 0, 255]).unwrap();
+        let mut button = Button::new(7, "Back", ButtonPlateVariant::Regular).with_bounds(Rect {
+            x: 0,
+            y: 0,
+            width: 30,
+            height: 22,
+        });
+        button.icon = Some(black);
+        button.icon_symbolic = true;
+        let surface = RasterSurface::new(30, 22, Scale::new(1).unwrap()).unwrap();
+        let font = Font::system(12.0);
+        let rgb = |c: Color| {
+            0xff00_0000 | u32::from(c.red) << 16 | u32::from(c.green) << 8 | u32::from(c.blue)
+        };
+        let colors = crate::theme::palette();
+        button.paint(&surface, &font).unwrap();
+        assert_eq!(surface.pixel(15, 11), Some(rgb(colors.ink)));
+        button.handle(&Event::PointerPressed {
+            x: 15,
+            y: 11,
+            button: PointerButton::Primary,
+        });
+        button.paint(&surface, &font).unwrap();
+        assert_eq!(surface.pixel(15, 11), Some(rgb(colors.card)));
     }
 }
