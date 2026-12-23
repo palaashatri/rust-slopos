@@ -90,6 +90,7 @@ slopos-session --paint-desktop
 slopos-desktop >"$WORK/desktop.log" 2>&1 &
 sleep 1
 slopos-topbar >"$WORK/topbar.log" 2>&1 &
+TOPBAR=$!
 sleep 3
 slopos-dock >"$WORK/dock.log" 2>&1 &
 sleep 3
@@ -109,7 +110,7 @@ shot desktop-context-menu 1
 xdotool key Escape
 
 # The launcher, over the desktop.
-pkill -USR1 -x slopos-topbar
+kill -USR1 "$TOPBAR"
 sleep 1
 xdotool type sound
 shot launcher 1

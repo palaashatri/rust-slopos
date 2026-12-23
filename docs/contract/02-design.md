@@ -15,7 +15,9 @@
 >    that fails is marked by shape, with the reason one click away.
 > 4. **Say what happened, then the details.** The first sentence is for a person;
 >    service names and errors go on a "Details:" line.
-> 5. **Targets of 24 px or more at 1x** (`style::SLOPOS`).
+> 5. **Targets of 24 px or more at 1x** for rows, menu items, tabs and scroll thumbs
+>    (`style::SLOPOS`). A scrollbar is 15 px wide, since the wheel and the keyboard
+>    do the same.
 > 6. **No shadow, blur or translucency**, so nothing depends on a compositor.
 >
 > Truthful state and accessibility (principles 6 and 8) still win every conflict.
