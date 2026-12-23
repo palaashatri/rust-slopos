@@ -140,6 +140,22 @@ pub const MODERN: ThemeStyle = ThemeStyle {
     dialog_margin: 24,
 };
 
+/// The style of SLOPOS Day and Night: square corners and 1px bevels like
+/// [`CLASSIC`], with rows and tabs tall enough for the 24px minimum target of
+/// WCAG 2.2 (2.5.8) at 1x. No shadow, so nothing depends on a compositor.
+pub const SLOPOS: ThemeStyle = ThemeStyle {
+    text_padding: 6,
+    row_height: 24,
+    file_chooser_filter_width: 140,
+    table_header_height: 24,
+    table_padding: 6,
+    tree_indent: 16,
+    menu_bar_height: 24,
+    tab_height: 26,
+    dialog_width: 380,
+    ..CLASSIC
+};
+
 /// The style of the active theme ([`crate::theme::active_theme`]): Classic
 /// unless a Modern theme is active.
 pub fn style() -> &'static ThemeStyle {
@@ -180,6 +196,18 @@ mod tests {
             (22, 70, 28, 6, 22)
         );
         assert_eq!((s.dialog_width, s.dialog_margin), (360, 16));
+    }
+
+    #[test]
+    fn slopos_is_square_and_unshadowed_with_rows_at_the_minimum_target_size() {
+        assert_eq!(SLOPOS.surface, Surface::Bevel);
+        assert_eq!((SLOPOS.corner_radius, SLOPOS.shadow), (0, None));
+        const {
+            assert!(SLOPOS.row_height >= 24);
+        }
+        const {
+            assert!(SLOPOS.tab_height >= 24 && SLOPOS.table_header_height >= 24);
+        }
     }
 
     #[test]
