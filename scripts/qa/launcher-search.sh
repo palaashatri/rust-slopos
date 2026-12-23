@@ -3,7 +3,7 @@
 #
 #   scripts/qa/launcher-search.sh BIN_DIR [OUT_DIR]
 #
-# Runs slopos-topbar on Xvfb + Openbox in a throwaway home that holds one
+# Runs slopos-shell on Xvfb + Openbox in a throwaway home that holds one
 # document. The launcher is opened with SIGUSR1 (what Openbox sends for
 # Super+Space) and driven with the keyboard only:
 #   - "budget" finds the document and Enter opens its folder in Files;
@@ -21,7 +21,7 @@ OUT="${2:-}"
 if [ -z "${SLOPOS_LAUNCHER_RUNTIME_IN_BUS:-}" ]; then
   exec env SLOPOS_LAUNCHER_RUNTIME_IN_BUS=1 dbus-run-session -- "$0" "$BIN_DIR" "$OUT"
 fi
-for bin in slopos-topbar slopos-files slopos-control-panels; do
+for bin in slopos-shell slopos-files slopos-control-panels; do
   [ -x "$BIN_DIR/$bin" ] || { echo "launcher-search: $BIN_DIR/$bin is not built" >&2; exit 2; }
 done
 for tool in Xvfb openbox xdotool import compare; do
@@ -59,7 +59,7 @@ sleep 1
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
-RUST_LOG=info "$BIN_DIR/slopos-topbar" >"$WORK/bar.log" 2>&1 &
+RUST_LOG=info "$BIN_DIR/slopos-shell" >"$WORK/bar.log" 2>&1 &
 BAR=$!
 sleep 3
 shot idle

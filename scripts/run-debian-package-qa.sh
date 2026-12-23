@@ -38,7 +38,7 @@ echo "=== [3/4] Requiring canonical X11 product payload ==="
 paths="artifacts/debian-package/payload-paths.txt"
 required=(
   './usr/bin/slopos-session'
-  './usr/bin/slopos-dock'
+  './usr/bin/slopos-shell'
   './usr/bin/slopos-calculator'
   './usr/bin/slopos-text-editor'
   './usr/bin/start-slopos-i'
@@ -85,7 +85,7 @@ root="/tmp/slopos-deb-root"
 mkdir -p "$root"
 dpkg-deb --extract artifacts/debian-package/slopos-i.deb "$root"
 
-for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor slopos-lock; do
+for binary in slopos-session slopos-shell slopos-desktop slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor slopos-lock; do
   test -x "$root/usr/bin/$binary"
 done
 

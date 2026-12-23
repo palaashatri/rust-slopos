@@ -3,7 +3,7 @@
 #
 #   scripts/qa/topbar-shell.sh BIN_DIR [OUT_DIR]
 #
-# Runs slopos-topbar on Xvfb + Openbox inside a private session bus with no
+# Runs slopos-shell on Xvfb + Openbox inside a private session bus with no
 # system services, then checks, as a person would:
 #   - the bar paints and shows "unavailable" for battery, Bluetooth and
 #     network instead of invented values;
@@ -23,7 +23,7 @@ OUT="${2:-}"
 if [ -z "${SLOPOS_TOPBAR_RUNTIME_IN_BUS:-}" ]; then
   exec env SLOPOS_TOPBAR_RUNTIME_IN_BUS=1 DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/slopos-system-bus dbus-run-session -- "$0" "$BIN_DIR" "$OUT"
 fi
-BIN="$BIN_DIR/slopos-topbar"
+BIN="$BIN_DIR/slopos-shell"
 [ -x "$BIN" ] || { echo "topbar-shell: $BIN is not built" >&2; exit 2; }
 for tool in Xvfb openbox xdotool gdbus import convert compare; do
   command -v "$tool" >/dev/null || { echo "topbar-shell: $tool is required" >&2; exit 2; }

@@ -333,6 +333,56 @@ fn gtk2_rc_content(appearance: Appearance, local: &Path, legacy: Option<&Path>) 
 /// Openbox configuration, in priority order: `SLOPOS_OPENBOX_CONFIG`, the
 /// user's own `~/.config/slopos-i/openbox/rc.xml`, then the installed file for
 /// the selected appearance.
+/// Bring the user's own copy of the window-manager settings up to date.
+///
+/// `slopos-appearance` and `slopos-recovery` put copies in `~/.config/openbox`,
+/// and a person may keep one in `~/.config/slopos-i/openbox`. They name the program that takes Super+Space and the volume keys. The
+/// menu bar and the Dock were once two programs, so an older copy would send
+/// the keys to a program that is gone. Only those commands are changed.
+pub fn update_user_openbox_config() {
+    let Some(config) = config_home() else {
+        return;
+    };
+    for name in [
+        "slopos-i/openbox/rc.xml",
+        "slopos-i/openbox/menu.xml",
+        "openbox/rc.xml",
+        "openbox/menu.xml",
+    ] {
+        let path = config.join(name);
+        match update_shell_commands(&path) {
+            Ok(true) => log::info!("Updated the shell commands in {}", path.display()),
+            Ok(false) => {}
+            Err(error) => log::warn!("Could not update {}: {error}", path.display()),
+        }
+    }
+}
+
+/// Rewrite the file at `path` if it runs the shell's old programs. Returns
+/// whether it changed. A link keeps pointing at the file it names, and the
+/// replacement is written whole before it takes the old one's place.
+fn update_shell_commands(path: &Path) -> std::io::Result<bool> {
+    let path = match fs::canonicalize(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    let text = fs::read_to_string(&path)?;
+    let updated = text
+        .replace("-x slopos-topbar<", "-x slopos-shell<")
+        .replace("slopos-topbar --media-key ", "slopos-shell --media-key ");
+    if updated == text {
+        return Ok(false);
+    }
+    let temporary = path.with_extension("slopos-new");
+    let result = fs::write(&temporary, updated)
+        .and_then(|()| fs::set_permissions(&temporary, fs::metadata(&path)?.permissions()))
+        .and_then(|()| fs::rename(&temporary, &path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map(|()| true)
+}
+
 pub fn openbox_config() -> Option<PathBuf> {
     if let Some(path) = env::var_os("SLOPOS_OPENBOX_CONFIG").map(PathBuf::from) {
         if path.is_file() {
@@ -475,6 +525,38 @@ fn prepend(name: &str, directory: &Path, default: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_copy_of_the_window_manager_settings_runs_the_current_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("slopos-rc-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (real, link) = (dir.join("dotfiles.xml"), dir.join("rc.xml"));
+        let old = "<command>pkill -USR1 -x slopos-topbar</command>\n\
+                   <command>slopos-topbar --media-key mute</command>\n\
+                   <application class=\"*slopos-topbar*\" title=\"*Top Bar*\">\n\
+                   <!-- my own line -->\n";
+        fs::write(&real, old).unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert!(update_shell_commands(&link).unwrap());
+        // The window keeps its class, so the rule for it must not change.
+        assert_eq!(
+            fs::read_to_string(&real).unwrap(),
+            "<command>pkill -USR1 -x slopos-shell</command>\n\
+             <command>slopos-shell --media-key mute</command>\n\
+             <application class=\"*slopos-topbar*\" title=\"*Top Bar*\">\n\
+             <!-- my own line -->\n"
+        );
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        let mode = fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(!update_shell_commands(&link).unwrap(), "nothing left to do");
+        assert!(!update_shell_commands(&dir.join("missing.xml")).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn activated_services_get_the_toolkit_theme() {

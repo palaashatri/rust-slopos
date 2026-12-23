@@ -244,9 +244,8 @@ cat <<EOF
 === SLOPOS-I installation complete ===
 Binaries:
   $PREFIX/bin/slopos-session
-  $PREFIX/bin/slopos-topbar
+  $PREFIX/bin/slopos-shell
   $PREFIX/bin/slopos-desktop
-  $PREFIX/bin/slopos-dock
   $PREFIX/bin/slopos-calculator
   $PREFIX/bin/slopos-image-viewer
   $PREFIX/bin/slopos-files

@@ -16,7 +16,7 @@ BIN_DIR="$(cd "$1" && pwd)"
 for tool in Xvfb openbox dbus-run-session; do
   command -v "$tool" >/dev/null || { echo "supervisor-wakeups: $tool is required (NOT_RUN)" >&2; exit 2; }
 done
-for b in slopos-session slopos-topbar; do
+for b in slopos-session slopos-shell; do
   [ -x "$BIN_DIR/$b" ] || { echo "supervisor-wakeups: $BIN_DIR/$b is not built" >&2; exit 2; }
 done
 . "$(dirname "$0")/xvfb-lib.sh"
@@ -42,7 +42,7 @@ SESSION=$!
 # The supervisor is slopos-session itself (dbus-run-session execs a child).
 sup() { pgrep -x slopos-session | while read -r p; do
   tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY" && echo "$p"; done 2>/dev/null | head -1; }
-topbar() { pgrep -x slopos-topbar | while read -r p; do
+topbar() { pgrep -x slopos-shell | while read -r p; do
   tr '\0' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qx "DISPLAY=$DISPLAY" && echo "$p"; done 2>/dev/null | head -1; }
 for _ in $(seq 1 100); do [ -n "$(topbar)" ] && break; sleep 0.1; done
 SUP="$(sup)"; TOP="$(topbar)"

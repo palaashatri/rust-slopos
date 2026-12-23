@@ -9,13 +9,17 @@
 # SLOPOS_BIN_DIR names the directory with the built binaries (default: target/debug),
 # as in scripts/smoke-session.sh.
 set -u
+# The shell owns names on the session bus, so it gets one of its own.
+if [ -z "${SLOPOS_DOCK_RUNTIME_IN_BUS:-}" ]; then
+  exec env SLOPOS_DOCK_RUNTIME_IN_BUS=1 dbus-run-session -- bash "$0" "$@"
+fi
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/.work/qa-runtime/dock-autohide"
 BIN_DIR="$(cd "${SLOPOS_BIN_DIR:-$ROOT/target/debug}" 2>/dev/null && pwd)" || {
   echo "FAIL: no binary directory at ${SLOPOS_BIN_DIR:-$ROOT/target/debug}" >&2
   exit 2
 }
-test -x "$BIN_DIR/slopos-dock" || { echo "FAIL: build $BIN_DIR/slopos-dock first" >&2; exit 2; }
+test -x "$BIN_DIR/slopos-shell" || { echo "FAIL: build $BIN_DIR/slopos-shell first" >&2; exit 2; }
 DISPLAY_NUMBER=:61
 DOCK= OPENBOX= XVFB= COVER=
 # However the script ends, including a signal, reap what it started so the
@@ -57,9 +61,9 @@ wait_until 10 x_ready || { echo "FAIL: the X display did not start"; exit 1; }
 openbox >"$OUT/openbox.log" 2>&1 &
 OPENBOX=$!
 wait_until 10 wm_ready || { echo "FAIL: Openbox did not start"; exit 1; }
-"$BIN_DIR/slopos-dock" --autohide on || { kill $XVFB $OPENBOX; exit 1; }
+"$BIN_DIR/slopos-shell" --autohide on || { kill $XVFB $OPENBOX; exit 1; }
 echo "config: $(tr '\n' ' ' < "$XDG_CONFIG_HOME/slopos-i/dock.conf")"
-RUST_LOG=debug "$BIN_DIR/slopos-dock" >"$OUT/dock.log" 2>&1 &
+RUST_LOG=debug "$BIN_DIR/slopos-shell" >"$OUT/dock.log" 2>&1 &
 DOCK=$!
 # The pointer starts away from the strip, so the Dock never maps under a resting pointer.
 xdotool mousemove 640 400

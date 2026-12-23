@@ -48,11 +48,7 @@ fn workspace_has_no_gtk_crates_and_no_obsolete_scope() {
     let cargo = read("Cargo.toml").to_ascii_lowercase();
     assert!(cargo.contains("crates/slopos-session"));
     // The GTK 3 programs were retired; nothing may bring them back.
-    for retired in [
-        "crates/slopos-shell",
-        "crates/slopos-settings",
-        "crates/slopos-catalogue",
-    ] {
+    for retired in ["crates/slopos-settings", "crates/slopos-catalogue"] {
         assert!(
             !cargo.contains(retired),
             "retired crate returned: {retired}"
@@ -143,22 +139,23 @@ fn shipping_sources_do_not_reintroduce_wayland_or_vision() {
 // ----- the native top bar ---------------------------------------------------
 
 #[test]
-fn search_hotkey_targets_the_existing_top_bar_instance() {
+fn search_hotkey_targets_the_running_shell() {
     for openbox in [
         read("assets/config/openbox/rc.xml"),
         read("assets/config/openbox/rc-graphite.xml"),
     ] {
-        assert!(openbox.contains("pkill -USR1 -x slopos-topbar"));
-        assert!(!openbox.contains("slopos-shell"));
+        assert!(openbox.contains("pkill -USR1 -x slopos-shell"));
+        assert!(!openbox.contains("-x slopos-topbar"));
     }
-    let bar = read("crates/slopos-topbar/src/main.rs");
-    assert!(bar.contains("libc::SIGUSR1 => WANT_LAUNCHER"));
-    assert!(bar.contains("Refusing to start a second SLOPOS top bar"));
+    let signals = read("crates/slopos-shell/src/signals.rs");
+    assert!(signals.contains("libc::SIGUSR1 => WANT_LAUNCHER"));
+    let shell = read("crates/slopos-shell/src/main.rs");
+    assert!(shell.contains("Refusing to start a second SLOPOS shell"));
 }
 
 #[test]
 fn bar_battery_status_uses_the_shared_power_provider_without_sysfs_fallbacks() {
-    let status = read("crates/slopos-topbar/src/status.rs");
+    let status = read("crates/slopos-shell/src/bar/status.rs");
     assert!(status.contains("PowerClient::connect()"));
     assert!(status.contains("PowerEvent"));
     let provider = read("crates/slopos-services/src/power.rs");
@@ -169,28 +166,35 @@ fn bar_battery_status_uses_the_shared_power_provider_without_sysfs_fallbacks() {
 
 #[test]
 fn bar_blocks_on_x11_events_instead_of_polling() {
-    let windows = read("crates/slopos-topbar/src/windows.rs");
-    let workspaces = read("crates/slopos-topbar/src/workspaces.rs");
+    let windows = read("crates/slopos-shell/src/windows.rs");
+    let workspaces = read("crates/slopos-shell/src/bar/workspaces.rs");
     for source in [&windows, &workspaces] {
         assert!(source.contains("wait_for_event"));
-        assert!(!source.contains("poll_for_event"));
+        let shipped = source.split("#[cfg(test)]").next().unwrap();
+        assert!(!shipped.contains("sleep("));
         assert!(!source.contains("query_pointer"));
     }
-    let bar = read("crates/slopos-topbar/src/main.rs");
+    // The window watcher blocks first and only then takes what else has already
+    // arrived, so a burst of changes is read once.
+    let wait = windows.find("wait_for_event").unwrap();
+    let drain = windows.find("poll_for_event").unwrap();
+    assert!(wait < drain);
+    assert_eq!(windows.matches("poll_for_event").count(), 1);
+    let bar = read("crates/slopos-shell/src/bar/mod.rs");
     assert!(!bar.contains("pactl"));
     assert!(!bar.contains("wpctl"));
 }
 
 #[test]
 fn bar_announces_the_global_menu_name_toolkit_apps_watch() {
-    let bar = read("crates/slopos-topbar/src/main.rs");
+    let bar = read("crates/slopos-shell/src/bar/mod.rs");
     let toolkit = read("crates/slopos-ui/src/platform/global_menu.rs");
     let name = "\"org.slopos.GlobalMenu\"";
     assert!(bar.contains(&format!("GLOBAL_MENU_NAME: &str = {name}")));
     assert!(toolkit.contains(&format!("SHELL_NAME: &str = {name}")));
     // Toolkit apps advertise the same window properties the bar reads.
     let host = read("crates/slopos-ui/src/platform/x11.rs");
-    let windows = read("crates/slopos-topbar/src/windows.rs");
+    let windows = read("crates/slopos-shell/src/windows.rs");
     for property in [
         "_GTK_UNIQUE_BUS_NAME",
         "_GTK_MENUBAR_OBJECT_PATH",
@@ -203,8 +207,8 @@ fn bar_announces_the_global_menu_name_toolkit_apps_watch() {
 
 #[test]
 fn settings_entry_points_open_native_control_panels_never_gtk() {
-    let bar = read("crates/slopos-topbar/src/main.rs");
-    let pins = read("crates/slopos-dock/src/pins.rs");
+    let bar = read("crates/slopos-shell/src/bar/mod.rs");
+    let pins = read("crates/slopos-shell/src/dock/pins.rs");
     let desktop_menu = read("assets/config/openbox/menu.xml");
     for (name, source) in [
         ("top bar", &bar),
@@ -497,7 +501,7 @@ fn appearances_are_complete_runtime_themes() {
     assert!(switcher.contains("cp -f \"$legacy_gtk2\" \"$legacy_copy\""));
     assert!(switcher.contains("SLOPOS_SESSION_MANAGED"));
     assert!(switcher.contains("gtk-shell-shows-menubar = 1"));
-    assert!(switcher.contains("pkill -TERM -x slopos-topbar"));
+    assert!(switcher.contains("pkill -TERM -x slopos-shell"));
     assert!(switcher.contains("pkill -TERM -x openbox"));
 }
 
@@ -722,10 +726,8 @@ fn qa_gates_launch_native_apps_not_the_retired_gtk_ones() {
         for retired in [
             "target/release/slopos-settings",
             "target/release/slopos-catalogue",
-            "target/release/slopos-shell",
             "-p slopos-settings",
             "-p slopos-catalogue",
-            "-p slopos-shell",
         ] {
             assert!(!text.contains(retired), "{script} still uses {retired}");
         }
@@ -749,8 +751,7 @@ fn openbox_contract_is_floating_x11_with_four_desktops() {
 fn install_script_is_x11_only_and_installs_native_apps() {
     let installer = read("install.sh");
     assert!(installer.contains("slopos-session"));
-    assert!(installer.contains("slopos-topbar"));
-    assert!(!installer.contains("slopos-shell"));
+    assert!(installer.contains("slopos-shell"));
     assert!(installer.contains("slopos-software"));
     assert!(installer.contains("slopos-control-panels"));
     assert!(!installer.contains("slopos-catalogue"));

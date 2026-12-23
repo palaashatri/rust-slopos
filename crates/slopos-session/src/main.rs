@@ -62,6 +62,7 @@ fn main() -> ExitCode {
     log::info!("Starting SLOPOS-I X11 session supervisor");
 
     environment::configure();
+    environment::update_user_openbox_config();
     let waker = match wake::Waker::new() {
         Ok(waker) => waker,
         Err(error) => {
@@ -108,9 +109,6 @@ fn main() -> ExitCode {
     let mut shell = Child::new("SLOPOS shell", Policy::Important, spawn_shell);
     // Locks the screen on idle, before suspend and on logind requests.
     let mut lock_watch = Child::new("SLOPOS lock watcher", Policy::Optional, spawn_lock_watcher);
-    let mut dock = env::var_os("SLOPOS_NO_DOCK")
-        .is_none()
-        .then(|| Child::new("SLOPOS Dock", Policy::Important, spawn_dock));
 
     while RUNNING.load(Ordering::SeqCst) {
         // Sleep until a child exits, the session is told to stop, or a
@@ -122,7 +120,6 @@ fn main() -> ExitCode {
             agents.next_wakeup(),
             shell.next_wakeup(),
             lock_watch.next_wakeup(),
-            dock.as_ref().and_then(Child::next_wakeup),
             desktop.as_ref().and_then(Child::next_wakeup),
         ]
         .into_iter()
@@ -155,9 +152,6 @@ fn main() -> ExitCode {
         if let Err(error) = lock_watch.supervise() {
             log::warn!("{error}; the screen will not lock on its own");
         }
-        if let Some(Err(error)) = dock.as_mut().map(Child::supervise) {
-            log::error!("{error}; continuing without the Dock");
-        }
         if let Some(Err(error)) = desktop.as_mut().map(Child::supervise) {
             log::warn!("{error}; the desktop picture stays, without icons");
         }
@@ -165,9 +159,6 @@ fn main() -> ExitCode {
 
     log::info!("Stopping SLOPOS-I session");
     lock_watch.stop();
-    if let Some(dock) = dock.as_mut() {
-        dock.stop();
-    }
     if let Some(desktop) = desktop.as_mut() {
         desktop.stop();
     }
@@ -231,8 +222,9 @@ fn restore_settings() {
     }
 }
 
+/// The menu bar and the Dock. `SLOPOS_NO_DOCK` leaves the Dock out.
 fn spawn_shell() -> Option<std::process::Child> {
-    spawn_component("slopos-topbar")
+    spawn_component("slopos-shell")
 }
 
 fn spawn_desktop() -> Option<std::process::Child> {
@@ -253,10 +245,6 @@ fn spawn_lock_watcher() -> Option<std::process::Child> {
             None
         }
     }
-}
-
-fn spawn_dock() -> Option<std::process::Child> {
-    spawn_component("slopos-dock")
 }
 
 fn spawn_polkit_agent() -> Option<std::process::Child> {

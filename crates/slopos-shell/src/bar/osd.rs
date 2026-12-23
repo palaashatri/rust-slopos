@@ -14,7 +14,7 @@ use std::time::Duration;
 use slopos_services::audio::AudioSnapshot;
 use slopos_services::brightness::BrightnessSnapshot;
 
-use crate::status::{self, State};
+use crate::bar::status::{self, State};
 
 /// How long the overlay stays up after the latest change.
 pub const VISIBLE_FOR: Duration = Duration::from_millis(1500);

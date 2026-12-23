@@ -22,9 +22,9 @@ use zbus::blocking::connection::Builder;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::menu_registrar::MenuRef;
-use crate::menu_registrar_layout::{Kind, Layout, RawNode, Value as Property};
-use crate::menus::{Command, MenuSpec};
+use crate::bar::menu_registrar::MenuRef;
+use crate::bar::menu_registrar_layout::{Kind, Layout, RawNode, Value as Property};
+use crate::bar::menus::{Command, MenuSpec};
 
 /// The interface every dbusmenu server exports.
 pub const INTERFACE: &str = "com.canonical.dbusmenu";
@@ -155,7 +155,11 @@ impl Bar {
 /// Append the visible entries of `nodes`. A submenu inside a menu shows as a
 /// disabled header followed by its entries, so its items are not mistaken for
 /// the parent's.
-fn flatten(nodes: &[crate::menu_registrar_layout::MenuNode], depth: usize, out: &mut Vec<Entry>) {
+fn flatten(
+    nodes: &[crate::bar::menu_registrar_layout::MenuNode],
+    depth: usize,
+    out: &mut Vec<Entry>,
+) {
     for node in nodes.iter().filter(|node| node.visible) {
         if node.kind == Kind::Separator {
             out.push((MenuItem::separator(), None));
@@ -614,8 +618,8 @@ mod tests {
 mod bus_tests {
     use super::tests::file_menu;
     use super::*;
-    use crate::menu_registrar::Effect;
-    use crate::registrar_bus;
+    use crate::bar::menu_registrar::Effect;
+    use crate::bar::registrar_bus;
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command as Process, Stdio};
     use std::sync::mpsc;

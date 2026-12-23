@@ -74,7 +74,7 @@ pub fn scale_bgrx(
 /// The size a `window` thumbnail is read at: the window's proportions inside
 /// `bounds`, and never larger than the window itself.
 pub fn thumb_size(window: (u32, u32), bounds: (u32, u32)) -> (u32, u32) {
-    let (w, h) = crate::preview::fit(window, bounds);
+    let (w, h) = crate::dock::preview::fit(window, bounds);
     (w.min(window.0.max(1)), h.min(window.1.max(1)))
 }
 

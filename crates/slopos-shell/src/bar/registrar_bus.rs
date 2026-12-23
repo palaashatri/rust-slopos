@@ -41,7 +41,7 @@ use zbus::fdo;
 use zbus::message::Header;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
-use crate::menu_registrar::{Effect, Input, MenuRef, Registrar};
+use crate::bar::menu_registrar::{Effect, Input, MenuRef, Registrar};
 
 /// The well-known name the bar owns.
 pub const SERVICE: &str = "com.canonical.AppMenu.Registrar";

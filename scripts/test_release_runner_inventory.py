@@ -16,7 +16,7 @@ EXPECTED_REQUIRED_RUNNER_SCRIPTS = (
     (
         "clean-install",
         "scripts/run-clean-install-qa.sh",
-        "dd1d2d37dc1431f03d5f3d01f23ad58554020e471106ce028b49c5f82eaec43b",
+        "cb686b3b334173ee69dce10b462b3d5634b2af2db62f3a0ae51f392c49fab010",
     ),
     (
         "catalogue",
@@ -36,7 +36,7 @@ EXPECTED_REQUIRED_RUNNER_SCRIPTS = (
     (
         "multimonitor",
         "scripts/run-multimonitor-qa.sh",
-        "8d66fcf345aeae2a589d57c4132100787d52f662fb9def9d72556f56eaf4892c",
+        "9ef36f254e51d3e5d9d5524b272b71b9788129e835aea3cab0b94e3a5d475599",
     ),
     (
         "resolution",
@@ -46,27 +46,27 @@ EXPECTED_REQUIRED_RUNNER_SCRIPTS = (
     (
         "recovery",
         "scripts/run-recovery-qa.sh",
-        "082bb1771de548bf25cf6b13ba8eac272567ea4edfb8fe46c5872d53ff5c1aac",
+        "8c9802619610f8f2d0e61609dcf1a27b489673a0e078f5f3caa4462141cd2514",
     ),
     (
         "security-failure",
         "scripts/run-security-failure-qa.sh",
-        "281572f07c96a31b4e3d90bae508419c7fb83c2c3b97aff75c93dd6073552e50",
+        "9ff6ee540f7f66e528e5646c7a2a20d905dc8204b04c691ec8a254a6d0399b3e",
     ),
     (
         "session-performance",
         "scripts/benchmark-x11-session.sh",
-        "6c6d41734e008291a59e022c25273c312ca460de79c48a93cdd173001affed33",
+        "d18875f6221e8f06c1eb42df8d9631d44cdbb586e1ad485ee90c90b273944f32",
     ),
     (
         "accessibility-tree",
         "scripts/run-atspi-qa.sh",
-        "7b78065feddd8a77277bb90c2f3546c29abcabaf06c7ad233cf9bc7020ae8fdc",
+        "1d67a0e45237d985890300711b7b3e42164bdfb800868d253409720ac577d38a",
     ),
     (
         "debian-package",
         "scripts/run-debian-package-qa.sh",
-        "d7ec672e99e9d58f9a09ce31294123a6ab79ec77515ab4d8ef755fb2b929f7f2",
+        "4d443443dbaac9580c29994a9f3813ac5b98d0d1f8f5e2d669e6df34b616bdc8",
     ),
     (
         "package-repositories",
@@ -76,7 +76,7 @@ EXPECTED_REQUIRED_RUNNER_SCRIPTS = (
     (
         "canonical-visual",
         "scripts/run-canonical-visual-qa.sh",
-        "1fb9502df88f3b33fd198b89c0c765f9376a6bb12fe30e861ab69b72c6b26ca2",
+        "9937aeaecccda71c2cddd7bfdadd95eb994514d2ab0eebbba9d97a24d975a1eb",
     ),
 )
 FIRST_GATE_LABEL = "Gate clean-install"
