@@ -302,8 +302,9 @@ fn places(
                 });
             }
         }
-        // Nothing plugged in: nothing to show.
-        _ if removable.is_some() || devices.is_some() => {}
+        // UDisks2 answered and nothing is plugged in: nothing to show. The
+        // mount table alone can't say that, as a drive may not be mounted.
+        _ if devices.is_some() => {}
         _ => places.push(Place {
             name: "Can't read drives".into(),
             icon: "drive-removable-media",
@@ -594,10 +595,11 @@ impl FilesApp {
         let mut list = ListView::new(LIST_ID, "Folder contents", ROW_HEIGHT);
         list.multiple = true;
         let volumes = volumes::current();
+        // UDisks2 has not been asked yet, which is not a failure to report.
         let places = places(
             std::env::var_os("HOME").map(PathBuf::from).as_deref(),
             volumes.as_deref(),
-            None,
+            Some(&[]),
         );
         let mut sidebar = ListView::new(PLACES_ID, "Places", 22);
         sidebar.set_len(places.len());
@@ -606,13 +608,9 @@ impl FilesApp {
         let mut toolbar_button = |id, label, icon: &str| {
             let mut button = button(id, label);
             button.icon = icon_lookup.load(icon, 16, scale);
-            // The arrows are drawn in one dark colour: take the theme's ink so
-            // they show on dark buttons. Home is a coloured picture.
-            if icon != "go-home" {
-                button.icon = button
-                    .icon
-                    .and_then(|image| image.tinted(slopos_ui::theme::palette().ink).ok());
-            }
+            // The arrows are drawn in one colour and follow the button's ink.
+            // Home is a coloured picture.
+            button.icon_symbolic = icon != "go-home";
             button
         };
         let back = toolbar_button(BACK_ID, "Back", "go-previous");
@@ -3577,14 +3575,19 @@ mod tests {
         let row = none.iter().find(|place| place.unavailable).unwrap();
         assert_eq!(row.name, "Can't read drives");
         assert!(row.path.is_none());
-        let empty = places(None, Some(&[]), None);
+        let unread = places(None, Some(&[]), None);
         assert!(
-            !empty.iter().any(|place| place.unavailable),
-            "no drives, no row"
+            unread.iter().any(|place| place.unavailable),
+            "no mounts does not mean no drives"
         );
-        assert!(!places(None, None, Some(&[]))
-            .iter()
-            .any(|place| place.unavailable));
+        for mounts in [None, Some(&[][..])] {
+            assert!(
+                !places(None, mounts, Some(&[]))
+                    .iter()
+                    .any(|place| place.unavailable),
+                "no drives, no row"
+            );
+        }
         let volume = volumes::Volume {
             mount: PathBuf::from("/media/alice/USB"),
             label: "USB".into(),

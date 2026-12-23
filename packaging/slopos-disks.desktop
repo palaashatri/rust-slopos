@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Disks
-Comment=See your drives and how full they are
+Comment=See your drives, volumes and where they are mounted
 Exec=slopos-disks
 TryExec=slopos-disks
 Icon=drive-harddisk

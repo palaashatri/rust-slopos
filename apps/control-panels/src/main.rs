@@ -2459,13 +2459,13 @@ impl ControlPanels {
                         None => "Screen size: unavailable".into(),
                     }],
                 };
-                lines.push(match &self.brightness {
-                    Ok(snapshot) => match model::brightness_percent(snapshot) {
+                match &self.brightness {
+                    Ok(snapshot) => lines.push(match model::brightness_percent(snapshot) {
                         Some((name, percent)) => format!("Backlight {name}: {percent}%"),
                         None => "This display has no adjustable backlight.".into(),
-                    },
-                    Err(error) => error.message("the backlight service"),
-                });
+                    }),
+                    Err(error) => lines.extend(error.lines("the backlight service")),
+                }
                 ("Display".into(), lines)
             }
             Panel::Bluetooth => (
@@ -2808,13 +2808,13 @@ impl ControlPanels {
                         };
                         surface.draw_text(&zones[i], rect.x + 8, rect.y + 2, font, ink)
                     })?,
-                    Err(error) => surface.draw_text(
-                        &error.message("systemd-timedated"),
-                        list.x + 8,
-                        list.y + 6,
-                        font,
-                        colors.ink_secondary,
-                    )?,
+                    Err(error) => {
+                        let step = measure("Ag", font).height as i32 + 4;
+                        let lines = error.lines("systemd-timedated");
+                        for (y, line) in (list.y + 6..).step_by(step as usize).zip(&lines) {
+                            surface.draw_text(line, list.x + 8, y, font, colors.ink_secondary)?;
+                        }
+                    }
                 }
                 self.tz_set.paint(surface, font)?;
             }
