@@ -228,8 +228,8 @@ shell_pid() {
   done
 }
 # X may give a new window an old one's number, so the checks go by process and
-# by the window having gone, never by the number changing.
-gone() { for _ in $(seq 1 100); do [ -z "$(surface "$1")" ] && return 0; sleep 0.03; done; return 1; }
+# by the shell's own word that the Dock ended, never by the number changing.
+dock_endings() { grep -c 'the Dock .*; starting it again' "$OUT/session.log" || true; }
 owned_by() { # surface, process id
   for _ in $(seq 1 50); do
     [ "$(xdotool getwindowpid "$(surface "$1")" 2>/dev/null)" = "$2" ] && return 0
@@ -239,8 +239,10 @@ owned_by() { # surface, process id
 }
 SHELL_PID="$(shell_pid)" BAR_WINDOW="$(surface 'Top Bar')" DOCK_WINDOW="$(surface Dock)"
 [ "$(echo "$SHELL_PID" | wc -w)" -eq 1 ] || fail "expected one shell process, found: $SHELL_PID"
+ENDINGS="$(dock_endings)"
 xdotool windowkill "$DOCK_WINDOW"
-gone Dock || fail "the Dock's window outlived its X connection"
+for _ in $(seq 1 50); do [ "$(dock_endings)" -gt "$ENDINGS" ] && break; sleep 0.1; done
+[ "$(dock_endings)" -gt "$ENDINGS" ] || fail "the shell did not notice that the Dock was cut off"
 owned_by Dock "$SHELL_PID" || fail "the Dock did not come back after it was cut off"
 [ "$(shell_pid)" = "$SHELL_PID" ] || fail "losing the Dock restarted the whole shell"
 [ "$(surface 'Top Bar')" = "$BAR_WINDOW" ] || fail "losing the Dock took the menu bar with it"

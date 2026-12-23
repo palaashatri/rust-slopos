@@ -7,6 +7,7 @@
 
 use std::env;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -336,20 +337,22 @@ fn gtk2_rc_content(appearance: Appearance, local: &Path, legacy: Option<&Path>) 
 /// Bring the user's own copy of the window-manager settings up to date.
 ///
 /// `slopos-appearance` and `slopos-recovery` put copies in `~/.config/openbox`,
-/// and a person may keep one in `~/.config/slopos-i/openbox`. They name the program that takes Super+Space and the volume keys. The
+/// and a person may keep one in `~/.config/slopos-i/openbox` or name one with
+/// `SLOPOS_OPENBOX_CONFIG`. They name the program that takes Super+Space and the volume keys. The
 /// menu bar and the Dock were once two programs, so an older copy would send
 /// the keys to a program that is gone. Only those commands are changed.
 pub fn update_user_openbox_config() {
-    let Some(config) = config_home() else {
-        return;
-    };
-    for name in [
-        "slopos-i/openbox/rc.xml",
-        "slopos-i/openbox/menu.xml",
-        "openbox/rc.xml",
-        "openbox/menu.xml",
-    ] {
-        let path = config.join(name);
+    let copies = config_home().into_iter().flat_map(|config| {
+        [
+            "slopos-i/openbox/rc.xml",
+            "slopos-i/openbox/menu.xml",
+            "openbox/rc.xml",
+            "openbox/menu.xml",
+        ]
+        .map(|name| config.join(name))
+    });
+    let chosen = env::var_os("SLOPOS_OPENBOX_CONFIG").map(PathBuf::from);
+    for path in copies.chain(chosen) {
         match update_shell_commands(&path) {
             Ok(true) => log::info!("Updated the shell commands in {}", path.display()),
             Ok(false) => {}
@@ -373,9 +376,16 @@ fn update_shell_commands(path: &Path) -> std::io::Result<bool> {
     if updated == text {
         return Ok(false);
     }
-    let temporary = path.with_extension("slopos-new");
-    let result = fs::write(&temporary, updated)
-        .and_then(|()| fs::set_permissions(&temporary, fs::metadata(&path)?.permissions()))
+    let temporary = path.with_extension(format!("slopos-{}", std::process::id()));
+    // `create_new` refuses a name that exists, links included, so nothing but
+    // the file made here is ever written to or removed.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let result = file
+        .write_all(updated.as_bytes())
+        .and_then(|()| file.set_permissions(fs::metadata(&path)?.permissions()))
         .and_then(|()| fs::rename(&temporary, &path));
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -540,6 +550,14 @@ mod tests {
         fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        // Something already has the temporary name: nothing is touched.
+        let taken = dir.join(format!("dotfiles.slopos-{}", std::process::id()));
+        std::os::unix::fs::symlink(&real, &taken).unwrap();
+        assert!(update_shell_commands(&link).is_err());
+        assert_eq!(fs::read_to_string(&real).unwrap(), old);
+        assert!(fs::symlink_metadata(&taken).unwrap().is_symlink());
+        fs::remove_file(&taken).unwrap();
 
         assert!(update_shell_commands(&link).unwrap());
         // The window keeps its class, so the rule for it must not change.

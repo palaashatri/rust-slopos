@@ -70,6 +70,7 @@ impl Child {
                 Ok(None) => return Ok(()),
                 Ok(Some(status)) => {
                     self.process = None;
+                    self.forgive_after_a_healthy_run();
                     if self.policy == Policy::Required && status.success() {
                         self.given_up = true;
                         return Err(format!("{} exited normally; ending the session", self.name));
@@ -111,10 +112,15 @@ impl Child {
         (!self.given_up && self.process.is_none()).then_some(self.restart_after)
     }
 
-    fn record_failure(&mut self, reason: &str) -> Result<(), String> {
+    /// However a long run ends, it clears the failures from before it.
+    fn forgive_after_a_healthy_run(&mut self) {
         if self.launched_at.elapsed() >= HEALTHY_RUNTIME {
             self.fast_failures = 0;
         }
+    }
+
+    fn record_failure(&mut self, reason: &str) -> Result<(), String> {
+        self.forgive_after_a_healthy_run();
         self.fast_failures += 1;
         if self.fast_failures >= MAX_FAST_FAILURES {
             let failures = self.fast_failures;
@@ -224,6 +230,18 @@ mod tests {
             assert!(child.supervise().is_ok());
         }
         assert_eq!(child.fast_failures, 0);
+
+        // Being told to stop says nothing about earlier crashes, but a long
+        // healthy run before it does.
+        for (ran_for, failures_left) in [(Duration::ZERO, 4), (HEALTHY_RUNTIME, 0)] {
+            child.fast_failures = 4;
+            child.launched_at = Instant::now().checked_sub(ran_for).unwrap();
+            child.process.as_mut().unwrap().wait().unwrap();
+            assert!(child.supervise().is_ok());
+            assert_eq!(child.fast_failures, failures_left);
+            child.restart_after = Instant::now();
+            assert!(child.supervise().is_ok());
+        }
     }
 
     #[test]
