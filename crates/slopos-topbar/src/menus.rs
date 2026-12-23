@@ -112,15 +112,10 @@ pub fn system_menu(can: &Capabilities) -> MenuSpec {
             can.control_panels,
         )
         .separator();
-    for (label, id) in [
-        ("Platinum Light", "platinum"),
-        ("Classic Contrast", "classic"),
-        ("Graphite Dark", "graphite"),
-        ("OLED Dark", "oled"),
-    ] {
+    for choice in slopos_core::appearance::offered(None) {
         menu = menu.item(
-            &format!("Appearance: {label}"),
-            Command::Appearance(id),
+            &format!("Appearance: {}", choice.label),
+            Command::Appearance(choice.id),
             can.appearance,
         );
     }
@@ -194,17 +189,19 @@ pub fn window_menu_title(title: &str) -> String {
     format!("{}…", kept.trim_end())
 }
 
-/// For a window that exports no menus: window-manager actions only, under
-/// the window's own title.
-pub fn window_menus(title: &str) -> Vec<MenuSpec> {
-    vec![MenuSpec::new(&window_menu_title(title))
+/// The first menu of every window: the application's name, holding what the
+/// window manager can do with the window. `title` stands in for an application
+/// whose name is not known.
+pub fn application_menu(name: &str, title: &str) -> MenuSpec {
+    let label = if name.trim().is_empty() { title } else { name };
+    MenuSpec::new(&window_menu_title(label))
         .item("Minimize", Command::Minimize, true)
         .shortcut("Super+M")
         .item("Zoom", Command::Zoom, true)
         .shortcut("Super+F")
         .separator()
         .item("Close Window", Command::CloseWindow, true)
-        .shortcut("Super+Q")]
+        .shortcut("Super+Q")
 }
 
 /// An imported application menu bar, with commands pointing back at it.
@@ -290,9 +287,9 @@ mod tests {
             .map(|menu| menu.title)
             .collect();
         assert_eq!(titles, ["File", "View", "Special", "Help"]);
-        let window = window_menus("Calculator");
-        assert_eq!(window[0].title, "Calculator");
-        assert_eq!(window[0].commands()[3], Some(Command::CloseWindow));
+        let window = application_menu("Calculator", "");
+        assert_eq!(window.title, "Calculator");
+        assert_eq!(window.commands()[3], Some(Command::CloseWindow));
         let imported = imported_menus(
             &["File".into()],
             &[vec![
@@ -315,8 +312,10 @@ mod tests {
     fn window_menu_title_comes_from_the_focused_window() {
         // The bar's first application slot is named after the window, not a
         // constant: two different windows must give two different titles.
-        assert_eq!(window_menus("Calculator")[0].title, "Calculator");
-        assert_eq!(window_menus("Notes")[0].title, "Notes");
+        assert_eq!(application_menu("", "Calculator").title, "Calculator");
+        assert_eq!(application_menu("", "Notes").title, "Notes");
+        // A known application is named, whatever its window is called.
+        assert_eq!(application_menu("Files", "Documents").title, "Files");
         assert_eq!(window_menu_title("  Calculator  "), "Calculator");
     }
 

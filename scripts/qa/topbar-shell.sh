@@ -89,7 +89,10 @@ shot clock-closed
 same "$WORK/toast.png" "$WORK/clock-closed.png"
 check "Escape closes the clock popover" $?
 
-xdotool mousemove 1180 10 click 1
+network_x=$(grep -o 'network item at x=[0-9]*' "$WORK/bar.log" | tail -n 1 | sed 's/.*=//')
+[ -n "$network_x" ]
+check "the bar logs where its Network item is" $?
+xdotool mousemove $((${network_x:-0} + 8)) 10 click 1
 sleep 1
 shot network
 differs "$WORK/toast.png" "$WORK/network.png"

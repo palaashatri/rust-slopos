@@ -278,7 +278,7 @@ fn load_mark() -> Option<Image> {
     image.cropped(x, y, crop, crop).ok()?.scaled(36, 36).ok()
 }
 
-/// Local time as "Fri 14:05" and the date for the clock menu.
+/// Local time as "Fri 25 Dec 14:05" and the date for the clock menu.
 fn local_time() -> (String, String, u64) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -306,7 +306,13 @@ fn local_time() -> (String, String, u64) {
         "December",
     ];
     let day = DAYS[tm.tm_wday.clamp(0, 6) as usize];
-    let bar = format!("{day} {:02}:{:02}", tm.tm_hour, tm.tm_min);
+    let bar = format!(
+        "{day} {} {} {:02}:{:02}",
+        tm.tm_mday,
+        &MONTHS[tm.tm_mon.clamp(0, 11) as usize][..3],
+        tm.tm_hour,
+        tm.tm_min
+    );
     let date = format!(
         "{day} {} {} {}",
         tm.tm_mday,
@@ -352,6 +358,9 @@ pub struct TopBar {
     /// None until the power provider's first answer.
     power: Option<status::State<slopos_services::power::PowerSnapshot>>,
     brightness: status::State<slopos_services::brightness::BrightnessSnapshot>,
+    /// The optional hardware this computer has; an item for hardware that is
+    /// not there is left out of the bar.
+    hardware: status::Hardware,
     clock: String,
     date: String,
     launcher: Option<launcher::Launcher>,
@@ -380,8 +389,9 @@ pub struct TopBar {
     notifications: Option<notifications::Notifications>,
     /// Toasts, oldest first; the first `notifications::VISIBLE` are shown.
     toasts: Vec<notifications::Toast>,
-    /// The sound item's x as last logged, so each change is logged once.
-    logged_sound_x: Option<(i32, i32)>,
+    /// The sound and network items' x and width as last logged, so each change
+    /// is logged once.
+    logged_items: [Option<(i32, i32)>; 2],
     /// The id the next notice the bar makes itself gets (see `LOCAL_ID_BASE`).
     local_notice_id: u32,
     /// Every notice received, newest first, for the history popover.
@@ -419,6 +429,7 @@ impl TopBar {
             osd: osd::Osd::new(),
             power: None,
             brightness: Err("loading".into()),
+            hardware: status::Hardware::default(),
             clock,
             date,
             launcher: None,
@@ -437,7 +448,7 @@ impl TopBar {
             appmenu_specs: false,
             notifications: None,
             toasts: Vec::new(),
-            logged_sound_x: None,
+            logged_items: [None; 2],
             local_notice_id: notifications::LOCAL_ID_BASE,
             history: history::History::new(),
         };
@@ -447,6 +458,7 @@ impl TopBar {
 
     /// Start the threads that feed the bar (needs the wake proxy).
     fn start_sources(&mut self) {
+        self.hardware = status::Hardware::read();
         let slot = self.slot.clone();
         self.window_updates = windows::watch(move || wake(&slot));
         let slot = self.slot.clone();
@@ -607,19 +619,25 @@ impl TopBar {
             .filter(|(_, bar)| !bar.specs.is_empty())
             .map(|(_, bar)| bar.specs.clone());
         self.appmenu_specs = false;
-        specs.extend(match (&self.active, &self.imported) {
-            (None, _) => menus::desktop_menus(&self.can),
-            (Some(_), Some((_, imported))) if !imported.is_empty() => {
-                menus::imported_menus(&imported.titles, &imported.menus)
-            }
-            (Some(active), _) => match appmenu {
-                Some(bar_specs) => {
-                    self.appmenu_specs = true;
-                    bar_specs
+        match &self.active {
+            None => specs.extend(menus::desktop_menus(&self.can)),
+            Some(active) => {
+                // The application's name always comes first, so the bar says
+                // whose menus these are; its own menus follow.
+                specs.push(menus::application_menu(&active.app_name, &active.title));
+                match &self.imported {
+                    Some((_, imported)) if !imported.is_empty() => {
+                        specs.extend(menus::imported_menus(&imported.titles, &imported.menus));
+                    }
+                    _ => {
+                        if let Some(bar_specs) = appmenu {
+                            self.appmenu_specs = true;
+                            specs.extend(bar_specs);
+                        }
+                    }
                 }
-                None => menus::window_menus(&active.title),
-            },
-        });
+            }
+        }
         self.specs = specs;
     }
 
@@ -652,8 +670,9 @@ impl TopBar {
         let (Some(client), Some((menu, bar))) = (&self.dbusmenu_client, &self.dbusmenu) else {
             return;
         };
-        // Spec 0 is the System menu; the bar's own specs start at 1.
-        if let Some(id) = index.checked_sub(1).and_then(|i| bar.ids.get(i)) {
+        // Spec 0 is the System menu and 1 the application's name; the
+        // application's own menus start at 2.
+        if let Some(id) = index.checked_sub(2).and_then(|i| bar.ids.get(i)) {
             client.about_to_show(menu.clone(), *id);
         }
     }
@@ -689,22 +708,72 @@ impl TopBar {
             .collect()
     }
 
-    /// Status items from the right edge: clock, network, Bluetooth, sound,
-    /// battery, then the notification bell at the left end.
+    /// Whether the bar has an item for Bluetooth: an adapter answered, or the
+    /// computer has one and its service does not answer.
+    fn shows_bluetooth(&self) -> bool {
+        match &self.bluetooth {
+            Some(Ok(snapshot)) => !snapshot.adapters.is_empty(),
+            Some(Err(_)) => self.hardware.bluetooth,
+            None => false,
+        }
+    }
+
+    /// The battery item's full text, or `None` without a battery to show. A
+    /// power service that does not answer is reported only on a computer that
+    /// has a battery.
+    fn battery_item(&self) -> Option<String> {
+        if matches!(self.power, Some(Err(_))) && !self.hardware.battery {
+            return None;
+        }
+        status::battery_item(self.power.as_ref())
+    }
+
+    /// What is written next to a status icon. The icon alone says what is
+    /// normal; words appear only for the clock, a count, a low battery and,
+    /// as "!", a service that is not answering. The full text is the item's
+    /// accessible name and opens its popover.
+    fn shown_text(&self, kind: StatusMenu, text: &str) -> String {
+        fn trouble<T>(state: &status::State<T>) -> bool {
+            state.as_ref().is_err_and(|why| why != "loading")
+        }
+        let failed = match kind {
+            StatusMenu::Clock | StatusMenu::Notifications => return text.to_owned(),
+            StatusMenu::Workspaces => {
+                return self
+                    .desktops
+                    .as_ref()
+                    .map(|desktops| (desktops.current + 1).to_string())
+                    .unwrap_or_default();
+            }
+            StatusMenu::Sound => trouble(&self.audio),
+            StatusMenu::Network => trouble(&self.network),
+            StatusMenu::Bluetooth => self.bluetooth.as_ref().is_some_and(trouble),
+            StatusMenu::Battery => {
+                if status::battery_is_low(self.power.as_ref()) {
+                    return text.to_owned();
+                }
+                self.power.as_ref().is_some_and(trouble)
+            }
+        };
+        if failed { "!" } else { "" }.to_owned()
+    }
+
+    /// Status items from the right edge: clock, network, sound, Bluetooth,
+    /// battery, then the notification bell at the left end. The text is the
+    /// full one; `shown_text` says how much of it is drawn.
     fn status_rects(&self) -> Vec<(StatusMenu, Rect, String)> {
-        // Items are placed from the right edge. Bluetooth sits to the left of
-        // Sound, so Sound keeps the position it has on main: the QA mixer check
-        // clicks Sound at a fixed x.
         let mut items = vec![
             (StatusMenu::Clock, self.clock.clone()),
             (StatusMenu::Network, status::network_text(&self.network)),
             (StatusMenu::Sound, status::sound_text(&self.audio)),
-            (
+        ];
+        if self.shows_bluetooth() {
+            items.push((
                 StatusMenu::Bluetooth,
                 popovers::bluetooth_text(self.bluetooth.as_ref()),
-            ),
-        ];
-        if let Some(battery) = status::battery_item(self.power.as_ref()) {
+            ));
+        }
+        if let Some(battery) = self.battery_item() {
             items.push((StatusMenu::Battery, battery));
         }
         // The bell goes last, at the left end, so the items already there keep
@@ -722,8 +791,17 @@ impl TopBar {
         items
             .into_iter()
             .map(|(kind, text)| {
-                let icon = if kind == StatusMenu::Clock { 0 } else { 20 };
-                let width = measure(&text, &self.font).width as u32 + 16 + icon;
+                let shown = self.shown_text(kind, &text);
+                let words = if shown.is_empty() {
+                    0
+                } else {
+                    measure(&shown, &self.font).width as u32
+                };
+                let width = match (kind, words) {
+                    (StatusMenu::Clock, words) => words + 20,
+                    (_, 0) => 28,
+                    (_, words) => words + 32,
+                };
                 right -= width as i32;
                 (
                     kind,
@@ -1419,18 +1497,21 @@ impl TopBar {
         }
     }
 
-    fn icon(&mut self, name: &str, size: u32) -> Option<Image> {
-        if let Some(image) = self.icon_cache.get(name) {
+    /// A theme icon at `size` logical pixels, loaded at the UI `scale` so it
+    /// stays sharp.
+    fn icon(&mut self, name: &str, size: u32, scale: u32) -> Option<Image> {
+        let key = format!("{name}@{size}x{scale}");
+        if let Some(image) = self.icon_cache.get(&key) {
             return image.clone();
         }
         let image = self
             .icons
-            .load(name, size, 1)
-            .or_else(|| self.icons.load("application-x-executable", size, 1));
+            .load(name, size, scale)
+            .or_else(|| self.icons.load("application-x-executable", size, scale));
         if self.icon_cache.len() > 256 {
             self.icon_cache.clear();
         }
-        self.icon_cache.insert(name.to_owned(), image.clone());
+        self.icon_cache.insert(key, image.clone());
         image
     }
 
@@ -1563,6 +1644,7 @@ impl TopBar {
                     self.refresh_popover(control);
                 }
                 StatusUpdate::Bluetooth(state) => {
+                    self.hardware = status::Hardware::read();
                     self.bluetooth = Some(state);
                     self.refresh_popover(control);
                 }
@@ -1574,6 +1656,7 @@ impl TopBar {
                     self.can.sleep = state.as_ref().is_ok_and(|p| {
                         p.suspend == slopos_services::power::SuspendCapability::Available
                     });
+                    self.hardware = status::Hardware::read();
                     self.power = Some(state);
                     self.refresh_popover(control);
                 }
@@ -1831,7 +1914,7 @@ impl TopBar {
             width: self.width,
             height: HEIGHT,
         };
-        surface.fill_rect(bar, colors.content)?;
+        surface.fill_rect(bar, colors.popover)?;
         surface.fill_rect(
             Rect {
                 y: HEIGHT as i32 - 1,
@@ -1875,18 +1958,26 @@ impl TopBar {
             Some(Open::Status(kind)) => Some(kind),
             _ => None,
         };
-        // The QA script reads the sound item's x and width from this line rather
-        // than assuming a position, which moves with the network and battery text.
-        let sound = self
-            .status_rects()
-            .into_iter()
-            .find(|(kind, _, _)| *kind == StatusMenu::Sound)
-            .map(|(_, rect, _)| (rect.x, rect.width as i32));
-        if sound != self.logged_sound_x {
-            if let Some((x, width)) = sound {
-                log::info!("sound item at x={x} width={width}");
+        // The QA scripts read an item's x and width from these lines rather than
+        // assuming a position, which moves with the clock and the other items.
+        for (slot, (wanted, name)) in [
+            (StatusMenu::Sound, "sound"),
+            (StatusMenu::Network, "network"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let item = self
+                .status_rects()
+                .into_iter()
+                .find(|(kind, _, _)| *kind == wanted)
+                .map(|(_, rect, _)| (rect.x, rect.width as i32));
+            if item != self.logged_items[slot] {
+                if let Some((x, width)) = item {
+                    log::info!("{name} item at x={x} width={width}");
+                }
+                self.logged_items[slot] = item;
             }
-            self.logged_sound_x = sound;
         }
         for (kind, rect, text) in self.status_rects() {
             let active = open_status == Some(kind);
@@ -1898,26 +1989,22 @@ impl TopBar {
             } else {
                 colors.ink
             };
-            let mut x = rect.x + 8;
-            if kind != StatusMenu::Clock {
-                let name = match kind {
-                    StatusMenu::Sound => {
-                        if status::sound_text(&self.audio) == "Muted" {
-                            "audio-volume-muted-symbolic"
-                        } else {
-                            "audio-volume-high-symbolic"
-                        }
-                    }
-                    StatusMenu::Network if status::on_wifi(&self.network) => {
-                        "network-wireless-symbolic"
-                    }
-                    StatusMenu::Network if self.network.is_ok() => "network-wired-symbolic",
-                    StatusMenu::Network => "network-offline-symbolic",
-                    StatusMenu::Notifications => "preferences-system-notifications-symbolic",
-                    StatusMenu::Workspaces => "view-grid-symbolic",
-                    _ => "battery-good-symbolic",
-                };
-                if let Some(icon) = self.icon(name, 16) {
+            let mut x = rect.x + if kind == StatusMenu::Clock { 10 } else { 6 };
+            let name = match kind {
+                StatusMenu::Clock => None,
+                StatusMenu::Sound => Some(status::sound_icon(&self.audio)),
+                StatusMenu::Network => Some(status::network_icon(&self.network)),
+                StatusMenu::Bluetooth => Some(popovers::bluetooth_icon(self.bluetooth.as_ref())),
+                StatusMenu::Battery => Some(status::battery_icon(self.power.as_ref())),
+                StatusMenu::Notifications => Some("preferences-system-notifications-symbolic"),
+                StatusMenu::Workspaces => Some("view-grid-symbolic"),
+            };
+            if let Some(name) = name {
+                let scale = surface.scale().factor();
+                if let Some(icon) = self
+                    .icon(name, 16, scale)
+                    .and_then(|icon| icon.tinted(ink).ok())
+                {
                     surface.draw_image_scaled(&icon, x, 5, 16, 16)?;
                 }
                 x += 20;
@@ -1927,7 +2014,7 @@ impl TopBar {
             } else {
                 &self.font
             };
-            surface.draw_text(&text, x, text_y, font, ink)?;
+            surface.draw_text(&self.shown_text(kind, &text), x, text_y, font, ink)?;
         }
         Ok(())
     }
@@ -2109,7 +2196,10 @@ impl App for TopBar {
             POPUP_LAUNCHER => {
                 let mut launcher = self.launcher.take();
                 let result = match &mut launcher {
-                    Some(launcher) => launcher.paint(surface, &mut |name| self.icon(name, 32)),
+                    Some(launcher) => {
+                        let scale = surface.scale().factor();
+                        launcher.paint(surface, &mut |name| self.icon(name, 32, scale))
+                    }
                     None => Ok(()),
                 };
                 self.launcher = launcher;
@@ -2341,6 +2431,7 @@ mod tests {
             window: 0x42,
             title: title.into(),
             class: "slopos-files".into(),
+            app_name: String::new(),
             fullscreen: false,
             menus: None,
             appmenu: None,
@@ -2439,7 +2530,7 @@ mod tests {
     #[test]
     fn workspaces_do_not_use_the_battery_icon() {
         let source = include_str!("main.rs");
-        assert!(source.contains("StatusMenu::Workspaces => \"view-grid-symbolic\""));
+        assert!(source.contains("StatusMenu::Workspaces => Some(\"view-grid-symbolic\")"));
     }
 
     #[test]
@@ -2637,6 +2728,7 @@ mod tests {
             window: 7,
             title: "Notes".into(),
             class: "xterm".into(),
+            app_name: String::new(),
             fullscreen: false,
             menus: None,
             appmenu: None,
@@ -2655,6 +2747,7 @@ mod tests {
             window: 9,
             title: title.into(),
             class: "slopos-calculator".into(),
+            app_name: String::new(),
             fullscreen: false,
             menus: None,
             appmenu: None,
@@ -2673,15 +2766,46 @@ mod tests {
     }
 
     #[test]
+    fn a_working_item_is_an_icon_and_trouble_is_marked_without_colour() {
+        let mut bar = bar();
+        bar.audio = sound_at(45, false);
+        assert_eq!(bar.shown_text(StatusMenu::Sound, "45%"), "");
+        bar.audio = Err("the sound server went away".into());
+        assert_eq!(bar.shown_text(StatusMenu::Sound, "—"), "!");
+        bar.audio = Err("loading".into());
+        assert_eq!(bar.shown_text(StatusMenu::Sound, "—"), "", "not yet known");
+        // The reason stays reachable: the accessible name keeps the full text.
+        bar.network = Err("no NetworkManager".into());
+        let labels: Vec<String> = bar
+            .accessibility()
+            .unwrap()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        assert!(labels.iter().any(|l| l == "Network: Network unavailable"));
+    }
+
+    #[test]
+    fn the_bar_names_the_application_before_its_own_menus() {
+        let mut bar = bar();
+        let mut active = active_window("Documents");
+        active.app_name = "Files".into();
+        bar.active = Some(active);
+        bar.rebuild_specs();
+        let titles: Vec<&str> = bar.specs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["", "Files"], "the name, not the folder shown");
+    }
+
+    #[test]
     fn status_items_show_unavailable_state_truthfully() {
         let bar = bar();
         let items: Vec<String> = bar.status_rects().into_iter().map(|(_, _, t)| t).collect();
         assert_eq!(items[1], "Network unavailable");
         assert_eq!(items[1], "Network unavailable");
         assert_eq!(items[2], "—");
-        assert_eq!(items[3], "…", "Bluetooth is read when its popover opens");
-        assert_eq!(items[4], "", "the bell shows no count without notices");
-        assert_eq!(items.len(), 5, "no battery item without a battery");
+        assert_eq!(items[3], "", "the bell shows no count without notices");
+        assert_eq!(items.len(), 4, "no Bluetooth or battery item without them");
         let (lines, _) = bar.status_menu(StatusMenu::Sound);
         assert!(lines[0].label.starts_with("Sound unavailable"));
         assert!(!lines[0].enabled);
@@ -2902,18 +3026,25 @@ mod tests {
     fn the_bluetooth_popover_opens_under_its_item_follows_its_answer_and_closes_on_escape() {
         let mut bar = bar();
         let mut control = Control::default();
+        // The computer has an adapter, but its service does not answer.
+        bar.hardware.bluetooth = true;
+        bar.bluetooth = Some(Err("no answer yet".into()));
         let rect = bar
             .status_rects()
             .into_iter()
             .find(|(kind, _, _)| *kind == StatusMenu::Bluetooth)
             .map(|(_, rect, _)| rect)
             .expect("the Bluetooth item is laid out");
+        bar.bluetooth = None;
+        bar.open_status_menu(StatusMenu::Bluetooth, false, &mut control);
+        assert!(bar.open.is_none(), "nothing to open without an item");
+        bar.bluetooth = Some(Err("no answer yet".into()));
         bar.event(&press(rect.x + 4, 12), &mut control);
         assert_eq!(bar.open, Some(Open::Status(StatusMenu::Bluetooth)));
         assert_eq!(
             bar.popover,
             Some(vec![
-                popovers::Line::Info("Reading Bluetooth…".into()),
+                popovers::Line::Info("Bluetooth unavailable: no answer yet".into()),
                 popovers::Line::Separator,
                 popovers::Line::Panel {
                     label: "Bluetooth Preferences…",
@@ -2948,6 +3079,13 @@ mod tests {
         let mut bar = bar();
         let mut control = Control::default();
         bar.power = Some(Err("UPower is not running".into()));
+        assert!(
+            !bar.status_rects()
+                .iter()
+                .any(|(kind, _, _)| *kind == StatusMenu::Battery),
+            "a computer without a battery says nothing about one"
+        );
+        bar.hardware.battery = true;
         let (rect, text) = bar
             .status_rects()
             .into_iter()

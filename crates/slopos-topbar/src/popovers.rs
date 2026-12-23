@@ -163,6 +163,23 @@ pub fn bluetooth_text(state: Option<&State<BluetoothSnapshot>>) -> String {
     }
 }
 
+/// The Bluetooth icon: connected, on, or off and out of reach.
+pub fn bluetooth_icon(state: Option<&State<BluetoothSnapshot>>) -> &'static str {
+    let Some(Ok(snapshot)) = state else {
+        return "bluetooth-disabled-symbolic";
+    };
+    match snapshot.adapters.first() {
+        Some(adapter) if adapter.powered => {
+            if snapshot.devices.iter().any(|device| device.connected) {
+                "bluetooth-active-symbolic"
+            } else {
+                "bluetooth-symbolic"
+            }
+        }
+        _ => "bluetooth-disabled-symbolic",
+    }
+}
+
 /// The Bluetooth popover: the adapter's state, the devices connected now and
 /// the paired devices that are not.
 pub fn bluetooth_lines(state: Option<&State<BluetoothSnapshot>>, panels: bool) -> Vec<Line> {
