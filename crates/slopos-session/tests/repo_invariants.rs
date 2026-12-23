@@ -297,6 +297,57 @@ fn slopos_freedesktop_icon_theme_covers_core_file_manager_vocabulary() {
     assert!(index.contains("Context=Actions"));
 }
 
+/// An icon that stands for a state is useless when two states share a picture:
+/// Wi-Fi, wired and offline were once the same drawing, and so were an empty
+/// and a full Trash.
+#[test]
+fn icons_for_different_states_are_different_pictures() {
+    let icon = |name: &str| read(&format!("themes/platinum/icon-theme/scalable/{name}.svg"));
+    for group in [
+        &[
+            "status/network-wireless-symbolic",
+            "status/network-wired-symbolic",
+            "status/network-offline-symbolic",
+        ][..],
+        &[
+            "status/audio-volume-muted-symbolic",
+            "status/audio-volume-low-symbolic",
+            "status/audio-volume-medium-symbolic",
+            "status/audio-volume-high-symbolic",
+        ],
+        &[
+            "status/battery-empty-symbolic",
+            "status/battery-low-symbolic",
+            "status/battery-good-symbolic",
+            "status/battery-full-symbolic",
+            "status/battery-charging-symbolic",
+            "status/battery-missing-symbolic",
+        ],
+        &[
+            "status/bluetooth-symbolic",
+            "status/bluetooth-active-symbolic",
+            "status/bluetooth-disabled-symbolic",
+        ],
+        &["status/user-trash", "status/user-trash-full"],
+        &[
+            "places/folder",
+            "places/folder-documents",
+            "places/folder-download",
+            "places/folder-music",
+            "places/folder-pictures",
+            "places/folder-videos",
+        ],
+    ] {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in group {
+            assert!(
+                seen.insert(icon(name)),
+                "{name} repeats another state's icon"
+            );
+        }
+    }
+}
+
 /// Issue #163: every toolkit theme dataset has a row in the provenance record,
 /// each row has a known status, and no row names a missing dataset.
 #[test]
