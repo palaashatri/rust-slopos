@@ -595,11 +595,18 @@ impl FilesApp {
         let mut list = ListView::new(LIST_ID, "Folder contents", ROW_HEIGHT);
         list.multiple = true;
         let volumes = volumes::current();
-        // UDisks2 has not been asked yet, which is not a failure to report.
+        // Tests drive the service by hand; a real one would race them.
+        let device_service = if cfg!(test) {
+            None
+        } else {
+            devices::Service::spawn(slot.clone()).ok()
+        };
+        // Waiting for UDisks2's first answer is not a failure to report, but
+        // having nothing to ask it with is.
         let places = places(
             std::env::var_os("HOME").map(PathBuf::from).as_deref(),
             volumes.as_deref(),
-            Some(&[]),
+            device_service.is_some().then_some(&[]),
         );
         let mut sidebar = ListView::new(PLACES_ID, "Places", 22);
         sidebar.set_len(places.len());
@@ -642,12 +649,7 @@ impl FilesApp {
             drag: None,
             volumes,
             devices: None,
-            // Tests drive the service by hand; a real one would race them.
-            device_service: if cfg!(test) {
-                None
-            } else {
-                devices::Service::spawn(slot.clone()).ok()
-            },
+            device_service,
             menu_device: None,
             thumbs: thumbs::Cache::new(thumbs::CACHE_ENTRIES, thumbs::CACHE_BYTES),
             thumb_worker: thumbs::ThumbWorker::spawn(slot.clone()).ok(),
@@ -2183,6 +2185,8 @@ impl FilesApp {
             self.devices.as_deref(),
         );
         self.sidebar.set_len(self.places.len());
+        // The rows may have moved, so mark the open place again.
+        self.refresh_controls();
     }
 
     fn shortcut(&self, key: &Key, modifiers: Modifiers) -> Option<Command> {
@@ -3640,6 +3644,25 @@ mod tests {
             .iter()
             .position(|place| place.device.is_some())
             .expect("the device is listed")
+    }
+
+    #[test]
+    fn trash_stays_marked_when_the_drives_row_goes_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.in_trash = true;
+        let marked = |app: &FilesApp| {
+            let rows = app.sidebar.selection();
+            rows.iter()
+                .map(|row| app.places[*row].name.clone())
+                .collect::<Vec<_>>()
+        };
+        app.apply_device_answer(devices::Answer::Devices(Err("no UDisks2".into())));
+        assert!(app.places.iter().any(|place| place.unavailable));
+        assert_eq!(marked(&app), ["Trash"]);
+        app.apply_device_answer(devices::Answer::Devices(Ok(Vec::new())));
+        assert!(!app.places.iter().any(|place| place.unavailable));
+        assert_eq!(marked(&app), ["Trash"]);
     }
 
     #[test]
