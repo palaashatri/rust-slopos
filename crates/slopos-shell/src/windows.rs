@@ -24,6 +24,7 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::apps::{Apps, Catalog};
 use crate::bar::menu_registrar::{is_name, is_object_path, MenuRef};
+use crate::restart;
 use crate::wake::Topic;
 
 type Failure = Box<dyn std::error::Error>;
@@ -126,22 +127,31 @@ impl Feeds {
 
 /// Start watching; `feeds` get every change from now on.
 pub fn watch(feeds: Feeds) -> Result<(), String> {
-    let connect = || -> Result<_, Failure> {
+    watch_with(feeds, connect_and_follow)
+}
+
+/// Run `run`, the watcher, on a thread of its own, and start it again whenever
+/// it ends. Without it the surfaces would keep a window list that never changes.
+fn watch_with(
+    feeds: Feeds,
+    run: impl Fn(&Feeds) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    thread::Builder::new()
+        .name("shell-windows".into())
+        .spawn(move || restart::keep_running("window tracking", || run(&feeds)))
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Follow the windows over a new X connection until it fails.
+fn connect_and_follow(feeds: &Feeds) -> Result<(), String> {
+    let run = || -> Result<(), Failure> {
         let (conn, screen) = x11rb::connect(None)?;
         let root = conn.setup().roots[screen].root;
         let atoms = Atoms::new(&conn)?.reply()?;
-        Ok((conn, root, atoms))
+        follow(&conn, root, &atoms, feeds)
     };
-    let (conn, root, atoms) = connect().map_err(|error| error.to_string())?;
-    thread::Builder::new()
-        .name("shell-windows".into())
-        .spawn(move || {
-            if let Err(error) = follow(&conn, root, &atoms, &feeds) {
-                log::warn!("window tracking stopped: {error}");
-            }
-        })
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    run().map_err(|error| error.to_string())
 }
 
 fn follow(conn: &RustConnection, root: u32, atoms: &Atoms, feeds: &Feeds) -> Result<(), Failure> {
@@ -473,6 +483,35 @@ pub fn request(window: u32, action: WindowAction) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wake::WakeSlot;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn a_watcher_that_fails_is_started_again_and_the_surfaces_hear_from_it() {
+        let feeds = Feeds::new(Arc::new(Vec::new()));
+        let windows = feeds.windows.subscribe(WakeSlot::default());
+        let runs = AtomicU32::new(0);
+        // It cannot start, then it crashes, then it works.
+        watch_with(feeds, move |feeds| {
+            match runs.fetch_add(1, Ordering::SeqCst) {
+                0 => Err("no X connection".into()),
+                1 => panic!("the second run crashes on purpose"),
+                _ => {
+                    feeds.windows.publish(Snapshot {
+                        active: Some(7),
+                        ..Snapshot::default()
+                    });
+                    loop {
+                        std::thread::park();
+                    }
+                }
+            }
+        })
+        .unwrap();
+        let heard = windows.recv_timeout(Duration::from_secs(10));
+        assert_eq!(heard.map(|snapshot| snapshot.active), Ok(Some(7)));
+    }
 
     fn source(bus: &str, path: &str) -> MenuSource {
         MenuSource {
