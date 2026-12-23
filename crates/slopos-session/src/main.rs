@@ -270,7 +270,9 @@ fn spawn_session_agents() -> Option<std::process::Child> {
 /// Start a SLOPOS component, preferring the copy next to this binary.
 fn spawn_component(name: &str) -> Option<std::process::Child> {
     let path = slopos_core::process::resolve_program(name).unwrap_or_else(|| PathBuf::from(name));
-    match std::process::Command::new(&path).spawn() {
+    // A component restarted after an appearance change takes the saved choice.
+    let theme = slopos_core::appearance::saved().map(|saved| saved.theme);
+    match slopos_core::process::themed_command(&path, theme).spawn() {
         Ok(child) => Some(child),
         Err(error) => {
             log::error!("Could not start {}: {error}", path.display());

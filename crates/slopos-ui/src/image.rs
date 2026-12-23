@@ -201,6 +201,18 @@ impl Image {
         Some(&*self.pixmap)
     }
 
+    /// The same shape in one colour: every pixel takes `color`, keeping its own
+    /// opacity. For symbolic icons, which are drawn in black and must follow
+    /// the text colour of the surface they sit on.
+    pub fn tinted(&self, color: crate::foundation::color::Color) -> Result<Self, ImageError> {
+        let mut rgba = Vec::with_capacity(self.data().len());
+        for pixel in self.data().as_chunks::<4>().0 {
+            let alpha = u32::from(pixel[3]) * u32::from(color.alpha) / 255;
+            rgba.extend([color.red, color.green, color.blue, alpha as u8]);
+        }
+        Self::from_rgba(self.width(), self.height(), rgba)
+    }
+
     /// The part of the image inside `x, y, width × height`, clipped to the
     /// image.
     pub fn cropped(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self, ImageError> {
@@ -406,5 +418,13 @@ mod tests {
         assert_eq!(corner.pixel(0, 0).unwrap().blue(), 255);
         assert_eq!(corner.pixel(0, 0).unwrap().red(), 255);
         assert!(image.cropped(2, 2, 1, 1).is_err());
+    }
+
+    #[test]
+    fn tinting_changes_the_colour_and_keeps_the_shape() {
+        use crate::foundation::color::Color;
+        let image = Image::from_rgba(2, 1, vec![0, 0, 0, 255, 0, 0, 0, 0]).unwrap();
+        let white = image.tinted(Color::WHITE).unwrap();
+        assert_eq!(white.data(), [255, 255, 255, 255, 0, 0, 0, 0]);
     }
 }

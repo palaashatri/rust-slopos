@@ -297,6 +297,57 @@ fn slopos_freedesktop_icon_theme_covers_core_file_manager_vocabulary() {
     assert!(index.contains("Context=Actions"));
 }
 
+/// An icon that stands for a state is useless when two states share a picture:
+/// Wi-Fi, wired and offline were once the same drawing, and so were an empty
+/// and a full Trash.
+#[test]
+fn icons_for_different_states_are_different_pictures() {
+    let icon = |name: &str| read(&format!("themes/platinum/icon-theme/scalable/{name}.svg"));
+    for group in [
+        &[
+            "status/network-wireless-symbolic",
+            "status/network-wired-symbolic",
+            "status/network-offline-symbolic",
+        ][..],
+        &[
+            "status/audio-volume-muted-symbolic",
+            "status/audio-volume-low-symbolic",
+            "status/audio-volume-medium-symbolic",
+            "status/audio-volume-high-symbolic",
+        ],
+        &[
+            "status/battery-empty-symbolic",
+            "status/battery-low-symbolic",
+            "status/battery-good-symbolic",
+            "status/battery-full-symbolic",
+            "status/battery-charging-symbolic",
+            "status/battery-missing-symbolic",
+        ],
+        &[
+            "status/bluetooth-symbolic",
+            "status/bluetooth-active-symbolic",
+            "status/bluetooth-disabled-symbolic",
+        ],
+        &["status/user-trash", "status/user-trash-full"],
+        &[
+            "places/folder",
+            "places/folder-documents",
+            "places/folder-download",
+            "places/folder-music",
+            "places/folder-pictures",
+            "places/folder-videos",
+        ],
+    ] {
+        let mut seen = std::collections::BTreeSet::new();
+        for name in group {
+            assert!(
+                seen.insert(icon(name)),
+                "{name} repeats another state's icon"
+            );
+        }
+    }
+}
+
 /// Issue #163: every toolkit theme dataset has a row in the provenance record,
 /// each row has a known status, and no row names a missing dataset.
 #[test]
@@ -757,4 +808,49 @@ fn session_shares_one_dbus_session_bus_for_global_menus() {
     assert!(start.contains("export DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\""));
     assert!(start.contains("exec dbus-run-session -- \"$0\" \"$@\""));
     assert!(deps.lines().any(|line| line == "dbus-user-session"));
+}
+
+#[test]
+fn every_openbox_configuration_can_roll_a_window_up() {
+    for name in ["rc.xml", "rc-classic.xml", "rc-graphite.xml", "rc-oled.xml"] {
+        let text = fs::read_to_string(root().join("assets/config/openbox").join(name)).unwrap();
+        assert!(
+            text.contains("<keybind key=\"W-r\"><action name=\"ToggleShade\"/></keybind>"),
+            "{name}: Super+R"
+        );
+        assert!(
+            text.contains("<titleLayout>CLSMI</titleLayout>")
+                && text.contains("<context name=\"Shade\">"),
+            "{name}: the Shade button"
+        );
+    }
+}
+
+/// Recovery stages the default appearance, and the package checks look for it.
+#[test]
+fn packages_and_their_checks_agree_on_the_recovery_appearance() {
+    let id = slopos_core::appearance::DEFAULT_ID;
+    for (path, line) in [
+        ("packaging/debian/rules", format!("printf '%s\\n' {id} >")),
+        ("packaging/arch/PKGBUILD", format!("printf '%s\\n' {id} >")),
+        (
+            ".github/workflows/debian-package.yml",
+            format!("grep -Fqx {id} "),
+        ),
+        (
+            ".github/workflows/arch-package.yml",
+            format!("grep -Fqx {id} "),
+        ),
+        (
+            "scripts/run-debian-package-qa.sh",
+            format!("grep -Fqx {id} "),
+        ),
+    ] {
+        let text = fs::read_to_string(root().join(path)).unwrap();
+        assert!(
+            text.lines()
+                .any(|l| l.contains(&line) && l.contains("recovery/appearance")),
+            "{path} does not use {id}"
+        );
+    }
 }

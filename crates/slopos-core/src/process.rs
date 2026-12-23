@@ -78,6 +78,17 @@ where
     spawn_detached_with_theme(program, args, theme)
 }
 
+/// A command for `program` with the toolkit theme `theme`. `None` leaves the
+/// inherited one. Every program a long-running service starts goes through
+/// this, because the service's own environment is as old as the login.
+pub fn themed_command(program: &Path, theme: Option<&str>) -> Command {
+    let mut command = Command::new(program);
+    if let Some(theme) = theme {
+        command.env(crate::appearance::THEME_ENV, theme);
+    }
+    command
+}
+
 /// [`spawn_detached`] with the toolkit theme given instead of read from the
 /// saved appearance. `None` leaves the child's inherited environment alone.
 fn spawn_detached_with_theme<I, S>(program: &Path, args: I, theme: Option<&str>) -> io::Result<u32>
@@ -85,11 +96,8 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = Command::new(program);
+    let mut command = themed_command(program, theme);
     command.args(args).stdin(Stdio::null());
-    if let Some(theme) = theme {
-        command.env(crate::appearance::THEME_ENV, theme);
-    }
     // SAFETY: setsid is async-signal-safe and touches no Rust state.
     unsafe {
         command.pre_exec(|| {
@@ -241,7 +249,8 @@ pub fn launch_captured(candidates: &[(&str, &[&str])]) -> Result<CapturedChild, 
         let names: Vec<&str> = candidates.iter().map(|(program, _)| *program).collect();
         format!("none of these is installed: {}", names.join(", "))
     })?;
-    let child = Command::new(&path)
+    let theme = crate::appearance::saved().map(|appearance| appearance.theme);
+    let child = themed_command(&path, theme)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -556,6 +565,20 @@ mod tests {
         let output = child.wait_with_output().expect("wait");
         assert!(output.status.success());
         assert_eq!(output.stdout, b"reply");
+    }
+
+    #[test]
+    fn a_themed_command_sets_the_theme_and_otherwise_inherits() {
+        let theme = |theme| {
+            let command = themed_command(Path::new("slopos-file-chooser"), theme);
+            let set = command
+                .get_envs()
+                .find(|(name, _)| *name == crate::appearance::THEME_ENV)
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
+            set
+        };
+        assert_eq!(theme(Some("Classic Dark")).as_deref(), Some("Classic Dark"));
+        assert_eq!(theme(None), None);
     }
 
     #[test]

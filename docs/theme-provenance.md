@@ -78,8 +78,10 @@ UNVERIFIED.
 ## Icons the themes rely on
 
 The datasets name no icon. The desktop uses the SLOPOS icon theme
-`themes/platinum/icon-theme` (described by its index as an original compact
-SLOPOS-I icon theme; its origin was not re-audited here) and keeps the pinned
+`themes/platinum/icon-theme`. Every icon in it was redrawn for SLOPOS on
+2026-12-23 as hand-written SVG (AUTHORED); the Bluetooth icons draw that
+technology's rune, a trademark of the Bluetooth SIG, to name the technology.
+The desktop keeps the pinned
 Lucide symbolic subset under `assets/icons/symbolic/lucide/` (ISC and
 Feather-derived MIT, see its `LICENSE` and `NOTICE.txt`) as a reference that is
 not wired into the running desktop. The Apple and Susan Kare icon artwork in the

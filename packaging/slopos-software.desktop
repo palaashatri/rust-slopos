@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Software
-Comment=Install apps from the signed SLOPOS catalogue
+Comment=Find, install and remove apps
 Exec=slopos-software
 TryExec=slopos-software
 Icon=system-software-install

@@ -322,7 +322,10 @@ mod tests {
         let folder = dir.path().join("Pictures");
         let image = image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]));
         let path = save_png(&image, &folder, 0).unwrap();
-        assert_eq!(path, folder.join("Screenshot-1970-01-01-000000.png"));
+        // The name is local time, so the expected one depends on the time zone
+        // of the machine that runs the test.
+        let name = file_name_with_offset(0, local_utc_offset(0));
+        assert_eq!(path, folder.join(name));
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let decoded = image::open(&path).unwrap().to_rgba8();

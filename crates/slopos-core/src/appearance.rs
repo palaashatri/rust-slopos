@@ -65,7 +65,7 @@ pub const APPEARANCES: &[Appearance] = &[
     },
     Appearance {
         id: "classic-high-contrast",
-        label: "Classic High Contrast",
+        label: "High Contrast",
         theme: "Classic High Contrast",
         base: "oled",
     },
@@ -100,6 +100,31 @@ pub const APPEARANCES: &[Appearance] = &[
         base: "oled",
     },
 ];
+
+/// The appearance of a session where nothing is saved.
+pub const DEFAULT_ID: &str = "platinum";
+
+/// The ids a person is offered: the Mac OS 9 look, the plainer System 7 one, a
+/// dark one and high contrast. The others stay in [`APPEARANCES`] so that a
+/// choice saved earlier keeps working.
+pub const OFFERED_IDS: [&str; 4] = ["platinum", "classic", "graphite", "classic-high-contrast"];
+
+/// The appearance used when nothing is saved.
+pub fn default_appearance() -> &'static Appearance {
+    find(DEFAULT_ID).unwrap_or(&APPEARANCES[0])
+}
+
+/// What an appearance picker lists: the offered choices and, when it is not
+/// one of them, the choice in use, so the list always shows the current state.
+pub fn offered(current: Option<&str>) -> Vec<&'static Appearance> {
+    let mut list: Vec<_> = OFFERED_IDS.iter().filter_map(|id| find(id)).collect();
+    if let Some(current) = current.and_then(find) {
+        if !list.iter().any(|choice| choice.id == current.id) {
+            list.push(current);
+        }
+    }
+    list
+}
 
 /// The choice with this id, compared case-insensitively and ignoring
 /// surrounding space. `None` for an unknown id.
@@ -154,6 +179,16 @@ mod tests {
             }
             assert!(!appearance.theme.is_empty());
         }
+    }
+
+    #[test]
+    fn pickers_offer_four_choices_and_an_older_saved_one_stays_visible() {
+        let ids = |current| offered(current).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids(None), OFFERED_IDS);
+        assert_eq!(ids(Some("graphite")), ids(None), "listed once");
+        assert_eq!(ids(Some("oled")).last(), Some(&"oled"));
+        assert_eq!(ids(Some("nonsense")), ids(None));
+        assert_eq!(default_appearance().id, DEFAULT_ID);
     }
 
     #[test]

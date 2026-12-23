@@ -60,6 +60,9 @@ pub struct ListView {
     pub label: String,
     pub row_height: u32,
     pub focused: bool,
+    /// The keyboard focus is in a field whose arrow keys and Enter act on this
+    /// list, as in a launcher: the selection is painted as the active one.
+    pub driven_by_field: bool,
     pub enabled: bool,
     /// Allow Shift/Ctrl multiple selection.
     pub multiple: bool,
@@ -85,6 +88,7 @@ impl ListView {
             label: label.to_owned(),
             row_height: row_height.max(1),
             focused: false,
+            driven_by_field: false,
             enabled: true,
             multiple: false,
             cell_width: None,
@@ -429,8 +433,11 @@ impl ListView {
     }
 
     /// Paint the background, the selection and the scrollbar, and call
-    /// `paint_row(surface, index, rect, selected)` for each visible row with
-    /// drawing clipped to the list.
+    /// `paint_row(surface, index, rect, highlighted)` for each visible row with
+    /// drawing clipped to the list. `highlighted` rows are on the `selection`
+    /// colour and take `selection_ink`. A selected row in a list without the
+    /// focus is on `selection_inactive` and keeps the ordinary ink, so it is
+    /// not `highlighted`.
     pub fn paint(
         &self,
         surface: &RasterSurface,
@@ -438,6 +445,7 @@ impl ListView {
     ) -> Result<(), RenderError> {
         let colors = palette();
         let area = self.scroll.content_area();
+        let active = self.focused || self.driven_by_field;
         surface.fill_rect(self.scroll.area, colors.content)?;
         surface.with_clip(area, || {
             for index in self.visible_rows() {
@@ -446,16 +454,22 @@ impl ListView {
                 if selected {
                     surface.fill_rect(
                         rect,
-                        if self.focused {
+                        if active {
                             colors.selection
                         } else {
                             colors.selection_inactive
                         },
                     )?;
                 }
-                paint_row(surface, index, rect, selected)?;
+                paint_row(surface, index, rect, selected && active)?;
                 if self.focused && self.cursor == Some(index) {
-                    super::button::paint_focus_ring(surface, rect)?;
+                    // `focus` may be the selection's own colour.
+                    let ring = if selected {
+                        colors.selection_ink
+                    } else {
+                        colors.focus
+                    };
+                    super::button::paint_focus_ring_in(surface, rect, ring)?;
                 }
             }
             Ok(())
@@ -579,6 +593,25 @@ mod tests {
         list.set_len(len);
         list.focused = true;
         list
+    }
+
+    #[test]
+    fn the_keyboard_cursor_shows_on_a_selected_row() {
+        // A theme may give the focus and the selection the same colour.
+        let mut list = list(3);
+        list.select_only(0);
+        let surface = RasterSurface::new(220, 120, Scale::new(1).unwrap()).unwrap();
+        list.paint(&surface, |_, _, _, _| Ok(())).unwrap();
+        let ink = palette().selection_ink;
+        let ink = 0xff00_0000
+            | u32::from(ink.red) << 16
+            | u32::from(ink.green) << 8
+            | u32::from(ink.blue);
+        let row = list.row_rect(0);
+        let along = (row.x..row.x + row.width as i32)
+            .filter(|x| surface.pixel(*x as u32, row.y as u32) == Some(ink))
+            .count();
+        assert!(along > 20, "a dotted outline in the selection ink: {along}");
     }
 
     fn key(key: Key, shift: bool, control: bool) -> Event {

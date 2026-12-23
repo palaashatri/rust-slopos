@@ -122,8 +122,17 @@ pub fn configure() {
 
     // Programs the session starts get the toolkit theme of the saved
     // appearance; programs started later through `launch` re-read it.
-    if let Some(saved) = slopos_core::appearance::saved() {
-        set(slopos_core::appearance::THEME_ENV, saved.theme);
+    // With nothing saved they get the default, unless a theme was named.
+    let theme_env = slopos_core::appearance::THEME_ENV;
+    match slopos_core::appearance::saved() {
+        Some(saved) => set(theme_env, saved.theme),
+        None if env::var_os(theme_env).is_none() => {
+            set(
+                theme_env,
+                slopos_core::appearance::default_appearance().theme,
+            );
+        }
+        None => {}
     }
     let appearance = appearance();
     if env::var_os("GTK_THEME").is_none() && theme_installed(appearance.gtk_theme()) {
@@ -136,20 +145,25 @@ pub fn configure() {
     // Activated D-Bus services (portals, file managers) must see the same
     // environment as directly started children.
     let _ = Command::new("dbus-update-activation-environment")
-        .args([
-            "--systemd",
-            "DISPLAY",
-            "XDG_SESSION_TYPE",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_DESKTOP",
-            "DESKTOP_SESSION",
-            "XDG_DATA_DIRS",
-            "XDG_CONFIG_DIRS",
-            "GTK_THEME",
-            "GTK2_RC_FILES",
-        ])
+        .arg("--systemd")
+        .args(ACTIVATION_ENV)
         .status();
 }
+
+/// What D-Bus activated services get from the session's environment. The
+/// portal's file chooser needs the toolkit theme to look like the session.
+const ACTIVATION_ENV: [&str; 10] = [
+    "DISPLAY",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_DESKTOP",
+    "DESKTOP_SESSION",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_DIRS",
+    "GTK_THEME",
+    "GTK2_RC_FILES",
+    slopos_core::appearance::THEME_ENV,
+];
 
 /// `<prefix>/bin/slopos-session` → `<prefix>/share` when it is a real install.
 fn installed_share_dir(bin_dir: Option<&Path>) -> Option<PathBuf> {
@@ -461,6 +475,11 @@ fn prepend(name: &str, directory: &Path, default: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activated_services_get_the_toolkit_theme() {
+        assert!(ACTIVATION_ENV.contains(&"SLOPOS_UI_THEME"));
+    }
 
     #[test]
     fn appearance_names_are_case_insensitive_with_a_platinum_default() {

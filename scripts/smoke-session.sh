@@ -192,6 +192,30 @@ shoot_painted calculator "$CALC_WINDOW"
 DOCK_WINDOW="$(xdotool search --name '^SLOPOS Dock$' | head -1)"
 DOCK_WIDTH="$(xdotool getwindowgeometry "$DOCK_WINDOW" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')"
 [ "${DOCK_WIDTH:-0}" -gt "${DOCK_WIDTH_BEFORE:-0}" ] || fail "the Dock did not add a tile for the calculator (${DOCK_WIDTH_BEFORE:-?} -> ${DOCK_WIDTH:-?})"
+# Rolling a window up to its title bar and back, by key and by button.
+calc_shaded() { xprop -id "$CALC_WINDOW" _NET_WM_STATE | grep -q _NET_WM_STATE_SHADED; }
+expect_shaded() { # yes|no, what was done
+  for _ in $(seq 1 15); do
+    if calc_shaded; then [ "$1" = yes ] && return 0; else [ "$1" = no ] && return 0; fi
+    sleep 0.2
+  done
+  fail "after $2 the calculator should be rolled up: $1"
+}
+expect_shaded no "opening it"
+xdotool key super+r
+expect_shaded yes "Super+R"
+xdotool key super+r
+expect_shaded no "a second Super+R"
+# The title bar's buttons are 16 px apart: Shade is the third from the right.
+# xwininfo, because xdotool counts the frame twice in a framed window's position.
+read -r SHADE_X SHADE_Y < <(xwininfo -id "$CALC_WINDOW" | awk '
+  /Absolute upper-left X/ { x = $4 } /Absolute upper-left Y/ { y = $4 } $1 == "Width:" { w = $2 }
+  END { print x + w - 42, y - 10 }')
+xdotool mousemove "$SHADE_X" "$SHADE_Y" click 1
+expect_shaded yes "a click on the Shade button"
+xdotool mousemove "$SHADE_X" "$SHADE_Y" click 1
+expect_shaded no "a second click on the Shade button"
+echo "smoke: a window rolls up and back with Super+R and the Shade button"
 xdotool windowclose "$CALC_WINDOW"
 for _ in $(seq 1 25); do kill -0 "$CALC_PID" 2>/dev/null || break; sleep 0.2; done
 if kill -0 "$CALC_PID" 2>/dev/null; then

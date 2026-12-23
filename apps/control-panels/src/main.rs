@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use model::{State, APPEARANCES};
 use services::{Command, Services, Update};
+use slopos_core::appearance::{default_appearance, offered, Appearance};
 use slopos_core::wallpaper::{self, Wallpaper};
 use slopos_services::audio::AudioSnapshot;
 use slopos_services::bluetooth::BluetoothSnapshot;
@@ -425,21 +426,28 @@ fn config_home() -> std::path::PathBuf {
         .unwrap_or_else(|| "/tmp".into())
 }
 
+/// Height of a row in the appearance list.
+const APPEARANCE_ROW: u32 = 24;
+
+/// Fill the picker with the offered appearances and select the one in use.
+fn show_appearances(list: &mut ListView, current: Option<&str>) {
+    let choices = offered(current);
+    list.set_len(choices.len());
+    let id = current.unwrap_or(default_appearance().id);
+    if let Some(index) = choices.iter().position(|choice| choice.id == id) {
+        list.select_only(index);
+    }
+}
+
 impl ControlPanels {
     pub fn new(services: Option<Services>) -> Self {
         let mut sidebar = ListView::new(SIDEBAR_ID, "Control panels", 24);
         sidebar.set_len(PANELS.len());
         sidebar.select_only(0);
         sidebar.focused = true;
-        let mut appearance_list = ListView::new(APPEARANCE_LIST_ID, "Appearance", 22);
-        appearance_list.set_len(APPEARANCES.len());
         let appearance = model::current_appearance(&config_home());
-        if let Some(index) = APPEARANCES
-            .iter()
-            .position(|choice| Some(choice.id) == appearance.as_deref())
-        {
-            appearance_list.select_only(index);
-        }
+        let mut appearance_list = ListView::new(APPEARANCE_LIST_ID, "Appearance", APPEARANCE_ROW);
+        show_appearances(&mut appearance_list, appearance.as_deref());
         let config = wallpaper::config_dir();
         let wallpaper = wallpaper::current(config.as_deref(), &wallpaper::bundled_dirs());
         let mut wallpaper_list = ListView::new(WALLPAPER_LIST_ID, "Desktop pictures", 44);
@@ -764,12 +772,12 @@ impl ControlPanels {
             x: x + 1,
             y: c.y + 60,
             width: 220,
-            height: 22 * APPEARANCES.len() as u32,
+            height: APPEARANCE_ROW * self.appearances().len() as u32,
         });
-        self.reduce_motion = self
-            .reduce_motion
-            .clone()
-            .at(x, c.y + 60 + 22 * APPEARANCES.len() as i32 + 16);
+        self.reduce_motion = self.reduce_motion.clone().at(
+            x,
+            c.y + 60 + self.appearance_list.bounds().height as i32 + 16,
+        );
         self.apply.bounds = Rect {
             x: x + 240,
             y: c.y + 60,
@@ -2221,8 +2229,9 @@ impl ControlPanels {
                 self.layout.handle(event, window);
             }
             Panel::Appearance => {
+                let choices = self.appearances();
                 let names = |i: usize| {
-                    APPEARANCES
+                    choices
                         .get(i)
                         .map(|a| a.label.to_owned())
                         .unwrap_or_default()
@@ -2284,6 +2293,13 @@ impl ControlPanels {
     /// valid is saved, which the page reports as the default).
     fn read_appearance(&mut self, config_home: &std::path::Path) {
         self.appearance = model::current_appearance(config_home);
+        show_appearances(&mut self.appearance_list, self.appearance.as_deref());
+        self.layout();
+    }
+
+    /// The choices the Appearance page lists, in its order.
+    fn appearances(&self) -> Vec<&'static Appearance> {
+        offered(self.appearance.as_deref())
     }
 
     fn open_suspend_confirm(&mut self) {
@@ -2374,7 +2390,7 @@ impl ControlPanels {
         let Some(choice) = self
             .appearance_list
             .cursor()
-            .and_then(|i| APPEARANCES.get(i))
+            .and_then(|i| self.appearances().get(i).copied())
         else {
             return;
         };
@@ -2391,7 +2407,7 @@ impl ControlPanels {
     }
 
     fn lines(&self) -> (String, Vec<String>) {
-        let unavailable = |error: &model::Unavailable, service: &str| vec![error.message(service)];
+        let unavailable = |error: &model::Unavailable, service: &str| error.lines(service);
         match self.panel() {
             Panel::Network => (
                 "Network".into(),
@@ -2437,19 +2453,19 @@ impl ControlPanels {
                         .collect(),
                     // The provider's reason (denied, missing, loading) is shown;
                     // the window size is only what is left when it answered.
-                    Err(error) => vec![error.message("the display service")],
+                    Err(error) => error.lines("the display service"),
                     Ok(_) => vec![match self.screen {
                         Some((w, h)) => format!("Screen: {w} × {h} pixels"),
                         None => "Screen size: unavailable".into(),
                     }],
                 };
-                lines.push(match &self.brightness {
-                    Ok(snapshot) => match model::brightness_percent(snapshot) {
+                match &self.brightness {
+                    Ok(snapshot) => lines.push(match model::brightness_percent(snapshot) {
                         Some((name, percent)) => format!("Backlight {name}: {percent}%"),
                         None => "This display has no adjustable backlight.".into(),
-                    },
-                    Err(error) => error.message("the backlight service"),
-                });
+                    }),
+                    Err(error) => lines.extend(error.lines("the backlight service")),
+                }
                 ("Display".into(), lines)
             }
             Panel::Bluetooth => (
@@ -2514,7 +2530,10 @@ impl ControlPanels {
                     self.appearance
                         .as_deref()
                         .and_then(|id| APPEARANCES.iter().find(|a| a.id == id))
-                        .map_or("Platinum (default)", |a| a.label)
+                        .map_or_else(
+                            || format!("{} (default)", default_appearance().label),
+                            |a| a.label.to_owned()
+                        )
                 )],
             ),
         }
@@ -2789,13 +2808,13 @@ impl ControlPanels {
                         };
                         surface.draw_text(&zones[i], rect.x + 8, rect.y + 2, font, ink)
                     })?,
-                    Err(error) => surface.draw_text(
-                        &error.message("systemd-timedated"),
-                        list.x + 8,
-                        list.y + 6,
-                        font,
-                        colors.ink_secondary,
-                    )?,
+                    Err(error) => {
+                        let step = measure("Ag", font).height as i32 + 4;
+                        let lines = error.lines("systemd-timedated");
+                        for (y, line) in (list.y + 6..).step_by(step as usize).zip(&lines) {
+                            surface.draw_text(line, list.x + 8, y, font, colors.ink_secondary)?;
+                        }
+                    }
                 }
                 self.tz_set.paint(surface, font)?;
             }
@@ -2916,15 +2935,21 @@ impl ControlPanels {
                 self.tap_to_click.paint(surface)?;
             }
             Panel::Appearance => {
-                self.appearance_list.paint(surface, |surface, i, rect, _| {
-                    surface.draw_text(
-                        APPEARANCES[i].label,
-                        rect.x + 8,
-                        rect.y + 3,
-                        font,
-                        colors.ink,
-                    )
-                })?;
+                let choices = self.appearances();
+                self.appearance_list
+                    .paint(surface, |surface, i, rect, selected| {
+                        surface.draw_text(
+                            choices.get(i).map_or("", |choice| choice.label),
+                            rect.x + 8,
+                            rect.y + (rect.height as i32 - line) / 2,
+                            font,
+                            if selected {
+                                colors.selection_ink
+                            } else {
+                                colors.ink
+                            },
+                        )
+                    })?;
                 self.apply.paint(surface, font)?;
                 self.reduce_motion.paint(surface)?;
             }
@@ -3151,8 +3176,9 @@ impl App for ControlPanels {
                 nodes.push((TAP_TO_CLICK_ID, self.tap_to_click.accessibility_node()));
             }
             Panel::Appearance => {
+                let choices = self.appearances();
                 let names = |i: usize| {
-                    APPEARANCES
+                    choices
                         .get(i)
                         .map(|a| a.label.to_owned())
                         .unwrap_or_default()
@@ -3394,12 +3420,15 @@ mod tests {
         assert!(!app.networking.enabled && !app.wifi.enabled && !app.output_volume.enabled);
         assert_eq!(
             app.lines().1,
-            vec!["Unavailable: NetworkManager is not running on this computer.".to_owned()]
+            vec![
+                "Networking isn't available: the service behind it isn't running.".to_owned(),
+                "Details: NetworkManager.".to_owned()
+            ]
         );
         let mut control = Control::default();
         app.event(&key(Key::Down), &mut control);
         assert_eq!(app.panel(), Panel::Sound);
-        assert!(app.lines().1[0].contains("connection to the sound server was lost"));
+        assert!(app.lines().1[0].contains("Sound has stopped responding"));
         // Brightness without devices: no slider, an honest line.
         app.apply_update(Update::Brightness(Ok(BrightnessSnapshot {
             revision: 1,
@@ -3697,7 +3726,10 @@ mod tests {
         app.sync_from_state();
         assert_eq!(
             app.lines().1,
-            vec!["Unavailable: BlueZ is not running on this computer.".to_owned()]
+            vec![
+                "Bluetooth isn't available: the service behind it isn't running.".to_owned(),
+                "Details: BlueZ.".to_owned()
+            ]
         );
         assert!(!app.bluetooth_power.enabled && !app.bt_search.enabled);
         assert!(!app.bt_pair.enabled && !app.bt_connect.enabled && !app.bt_forget.enabled);
@@ -3858,7 +3890,10 @@ mod tests {
         app.sync_from_state();
         assert_eq!(
             app.lines().1,
-            vec!["Unavailable: the power service is not running on this computer.".to_owned()]
+            vec![
+                "Battery and power information isn't available: the service behind it isn't running.".to_owned(),
+                "Details: the power service.".to_owned()
+            ]
         );
         assert!(!app.suspend.enabled);
 
@@ -3979,7 +4014,11 @@ mod tests {
         app.sync_from_state();
         assert_eq!(
             app.lines().1,
-            vec!["Unavailable: systemd-timedated is not running on this computer.".to_owned()]
+            vec![
+                "Date and time settings aren't available: the service behind it isn't running."
+                    .to_owned(),
+                "Details: systemd-timedated.".to_owned()
+            ]
         );
         assert!(app.tz_list.is_empty() && !app.tz_set.enabled);
         for factor in [1, 2] {
@@ -4556,9 +4595,12 @@ mod tests {
         assert!(!app.networking.enabled && !app.wifi.enabled && !app.scan.enabled);
         assert_eq!(
             app.lines().1,
-            vec!["Unavailable: SLOPOS is not allowed to access this.".to_owned()]
+            vec![
+                "SLOPOS isn't allowed to access this.".to_owned(),
+                "Details: NetworkManager.".to_owned()
+            ]
         );
-        assert!(tree_shows(&app, "SLOPOS is not allowed to access this."));
+        assert!(tree_shows(&app, "SLOPOS isn't allowed to access this."));
 
         // A connected Wi-Fi network: Disconnect is sent, and a refused
         // disconnect leaves the connection as the provider reports it.
@@ -4627,8 +4669,8 @@ mod tests {
         app.apply_update(Update::Audio(Err(denied)));
         app.sync_from_state();
         assert!(!app.output_volume.enabled && !app.output_mute.enabled);
-        assert!(app.lines().1[0].contains("SLOPOS is not allowed to access this"));
-        assert!(tree_shows(&app, "SLOPOS is not allowed to access this"));
+        assert!(app.lines().1[0].contains("SLOPOS isn't allowed to access this"));
+        assert!(tree_shows(&app, "SLOPOS isn't allowed to access this"));
 
         app.apply_update(Update::Audio(Ok(AudioSnapshot {
             revision: 2,
@@ -4682,12 +4724,12 @@ mod tests {
                 app.lines()
                     .1
                     .iter()
-                    .any(|line| line.contains("SLOPOS is not allowed to access this")),
+                    .any(|line| line.contains("SLOPOS isn't allowed to access this")),
                 "{panel:?}: {:?}",
                 app.lines()
             );
             assert!(
-                tree_shows(&app, "SLOPOS is not allowed to access this"),
+                tree_shows(&app, "SLOPOS isn't allowed to access this"),
                 "{panel:?}"
             );
         }
@@ -4748,7 +4790,10 @@ mod tests {
         app.sync_from_state();
         assert_eq!(
             app.lines().1,
-            vec!["Unavailable: CUPS is not running on this computer.".to_owned()]
+            vec![
+                "Printing isn't available: the service behind it isn't running.".to_owned(),
+                "Details: CUPS.".to_owned()
+            ]
         );
         assert_eq!(app.printers_list.len(), 0);
         // CUPS refuses this user.
@@ -4757,7 +4802,7 @@ mod tests {
             "the socket refuses this user",
         ))));
         app.sync_from_state();
-        assert!(app.lines().1[0].contains("not allowed"));
+        assert!(app.lines().1[0].contains("isn't allowed"));
         // Queues from CUPS: the default is named and every queue is listed.
         app.apply_update(Update::Printers(Ok(PrintersSnapshot {
             availability: Availability::Available,
@@ -4813,7 +4858,7 @@ mod tests {
         ))));
         app.sync_from_state();
         assert!(!app.dock_autohide.enabled);
-        assert!(app.lines().1[0].contains("not allowed"));
+        assert!(app.lines().1[0].contains("isn't allowed"));
         assert!(app.accessibility().is_some());
         for factor in [1, 2] {
             let surface = RasterSurface::new(WIDTH, HEIGHT, Scale::new(factor).unwrap()).unwrap();
@@ -4929,13 +4974,12 @@ mod tests {
 
     #[test]
     fn the_appearance_picker_lists_every_choice_and_fits_above_the_status_footer() {
-        assert_eq!(APPEARANCES.len(), 10);
         for (w, h) in [(680u32, 420u32), (900, 640)] {
             let mut app = ControlPanels::new(None);
             app.window = (w, h);
             app.layout();
             let list = app.appearance_list.bounds();
-            assert_eq!(list.height, 22 * APPEARANCES.len() as u32, "{w}x{h}");
+            assert_eq!(list.height, APPEARANCE_ROW * app.appearances().len() as u32);
             // The checkbox under the list, and the whole list, end above the
             // two-line status footer.
             let separator = h as i32 - 22 - STATUS_LINE - 2;
@@ -4965,7 +5009,8 @@ mod tests {
             .filter(|(_, node)| node.role() == accesskit::Role::ListBoxOption)
             .filter_map(|(_, node)| node.label())
             .collect();
-        let expected: Vec<&str> = APPEARANCES.iter().map(|choice| choice.label).collect();
+        let expected: Vec<&str> = app.appearances().iter().map(|a| a.label).collect();
+        assert_eq!(expected[..2], ["Platinum", "Classic Light"]);
         // The sidebar's panel names are options too; the picker's come last.
         assert!(options.len() >= expected.len());
         assert_eq!(options[options.len() - expected.len()..], expected[..]);

@@ -302,8 +302,11 @@ fn places(
                 });
             }
         }
+        // UDisks2 answered and nothing is plugged in: nothing to show. The
+        // mount table alone can't say that, as a drive may not be mounted.
+        _ if devices.is_some() => {}
         _ => places.push(Place {
-            name: "Removable: unavailable".into(),
+            name: "Can't read drives".into(),
             icon: "drive-removable-media",
             path: None,
             unavailable: true,
@@ -592,10 +595,18 @@ impl FilesApp {
         let mut list = ListView::new(LIST_ID, "Folder contents", ROW_HEIGHT);
         list.multiple = true;
         let volumes = volumes::current();
+        // Tests drive the service by hand; a real one would race them.
+        let device_service = if cfg!(test) {
+            None
+        } else {
+            devices::Service::spawn(slot.clone()).ok()
+        };
+        // Waiting for UDisks2's first answer is not a failure to report, but
+        // having nothing to ask it with is.
         let places = places(
             std::env::var_os("HOME").map(PathBuf::from).as_deref(),
             volumes.as_deref(),
-            None,
+            device_service.is_some().then_some(&[]),
         );
         let mut sidebar = ListView::new(PLACES_ID, "Places", 22);
         sidebar.set_len(places.len());
@@ -604,6 +615,9 @@ impl FilesApp {
         let mut toolbar_button = |id, label, icon: &str| {
             let mut button = button(id, label);
             button.icon = icon_lookup.load(icon, 16, scale);
+            // The arrows are drawn in one colour and follow the button's ink.
+            // Home is a coloured picture.
+            button.icon_symbolic = icon != "go-home";
             button
         };
         let back = toolbar_button(BACK_ID, "Back", "go-previous");
@@ -635,12 +649,7 @@ impl FilesApp {
             drag: None,
             volumes,
             devices: None,
-            // Tests drive the service by hand; a real one would race them.
-            device_service: if cfg!(test) {
-                None
-            } else {
-                devices::Service::spawn(slot.clone()).ok()
-            },
+            device_service,
             menu_device: None,
             thumbs: thumbs::Cache::new(thumbs::CACHE_ENTRIES, thumbs::CACHE_BYTES),
             thumb_worker: thumbs::ThumbWorker::spawn(slot.clone()).ok(),
@@ -2176,6 +2185,8 @@ impl FilesApp {
             self.devices.as_deref(),
         );
         self.sidebar.set_len(self.places.len());
+        // The rows may have moved, so mark the open place again.
+        self.refresh_controls();
     }
 
     fn shortcut(&self, key: &Key, modifiers: Modifiers) -> Option<Command> {
@@ -3169,12 +3180,8 @@ mod tests {
             .position(|place| place.name == "Trash")
             .unwrap();
         assert_eq!(app.sidebar.selection(), vec![trash], "Trash is highlighted");
-        let unavailable = app
-            .places
-            .iter()
-            .position(|place| place.unavailable)
-            .unwrap();
-        assert!(!app.sidebar.selection().contains(&unavailable));
+        let unavailable = app.places.iter().position(|place| place.unavailable);
+        assert!(unavailable.is_none_or(|row| !app.sidebar.selection().contains(&row)));
     }
 
     #[test]
@@ -3567,13 +3574,24 @@ mod tests {
     }
 
     #[test]
-    fn removable_volumes_are_listed_or_shown_as_unavailable() {
+    fn removable_volumes_are_listed_and_only_a_failure_to_read_them_is_mentioned() {
         let none = places(None, None, None);
         let row = none.iter().find(|place| place.unavailable).unwrap();
-        assert_eq!(row.name, "Removable: unavailable");
+        assert_eq!(row.name, "Can't read drives");
         assert!(row.path.is_none());
-        let empty = places(None, Some(&[]), None);
-        assert!(empty.iter().any(|place| place.unavailable));
+        let unread = places(None, Some(&[]), None);
+        assert!(
+            unread.iter().any(|place| place.unavailable),
+            "no mounts does not mean no drives"
+        );
+        for mounts in [None, Some(&[][..])] {
+            assert!(
+                !places(None, mounts, Some(&[]))
+                    .iter()
+                    .any(|place| place.unavailable),
+                "no drives, no row"
+            );
+        }
         let volume = volumes::Volume {
             mount: PathBuf::from("/media/alice/USB"),
             label: "USB".into(),
@@ -3626,6 +3644,25 @@ mod tests {
             .iter()
             .position(|place| place.device.is_some())
             .expect("the device is listed")
+    }
+
+    #[test]
+    fn trash_stays_marked_when_the_drives_row_goes_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.in_trash = true;
+        let marked = |app: &FilesApp| {
+            let rows = app.sidebar.selection();
+            rows.iter()
+                .map(|row| app.places[*row].name.clone())
+                .collect::<Vec<_>>()
+        };
+        app.apply_device_answer(devices::Answer::Devices(Err("no UDisks2".into())));
+        assert!(app.places.iter().any(|place| place.unavailable));
+        assert_eq!(marked(&app), ["Trash"]);
+        app.apply_device_answer(devices::Answer::Devices(Ok(Vec::new())));
+        assert!(!app.places.iter().any(|place| place.unavailable));
+        assert_eq!(marked(&app), ["Trash"]);
     }
 
     #[test]
@@ -4071,7 +4108,7 @@ mod tests {
                 "Documents",
                 "Pictures",
                 "Computer",
-                "Removable: unavailable",
+                "Can't read drives",
                 "Trash"
             ]
         );

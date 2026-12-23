@@ -4,6 +4,8 @@
 //! channel; every update wakes the bar. A missing provider is reported as
 //! unavailable with the reason, never as a made-up value.
 
+use std::fs;
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 
@@ -406,6 +408,100 @@ pub fn on_wifi(state: &State<NetworkSnapshot>) -> bool {
     })
 }
 
+/// Whether this computer has a Bluetooth adapter or a battery, as the kernel
+/// lists them. The bar leaves out an item for hardware that is not there; this
+/// tells "not there" from "there, but its service is not answering".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hardware {
+    pub bluetooth: bool,
+    pub battery: bool,
+}
+
+impl Hardware {
+    pub fn read() -> Self {
+        Self::read_from(Path::new("/sys/class"))
+    }
+
+    fn read_from(class: &Path) -> Self {
+        let entries = |name: &str| {
+            fs::read_dir(class.join(name))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.path())
+                .collect::<Vec<_>>()
+        };
+        let says = |path: &Path, file: &str, value: &str| {
+            fs::read_to_string(path.join(file)).is_ok_and(|text| text.trim() == value)
+        };
+        Self {
+            bluetooth: !entries("bluetooth").is_empty(),
+            // A mouse or headset battery has the scope "Device".
+            battery: entries("power_supply")
+                .iter()
+                .any(|path| says(path, "type", "Battery") && !says(path, "scope", "Device")),
+        }
+    }
+}
+
+/// The speaker icon for the default output's state.
+pub fn sound_icon(state: &State<AudioSnapshot>) -> &'static str {
+    match state.as_ref().ok().and_then(default_output) {
+        Some(device) if !device.muted => match volume_percent(device) {
+            0 => "audio-volume-muted-symbolic",
+            1..=33 => "audio-volume-low-symbolic",
+            34..=66 => "audio-volume-medium-symbolic",
+            _ => "audio-volume-high-symbolic",
+        },
+        _ => "audio-volume-muted-symbolic",
+    }
+}
+
+/// The network icon: Wi-Fi or wired while connected, otherwise offline.
+pub fn network_icon(state: &State<NetworkSnapshot>) -> &'static str {
+    let connected = state.as_ref().is_ok_and(|snapshot| {
+        snapshot.networking_enabled
+            && snapshot
+                .active_connections
+                .iter()
+                .any(|connection| !connection.is_vpn && connection.state == 2)
+    });
+    match (connected, on_wifi(state)) {
+        (false, _) => "network-offline-symbolic",
+        (true, true) => "network-wireless-symbolic",
+        (true, false) => "network-wired-symbolic",
+    }
+}
+
+/// The battery icon for a charge and what the battery is doing.
+pub fn battery_icon(state: Option<&State<PowerSnapshot>>) -> &'static str {
+    let Some(battery) = state
+        .and_then(|state| state.as_ref().ok())
+        .and_then(|snapshot| snapshot.battery.as_ref())
+    else {
+        return "battery-missing-symbolic";
+    };
+    if battery.status == BatteryStatus::Charging {
+        return "battery-charging-symbolic";
+    }
+    match battery.percentage {
+        p if p >= 75.0 => "battery-full-symbolic",
+        p if p >= 25.0 => "battery-good-symbolic",
+        p if p >= 5.0 => "battery-low-symbolic",
+        _ => "battery-empty-symbolic",
+    }
+}
+
+/// Whether the charge is low enough that the bar writes it out.
+pub fn battery_is_low(state: Option<&State<PowerSnapshot>>) -> bool {
+    state
+        .and_then(|state| state.as_ref().ok())
+        .and_then(|snapshot| snapshot.battery.as_ref())
+        .is_some_and(|battery| {
+            battery.percentage <= 20.0 && battery.status != BatteryStatus::Charging
+        })
+}
+
 /// The battery item: the charge, "Battery unavailable" when the power provider
 /// cannot answer, or `None` when there is no battery to show or the first answer
 /// has not come yet.
@@ -477,6 +573,67 @@ mod tests {
         assert_eq!(network_text(&Ok(offline.clone())), "Offline");
         assert!(!on_wifi(&Ok(offline)));
         assert_eq!(battery_text(&Err("no upower".into())), None);
+    }
+
+    #[test]
+    fn the_icons_change_with_the_state_they_stand_for() {
+        let sound = |volume, muted| {
+            sound_icon(&Ok(AudioSnapshot {
+                revision: 1,
+                availability: Availability::Available,
+                default_output: Some("a".into()),
+                default_input: None,
+                outputs: vec![device("a", volume, muted)],
+                inputs: Vec::new(),
+                streams: Vec::new(),
+            }))
+        };
+        let icons = [
+            sound(20, false),
+            sound(50, false),
+            sound(90, false),
+            sound(90, true),
+        ];
+        for (i, icon) in icons.iter().enumerate() {
+            assert!(!icons[..i].contains(icon), "{icon} is used twice");
+        }
+        assert_eq!(sound(0, false), sound(90, true), "silent looks muted");
+        assert_eq!(
+            sound_icon(&Err("no server".into())),
+            "audio-volume-muted-symbolic"
+        );
+        assert_eq!(
+            network_icon(&Err("no NM".into())),
+            "network-offline-symbolic"
+        );
+        assert_eq!(battery_icon(None), "battery-missing-symbolic");
+    }
+
+    #[test]
+    fn hardware_is_what_the_kernel_lists_and_a_mouse_battery_is_not_the_computers() {
+        let dir = std::env::temp_dir().join(format!("slopos-bar-hw-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(Hardware::read_from(&dir), Hardware::default());
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let path = dir.join("power_supply").join(name);
+            fs::create_dir_all(&path).unwrap();
+            for (file, text) in files {
+                fs::write(path.join(file), text).unwrap();
+            }
+        };
+        supply("AC", &[("type", "Mains\n")]);
+        supply("mouse", &[("type", "Battery\n"), ("scope", "Device\n")]);
+        assert!(!Hardware::read_from(&dir).battery);
+        supply("BAT0", &[("type", "Battery\n")]);
+        fs::create_dir_all(dir.join("bluetooth/hci0")).unwrap();
+        assert_eq!(
+            Hardware::read_from(&dir),
+            Hardware {
+                bluetooth: true,
+                battery: true
+            }
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

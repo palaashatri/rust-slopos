@@ -7,9 +7,11 @@
 //! Window actions (close, minimise, zoom) are EWMH client messages to the
 //! window manager.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
+use slopos_core::desktop_entry::{scan_desktop_apps, DesktopApp};
 use slopos_ui::platform::menu_import::MenuSource;
 
 use crate::menu_registrar::{is_name, is_object_path, MenuRef};
@@ -51,10 +53,22 @@ pub struct Active {
     pub title: String,
     /// `WM_CLASS` class, e.g. "slopos-files".
     pub class: String,
+    /// The application's name from its desktop entry, e.g. "Files", or empty
+    /// when no installed application claims the window.
+    pub app_name: String,
     pub fullscreen: bool,
     pub menus: Option<MenuSource>,
     /// The `_KDE_NET_WM_APPMENU_*` pair a Qt or dbusmenu application sets.
     pub appmenu: Option<MenuRef>,
+}
+
+/// The name of the application that `WM_CLASS` (instance, class) belongs to, or
+/// empty when no installed application claims it.
+fn application_name(apps: &[DesktopApp], instance: &str, class: &str) -> String {
+    apps.iter()
+        .find(|app| app.matches_wm_class(instance, class))
+        .map(|app| app.name.clone())
+        .unwrap_or_default()
 }
 
 /// Watch the focused window; `None` means the desktop (no application
@@ -75,8 +89,16 @@ pub fn watch(wake: impl Fn() + Send + 'static) -> Option<Receiver<Option<Active>
         .spawn(move || {
             let mut last: Option<Option<Active>> = None;
             let mut watched: Option<Window> = None;
+            // Names by WM_CLASS. The desktop entries are read here, off the
+            // bar's event thread, once for each class seen.
+            let mut names: HashMap<(String, String), String> = HashMap::new();
             loop {
-                let current = active(&conn, root, &atoms);
+                let current = active(&conn, root, &atoms, &mut |instance, class| {
+                    names
+                        .entry((instance.to_owned(), class.to_owned()))
+                        .or_insert_with(|| application_name(&scan_desktop_apps(), instance, class))
+                        .clone()
+                });
                 let window = current.as_ref().map(|active| active.window);
                 if window != watched {
                     if let Some(window) = window {
@@ -148,7 +170,12 @@ fn property_atoms(conn: &RustConnection, window: Window, atom: u32) -> Vec<u32> 
         .unwrap_or_default()
 }
 
-fn active(conn: &RustConnection, root: Window, atoms: &Atoms) -> Option<Active> {
+fn active(
+    conn: &RustConnection,
+    root: Window,
+    atoms: &Atoms,
+    name_of: &mut dyn FnMut(&str, &str) -> String,
+) -> Option<Active> {
     let window = conn
         .get_property(
             false,
@@ -170,9 +197,14 @@ fn active(conn: &RustConnection, root: Window, atoms: &Atoms) -> Option<Active> 
     {
         return None;
     }
-    let class = property_string(conn, window, AtomEnum::WM_CLASS.into())
-        .map(|value| value.split('\0').next_back().unwrap_or("").to_owned())
-        .unwrap_or_default();
+    let wm_class = property_string(conn, window, AtomEnum::WM_CLASS.into()).unwrap_or_default();
+    let instance = wm_class.split('\0').next().unwrap_or("");
+    let class = wm_class.split('\0').next_back().unwrap_or("").to_owned();
+    let app_name = if class.is_empty() {
+        String::new()
+    } else {
+        name_of(instance, &class)
+    };
     let title = property_string(conn, window, atoms._NET_WM_NAME)
         .or_else(|| property_string(conn, window, AtomEnum::WM_NAME.into()))
         .unwrap_or_default();
@@ -196,6 +228,7 @@ fn active(conn: &RustConnection, root: Window, atoms: &Atoms) -> Option<Active> 
         window,
         title,
         class,
+        app_name,
         fullscreen,
         menus,
         appmenu,

@@ -10,15 +10,16 @@ border.color: #111111
 window.active.border.color: #111111
 window.inactive.border.color: #686868
 
-# Active title: interlaced platinum texture, crisp edge, compact label.
-window.active.title.bg: raised gradient vertical interlaced
-window.active.title.bg.color: #F7F7F7
-window.active.title.bg.colorTo: #BEBEBE
+# Active title: soft pinstripes across the bar and a centred title, as on
+# Mac OS 9. There the stripes stop beside the title; Openbox's label spans the
+# whole bar, so they run behind it and are kept faint. #111111 on the darker
+# stripe, #C4C4C4, is 10.8:1.
+window.label.text.justify: center
+window.active.title.bg: raised solid interlaced
+window.active.title.bg.color: #E6E6E6
+window.active.title.bg.interlace.color: #C4C4C4
 window.active.title.separator.color: #111111
-# The label sits on a solid patch so the title texture does not run through the
-# text. #D8D8D8 is the middle of the gradient above; #111111 on it is 13.3:1.
-window.active.label.bg: flat solid
-window.active.label.bg.color: #D8D8D8
+window.active.label.bg: parentrelative
 window.active.label.text.color: #111111
 window.active.label.text.font: shadow=off
 

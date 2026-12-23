@@ -79,6 +79,7 @@ impl Launcher {
         };
         field.focused = true;
         let mut list = ListView::new(LIST_ID, "Results", ROW_HEIGHT);
+        list.driven_by_field = true;
         list.set_bounds(Rect {
             x: 12,
             y: 64,
@@ -223,7 +224,7 @@ impl Launcher {
                             .iter()
                             .find(|app| &app.id == id)
                             .and_then(|app| icon(&app.icon)),
-                        Target::Panel { .. } => icon("preferences-system"),
+                        Target::Panel { argument } => icon(panel_icon(argument)),
                         Target::Action(_) => icon("system-shutdown"),
                         Target::File { .. } => icon("text-x-generic"),
                     })
@@ -265,6 +266,24 @@ impl Launcher {
 
     pub fn focus_node(&self) -> u64 {
         FIELD_ID
+    }
+}
+
+/// The picture of what a settings panel is about.
+fn panel_icon(argument: &str) -> &'static str {
+    match argument {
+        "network" => "network-wireless",
+        "sound" => "audio-volume-high",
+        "display" => "video-display",
+        "bluetooth" => "bluetooth",
+        "datetime" => "preferences-system-time",
+        "desktop" => "user-desktop",
+        "appearance" => "preferences-desktop-theme",
+        "keyboard" => "input-keyboard",
+        "power" => "battery-good",
+        "printers" => "printer",
+        "dock" => "preferences-desktop",
+        _ => "preferences-system",
     }
 }
 
@@ -495,5 +514,29 @@ mod tests {
         assert!(names.contains(&"top.txt".to_string()));
         assert!(!names.contains(&".hidden".to_string()));
         assert!(!names.contains(&"too-deep.txt".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn every_settings_panel_has_its_own_picture_in_the_icon_theme() {
+        let theme = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../themes/platinum/icon-theme/scalable");
+        let mut seen = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        search::SearchProvider::candidates(&search::PanelProvider, &mut candidates);
+        assert!(!candidates.is_empty());
+        for candidate in candidates {
+            let Target::Panel { argument } = candidate.target else {
+                continue;
+            };
+            let name = panel_icon(argument);
+            assert_ne!(name, "preferences-system", "{argument} has no picture");
+            assert!(seen.insert(name), "{name} is used twice");
+            assert!(
+                ["apps", "devices", "places", "status"]
+                    .iter()
+                    .any(|dir| theme.join(dir).join(format!("{name}.svg")).is_file()),
+                "{name} is not in the icon theme"
+            );
+        }
     }
 }

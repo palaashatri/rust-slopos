@@ -77,6 +77,11 @@ mod tests {
             pick: |p| (p.selection_ink, p.selection),
         },
         Pair {
+            label: "ink on selection_inactive",
+            kind: Kind::Text,
+            pick: |p| (p.ink, p.selection_inactive),
+        },
+        Pair {
             label: "menu_highlight_ink on menu_highlight",
             kind: Kind::Text,
             pick: |p| (p.menu_highlight_ink, p.menu_highlight),

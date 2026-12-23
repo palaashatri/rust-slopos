@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=SLOPOS Image Viewer
+Name=Image Viewer
 Comment=View photos and images
 Exec=slopos-image-viewer %f
 TryExec=slopos-image-viewer
