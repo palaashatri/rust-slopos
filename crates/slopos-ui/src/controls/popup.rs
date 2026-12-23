@@ -17,7 +17,7 @@ use crate::render::{RasterSurface, RenderError};
 use crate::text::{measure, Font};
 
 use super::button::paint_focus_ring;
-use super::menu::{item_height, Menu, MenuItem, MenuOutcome};
+use super::menu::{Menu, MenuItem, MenuOutcome, ITEM_HEIGHT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopUpOutcome {
@@ -120,8 +120,8 @@ impl PopUpButton {
         self.menu.min_width = self.bounds.width;
         // The current item lies over the button.
         let index = self.selected.unwrap_or(0) as i32;
-        let y = self.bounds.y - 2 - index * item_height() as i32
-            + (self.bounds.height as i32 - item_height() as i32) / 2;
+        let y = self.bounds.y - 2 - index * ITEM_HEIGHT as i32
+            + (self.bounds.height as i32 - ITEM_HEIGHT as i32) / 2;
         self.menu.open_at(self.bounds.x, y, window);
         self.menu.highlight(self.selected.or(Some(0)));
     }
@@ -359,7 +359,7 @@ mod tests {
         assert!(popup.is_open());
         // The current value is highlighted and drawn over the button.
         assert_eq!(popup.menu.highlighted(), Some(1));
-        let item_y = popup.menu.bounds().y + 2 + item_height() as i32;
+        let item_y = popup.menu.bounds().y + 2 + ITEM_HEIGHT as i32;
         assert!((item_y - popup.bounds.y).abs() <= 2, "{item_y}");
         assert!(popup.menu.bounds().width >= popup.bounds.width);
         popup.handle(&key(Key::Down), WINDOW);
@@ -405,7 +405,7 @@ mod tests {
         );
         assert!(popup.is_open());
         // A later click on the first item chooses it.
-        let first = popup.menu.bounds().y + 2 + item_height() as i32 / 2;
+        let first = popup.menu.bounds().y + 2 + ITEM_HEIGHT as i32 / 2;
         popup.handle(&press(150, first), WINDOW);
         assert_eq!(
             popup.handle(&release(150, first), WINDOW),
@@ -413,7 +413,7 @@ mod tests {
         );
         // Press, drag down one item, release: one gesture.
         popup.handle(&press(150, 110), WINDOW);
-        let second = popup.menu.bounds().y + 2 + item_height() as i32 * 3 / 2;
+        let second = popup.menu.bounds().y + 2 + ITEM_HEIGHT as i32 * 3 / 2;
         popup.handle(&Event::PointerMoved { x: 150, y: second }, WINDOW);
         assert_eq!(
             popup.handle(&release(150, second), WINDOW),

@@ -1,7 +1,7 @@
 # Theme provenance and licence record
 
 Issue #163. Records where every colour set in the toolkit's built-in themes came
-from, and the fonts and icons the themes rely on. The eleven datasets are
+from, and the fonts and icons the themes rely on. The nine datasets are
 `crates/slopos-ui/themes/*.theme`. A test in `crates/slopos-session/tests/repo_invariants.rs`
 (`every_theme_dataset_has_a_provenance_entry`) fails when a dataset has no row
 here or a row names a file that does not exist, so a new theme cannot land
@@ -58,8 +58,6 @@ pattern or font comes from any source listed here.
 | `modern-monokai.theme` | Modern Monokai | The conventional Monokai palette as widely published for editors (background `#272822`, foreground `#f8f8f2`, pink `#f92672`, green `#a6e22e`, yellow `#e6db74`, purple `#ae81ff`, selection `#49483e`), with ink, comment and danger lightened here. | REFERENCE-VALUES | The Monokai colour scheme has no licence that was found or verified, and its author (attributed to Wimer Hazenberg) was not confirmed here. Decision recorded above: keep, with attribution in the notices. |
 | `modern-hacker.theme` | Modern Hacker | SLOPOS design (green phosphor on black); the kit that inspired Modern has no Hacker theme. | AUTHORED | |
 | `modern-high-contrast.theme` | Modern High Contrast | SLOPOS design (white on black, cyan focus, yellow accent). | AUTHORED | |
-| `day.theme` | Day | SLOPOS design (2026-12-23): grey chrome and one indigo accent. | AUTHORED | The default appearance. |
-| `night.theme` | Night | SLOPOS design (2026-12-23): Day's roles in dark values. | AUTHORED | |
 
 **Not used.** The gpui-kit `theme-tokens.css` was fetched and read for its
 structure on 2026-12-12. It is a catalogue of third-party palettes (for example

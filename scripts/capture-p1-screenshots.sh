@@ -11,7 +11,7 @@
 # Media shot, gst-launch-1.0 with vp8enc and webmmux. Software is shown with
 # a QA catalogue signed by a key generated for this run, never a real one.
 # These captures show the apps running; they are not conformance evidence.
-# SLOPOS_CAPTURE_APPEARANCE=night captures the Night appearance (default: day).
+# SLOPOS_CAPTURE_APPEARANCE=graphite captures Graphite (default: platinum).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,11 +56,11 @@ export PATH="$BIN:$PATH" SLOPOS_QA_NO_WELCOME=1 GDK_BACKEND=x11
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME"/{Desktop,Documents,Downloads,Music,Pictures,Videos}
 chmod 700 "$XDG_RUNTIME_DIR"
 
-appearance="${SLOPOS_CAPTURE_APPEARANCE:-day}"
+appearance="${SLOPOS_CAPTURE_APPEARANCE:-platinum}"
 case "$appearance" in
-  day) export SLOPOS_UI_THEME=Day; RC=rc.xml ;;
-  night) export SLOPOS_UI_THEME=Night; RC=rc-graphite.xml ;;
-  *) echo "capture: SLOPOS_CAPTURE_APPEARANCE must be day or night" >&2; exit 2 ;;
+  platinum) export SLOPOS_UI_THEME=Platinum; RC=rc.xml ;;
+  graphite) export SLOPOS_UI_THEME="Classic Dark"; RC=rc-graphite.xml ;;
+  *) echo "capture: SLOPOS_CAPTURE_APPEARANCE must be platinum or graphite" >&2; exit 2 ;;
 esac
 mkdir -p "$XDG_CONFIG_HOME/slopos-i"
 printf '%s\n' "$appearance" >"$XDG_CONFIG_HOME/slopos-i/appearance"

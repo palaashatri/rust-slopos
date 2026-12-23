@@ -89,7 +89,7 @@ for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-cal
   test -x "$root/usr/bin/$binary"
 done
 
-grep -Fqx day "$root/usr/share/slopos-i/recovery/appearance"
+grep -Fqx platinum "$root/usr/share/slopos-i/recovery/appearance"
 grep -Fq 'Exec=' "$root/usr/share/xsessions/slopos-i.desktop"
 grep -Fq 'Type=Application' "$root/usr/share/xsessions/slopos-i.desktop"
 

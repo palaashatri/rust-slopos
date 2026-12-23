@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn the_keyboard_cursor_shows_on_a_selected_row() {
-        // In Day the focus colour is the selection colour.
+        // A theme may give the focus and the selection the same colour.
         let mut list = list(3);
         list.select_only(0);
         let surface = RasterSurface::new(220, 120, Scale::new(1).unwrap()).unwrap();

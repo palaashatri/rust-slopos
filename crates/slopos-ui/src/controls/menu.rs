@@ -14,10 +14,7 @@ use crate::style::style;
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
-/// The height of a menu item in the active style.
-pub(crate) fn item_height() -> u32 {
-    style().menu_item_height
-}
+pub(crate) const ITEM_HEIGHT: u32 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -148,7 +145,7 @@ impl Menu {
                 .map_or(0.0, |text| measure(text, &self.font).width + 24.0);
             let label = measure(&item.label, &self.font).width;
             width = width.max((label + shortcut) as u32 + 2 * style().menu_padding_x as u32);
-            height += item_height();
+            height += ITEM_HEIGHT;
         }
         (width, height)
     }
@@ -199,7 +196,7 @@ impl Menu {
                 let height = if item.separator {
                     style().menu_separator_height
                 } else {
-                    item_height()
+                    ITEM_HEIGHT
                 };
                 let rect = Rect {
                     x: self.bounds.x + 1,

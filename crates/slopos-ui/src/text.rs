@@ -70,16 +70,7 @@ pub const SANS_OVERRIDE_ENV: &str = "SLOPOS_UI_FONT_SANS";
 /// Same as [`SANS_OVERRIDE_ENV`] for monospace text.
 pub const MONO_OVERRIDE_ENV: &str = "SLOPOS_UI_FONT_MONO";
 
-/// Atkinson Hyperlegible first: its I, l and 1, and its O and 0, are easy to
-/// tell apart (see docs/default-font-decision.md).
-const SANS_DEFAULTS: [&str; 6] = [
-    "Atkinson Hyperlegible Next",
-    "Atkinson Hyperlegible",
-    "Inter",
-    "Liberation Sans",
-    "DejaVu Sans",
-    "Noto Sans",
-];
+const SANS_DEFAULTS: [&str; 4] = ["Inter", "Liberation Sans", "DejaVu Sans", "Noto Sans"];
 const MONO_DEFAULTS: [&str; 4] = [
     "JetBrains Mono",
     "Liberation Mono",

@@ -56,15 +56,11 @@ fi
 
 user_config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/slopos-i"
 appearance_file="$user_config_dir/appearance"
-# The window, GTK and root-colour set; "platinum" is also the one Day uses.
 appearance="platinum"
-appearance_name="day"
 if [ -r "$appearance_file" ]; then
   configured="$(tr -d '[:space:]' < "$appearance_file")"
-  appearance_name="${configured:-day}"
   case "$configured" in
     classic|graphite|oled|platinum) appearance="$configured" ;;
-    night) appearance="graphite" ;;
   esac
 fi
 export SLOPOS_APPEARANCE="$appearance"
@@ -261,7 +257,7 @@ prepare_classic_desktop() {
   fi
 
   local desktop_dir documents_dir wallpaper_path="" wallpaper_mode="color"
-  local desktop_bg="#3B5575" desktop_fg="#FFFFFF" desktop_shadow="#001018"
+  local desktop_bg="#2B7798" desktop_fg="#FFFFFF" desktop_shadow="#001018"
   desktop_dir="$(resolve_desktop_dir)"
   documents_dir="$(resolve_documents_dir)"
   mkdir -p "$desktop_dir" "$documents_dir" "$pcmanfm_profile_dir"
@@ -279,7 +275,7 @@ prepare_classic_desktop() {
     classic)
       desktop_bg="#808080"; desktop_fg="#FFFFFF"; desktop_shadow="#000000" ;;
     graphite)
-      desktop_bg="#1C2838"; desktop_fg="#FFFFFF"; desktop_shadow="#000000" ;;
+      desktop_bg="#25272B"; desktop_fg="#FFFFFF"; desktop_shadow="#000000" ;;
     oled)
       desktop_bg="#000000"; desktop_fg="#FFFFFF"; desktop_shadow="#000000" ;;
   esac
@@ -462,13 +458,13 @@ prepare_classic_desktop
 if [ -n "${DISPLAY:-}" ] && command -v xsetroot >/dev/null 2>&1; then
   case "$appearance" in
     classic) xsetroot -solid '#808080' >/dev/null 2>&1 || true ;;
-    graphite) xsetroot -solid '#1C2838' >/dev/null 2>&1 || true ;;
+    graphite) xsetroot -solid '#25272B' >/dev/null 2>&1 || true ;;
     oled) xsetroot -solid '#000000' >/dev/null 2>&1 || true ;;
-    *) xsetroot -solid '#3B5575' >/dev/null 2>&1 || true ;;
+    *) xsetroot -solid '#2B7798' >/dev/null 2>&1 || true ;;
   esac
 fi
 
-echo "Starting SLOPOS-I X11 desktop session ($appearance_name)..."
+echo "Starting SLOPOS-I X11 desktop session ($appearance)..."
 "$SESSION_BIN" "$@" &
 SESSION_PID=$!
 

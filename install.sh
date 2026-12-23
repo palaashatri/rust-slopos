@@ -196,9 +196,9 @@ if [[ -d assets/themes ]]; then
 fi
 
 # Recovery defaults are intentionally a tiny user-config reset payload rather
-# than a copy of the whole system share tree. Reset always returns to Day.
+# than a copy of the whole system share tree. Reset always returns to Platinum.
 mkdir -p "$PREFIX/share/slopos-i/recovery"
-printf '%s\n' day >"$PREFIX/share/slopos-i/recovery/appearance"
+printf '%s\n' platinum >"$PREFIX/share/slopos-i/recovery/appearance"
 install -Dm644 assets/config/openbox/rc.xml \
   "$PREFIX/share/slopos-i/recovery/openbox/rc.xml"
 install -Dm644 assets/config/openbox/menu.xml \
@@ -272,8 +272,8 @@ X11 session:
   $XSESSION_DIR/slopos-i.desktop
 
 Appearance:
-  slopos-appearance day
-  slopos-appearance night
+  slopos-appearance platinum
+  slopos-appearance graphite
 
 Recovery:
   slopos-recovery

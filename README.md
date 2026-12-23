@@ -1,6 +1,6 @@
 # SLOPOS-I
 
-SLOPOS-I is an experimental Linux desktop environment with a compact design of its own on X11: grey chrome, coloured things, and a Day and a Night appearance. It is written in Rust: Openbox manages the windows, while SLOPOS provides the session, a global menu bar, desktop icons, a Dock and its own UI toolkit, with native applications built on it.
+SLOPOS-I is an experimental Linux desktop environment with a compact, Classic-Macintosh-inspired design ("Platinum Classic") on X11. It is written in Rust: Openbox manages the windows, while SLOPOS provides the session, a global menu bar, desktop icons, a Dock and its own UI toolkit, with native applications built on it.
 
 ![A SLOPOS-I session: the menu bar at the top, Calculator in the middle, and the Dock at the bottom](docs/screenshots/session-dock-calculator.png)
 

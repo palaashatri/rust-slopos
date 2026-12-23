@@ -1,30 +1,33 @@
-# SLOPOS Night window theme: Day's shapes in Night's colours.
-padding.width: 5
-padding.height: 4
+# SLOPOS Graphite Openbox theme
+padding.width: 4
+padding.height: 3
 window.client.padding.width: 0
 window.client.padding.height: 0
 border.width: 1
-border.color: #07080C
-window.active.border.color: #07080C
-window.inactive.border.color: #07080C
-window.active.title.bg: flat interlaced solid
-window.active.title.bg.color: #323743
-window.active.label.bg: flat solid
-window.active.label.text.color: #EEF0F6
+border.color: #383B42
+window.active.border.color: #383B42
+window.inactive.border.color: #26282D
+window.active.title.bg: flat gradient vertical
+window.active.title.bg.color: #383C44
+window.active.title.bg.colorTo: #282B30
+window.active.label.bg: parentrelative
+window.active.label.text.color: #E8EAED
 window.active.label.text.font: shadow=off
 window.inactive.title.bg: flat solid
-window.inactive.title.bg.color: #292D37
-window.inactive.label.bg: flat solid
-window.inactive.label.text.color: #AAB0C0
-window.active.button.unpressed.bg: flat solid border
-window.active.button.unpressed.bg.color: #1B1E26
-window.active.button.pressed.bg: flat solid border
-window.active.button.pressed.bg.color: #5A54D6
-window.active.button.unpressed.image.color: #EEF0F6
+window.inactive.title.bg.color: #202226
+window.inactive.label.bg: parentrelative
+window.inactive.label.text.color: #7B8089
+window.active.button.unpressed.bg: flat gradient vertical
+window.active.button.unpressed.bg.color: #454952
+window.active.button.unpressed.bg.colorTo: #2D3036
+window.active.button.pressed.bg: flat gradient vertical
+window.active.button.pressed.bg.color: #222428
+window.active.button.pressed.bg.colorTo: #33363D
+window.active.button.unpressed.image.color: #E0E3E8
 window.active.button.pressed.image.color: #FFFFFF
-window.inactive.button.unpressed.bg: flat solid border
-window.inactive.button.unpressed.bg.color: #292D37
-window.inactive.button.unpressed.image.color: #AAB0C0
+window.inactive.button.unpressed.bg: flat solid
+window.inactive.button.unpressed.bg.color: #202226
+window.inactive.button.unpressed.image.color: #60646D
 window.active.handle.bg: flat solid
 window.active.handle.bg.color: #282B30
 window.inactive.handle.bg: flat solid
@@ -33,18 +36,18 @@ window.active.grip.bg: flat solid
 window.active.grip.bg.color: #383C44
 window.inactive.grip.bg: flat solid
 window.inactive.grip.bg.color: #26282D
-menu.border.color: #07080C
+menu.border.color: #383B42
 menu.border.width: 1
-menu.title.bg: flat solid
-menu.title.bg.color: #323743
+menu.title.bg: flat gradient vertical
+menu.title.bg.color: #383C44
 menu.title.bg.colorTo: #282B30
-menu.title.text.color: #EEF0F6
+menu.title.text.color: #E8EAED
 menu.items.bg: flat solid
-menu.items.bg.color: #292D37
-menu.items.text.color: #EEF0F6
-menu.items.disabled.text.color: #8A91A3
+menu.items.bg.color: #1E2024
+menu.items.text.color: #E8EAED
+menu.items.disabled.text.color: #6E727A
 menu.items.active.bg: flat solid
-menu.items.active.bg.color: #5A54D6
+menu.items.active.bg.color: #8A92A0
 menu.items.active.text.color: #FFFFFF
 
 menu.overlap.x: 0
@@ -70,25 +73,3 @@ menu.window.active.button.pressed.bg.border: 1 1 1 1
 # No bottom handle strip: SLOPOS apps draw their own status bars, and
 # windows still resize from their edges and the window menu.
 window.handle.width: 0
-window.active.title.bg.interlace.color: #8D88FF
-window.active.label.bg.color: #323743
-window.inactive.label.bg.color: #292D37
-window.active.title.separator.color: #07080C
-window.inactive.title.separator.color: #07080C
-window.active.button.unpressed.bg.border.color: #EEF0F6
-window.active.button.hover.bg: flat solid border
-window.active.button.hover.bg.color: #434959
-window.active.button.hover.bg.border.color: #EEF0F6
-window.active.button.hover.image.color: #EEF0F6
-window.active.button.pressed.bg.border.color: #EEF0F6
-window.inactive.button.unpressed.bg.border.color: #AAB0C0
-
-# A button that does nothing here, such as Zoom on a fixed-size window.
-window.active.button.disabled.bg: flat solid border
-window.active.button.disabled.bg.color: #323743
-window.active.button.disabled.bg.border.color: #6D7382
-window.active.button.disabled.image.color: #6D7382
-window.inactive.button.disabled.bg: flat solid border
-window.inactive.button.disabled.bg.color: #323743
-window.inactive.button.disabled.bg.border.color: #6D7382
-window.inactive.button.disabled.image.color: #6D7382

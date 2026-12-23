@@ -8,7 +8,7 @@
 //! ```text
 //! # comment
 //! name = "Platinum"
-//! style = "classic"      # optional: "classic" (default), "modern" or "slopos"
+//! style = "classic"      # optional: "classic" (default) or "modern"
 //! surface = #dddddd      # #rrggbb, opaque
 //! scrim = #00000055      # #rrggbbaa
 //! ```
@@ -18,7 +18,7 @@
 //! silently fall back to another colour.
 
 use crate::foundation::color::Color;
-use crate::style::{ThemeStyle, CLASSIC, MODERN, SLOPOS};
+use crate::style::{ThemeStyle, CLASSIC, MODERN};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
@@ -147,7 +147,7 @@ pub enum ThemeError {
     DuplicateRole { line: usize, role: String },
     #[error("line {line}: the theme name must be a non-empty quoted string")]
     BadName { line: usize },
-    #[error("line {line}: unknown style `{value}` (use \"classic\", \"modern\" or \"slopos\")")]
+    #[error("line {line}: unknown style `{value}` (use \"classic\" or \"modern\")")]
     BadStyle { line: usize, value: String },
     #[error("theme has no `name = \"...\"` line")]
     MissingName,
@@ -223,7 +223,6 @@ pub fn parse_theme(text: &str) -> Result<Theme, ThemeError> {
             let chosen = match named {
                 "classic" => &CLASSIC,
                 "modern" => &MODERN,
-                "slopos" => &SLOPOS,
                 _ => {
                     return Err(ThemeError::BadStyle {
                         line,
@@ -295,8 +294,6 @@ const MODERN_DARK_DATASET: &str = include_str!("../themes/modern-dark.theme");
 const MODERN_MONOKAI_DATASET: &str = include_str!("../themes/modern-monokai.theme");
 const MODERN_HACKER_DATASET: &str = include_str!("../themes/modern-hacker.theme");
 const MODERN_HIGH_CONTRAST_DATASET: &str = include_str!("../themes/modern-high-contrast.theme");
-const DAY_DATASET: &str = include_str!("../themes/day.theme");
-const NIGHT_DATASET: &str = include_str!("../themes/night.theme");
 
 /// Every dataset compiled in, in the order `builtin_themes` lists them.
 const BUILTIN_DATASETS: &[&str] = &[
@@ -309,8 +306,6 @@ const BUILTIN_DATASETS: &[&str] = &[
     MODERN_MONOKAI_DATASET,
     MODERN_HACKER_DATASET,
     MODERN_HIGH_CONTRAST_DATASET,
-    DAY_DATASET,
-    NIGHT_DATASET,
 ];
 
 fn builtin_list() -> &'static [Theme] {
@@ -561,9 +556,7 @@ mod tests {
                 "Modern Dark",
                 "Modern Monokai",
                 "Modern Hacker",
-                "Modern High Contrast",
-                "Day",
-                "Night"
+                "Modern High Contrast"
             ]
         );
         let light = theme_by_name("Classic Light").unwrap().palette;
@@ -577,17 +570,6 @@ mod tests {
         assert!(dark.ink.red > dark.surface.red);
         assert!(contrast.ink.red > contrast.surface.red);
         assert!(light.ink.red < light.surface.red);
-    }
-
-    #[test]
-    fn day_and_night_differ_only_in_colour() {
-        let day = theme_by_name("Day").unwrap();
-        let night = theme_by_name("Night").unwrap();
-        assert_eq!(day.style, &SLOPOS);
-        assert_eq!(night.style, &SLOPOS, "switching never moves a control");
-        assert_ne!(day.palette, night.palette);
-        assert!(day.palette.ink.red < day.palette.surface.red);
-        assert!(night.palette.ink.red > night.palette.surface.red);
     }
 
     #[test]

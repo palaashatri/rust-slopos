@@ -487,9 +487,9 @@ fn appearances_are_complete_runtime_themes() {
     assert!(classic_rc.contains("slopos-openbox-classic"));
     assert!(dark_rc.contains("slopos-openbox-graphite"));
     assert!(oled_rc.contains("slopos-openbox-oled"));
-    // Day and Night lead the usage line; the full id list is checked against
-    // the appearance table in the test above.
-    assert!(switcher.contains("{day|night|classic|platinum|graphite|oled|"));
+    // The four original ids still lead the usage line; the full id list is
+    // checked against the appearance table in the test above.
+    assert!(switcher.contains("{classic|platinum|graphite|oled|"));
     assert!(switcher.contains("|custom|status}"));
     assert!(switcher.contains("gtk-theme-name = $gtk_theme"));
     assert!(switcher.contains("legacy_gtk2"));

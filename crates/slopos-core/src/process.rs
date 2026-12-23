@@ -577,7 +577,7 @@ mod tests {
                 .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
             set
         };
-        assert_eq!(theme(Some("Night")).as_deref(), Some("Night"));
+        assert_eq!(theme(Some("Classic Dark")).as_deref(), Some("Classic Dark"));
         assert_eq!(theme(None), None);
     }
 

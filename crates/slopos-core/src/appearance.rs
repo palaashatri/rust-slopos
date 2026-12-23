@@ -40,18 +40,6 @@ pub struct Appearance {
 /// reachable.
 pub const APPEARANCES: &[Appearance] = &[
     Appearance {
-        id: "day",
-        label: "Day",
-        theme: "Day",
-        base: "platinum",
-    },
-    Appearance {
-        id: "night",
-        label: "Night",
-        theme: "Night",
-        base: "graphite",
-    },
-    Appearance {
         id: "platinum",
         label: "Platinum",
         theme: "Platinum",
@@ -114,11 +102,12 @@ pub const APPEARANCES: &[Appearance] = &[
 ];
 
 /// The appearance of a session where nothing is saved.
-pub const DEFAULT_ID: &str = "day";
+pub const DEFAULT_ID: &str = "platinum";
 
-/// The ids a person is offered. The others stay in [`APPEARANCES`] so that a
-/// choice saved before Day and Night existed keeps working.
-pub const OFFERED_IDS: [&str; 3] = ["day", "night", "classic-high-contrast"];
+/// The ids a person is offered: the Mac OS 9 look, the plainer System 7 one, a
+/// dark one and high contrast. The others stay in [`APPEARANCES`] so that a
+/// choice saved earlier keeps working.
+pub const OFFERED_IDS: [&str; 4] = ["platinum", "classic", "graphite", "classic-high-contrast"];
 
 /// The appearance used when nothing is saved.
 pub fn default_appearance() -> &'static Appearance {
@@ -193,10 +182,10 @@ mod tests {
     }
 
     #[test]
-    fn pickers_offer_three_choices_and_an_older_saved_one_stays_visible() {
+    fn pickers_offer_four_choices_and_an_older_saved_one_stays_visible() {
         let ids = |current| offered(current).iter().map(|a| a.id).collect::<Vec<_>>();
-        assert_eq!(ids(None), ["day", "night", "classic-high-contrast"]);
-        assert_eq!(ids(Some("night")), ids(None), "listed once");
+        assert_eq!(ids(None), OFFERED_IDS);
+        assert_eq!(ids(Some("graphite")), ids(None), "listed once");
         assert_eq!(ids(Some("oled")).last(), Some(&"oled"));
         assert_eq!(ids(Some("nonsense")), ids(None));
         assert_eq!(default_appearance().id, DEFAULT_ID);

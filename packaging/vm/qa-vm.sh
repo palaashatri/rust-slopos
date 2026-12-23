@@ -36,8 +36,8 @@ for asset in \
   /usr/local/share/themes/slopos-gtk/gtk-3.0/gtk.css; do
   test -s "$asset" || fail "missing installed asset: $asset"
 done
-grep -Fqx day /usr/local/share/slopos-i/recovery/appearance ||
-  fail "installed recovery default does not reset to Day"
+grep -Fqx platinum /usr/local/share/slopos-i/recovery/appearance ||
+  fail "installed recovery default does not reset to Platinum"
 for obsolete_session in \
   /usr/share/wayland-sessions/slopos-i.desktop \
   /usr/local/share/wayland-sessions/slopos-i.desktop; do
@@ -332,7 +332,7 @@ test "$(pgrep -xc openbox)" -eq 1 || fail "installed recovery created duplicate 
 test "$(pgrep -xc slopos-topbar)" -eq 1 || fail "installed recovery created duplicate shells"
 grep -Fqx graphite "$recovery_backup/slopos-i/appearance" || fail "recovery did not preserve previous appearance"
 grep -Fqx preserve-installed-user-state "$recovery_backup/slopos-i/qa-user-marker" || fail "recovery did not preserve user config"
-grep -Fqx day "$HOME/.config/slopos-i/appearance" || fail "recovery did not stage the Day reset state"
+grep -Fqx platinum "$HOME/.config/slopos-i/appearance" || fail "recovery did not stage Platinum reset state"
 for _ in $(seq 1 80); do
   if xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null 2>&1; then
     break

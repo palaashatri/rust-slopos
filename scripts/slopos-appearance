@@ -3,12 +3,12 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: slopos-appearance {day|night|classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom|status}" >&2
+  echo "Usage: slopos-appearance {classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom|status}" >&2
 }
 
 mode="${1:-status}"
 case "$mode" in
-  day|night|classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom|status) ;;
+  classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom|status) ;;
   *) usage; exit 2 ;;
 esac
 
@@ -16,8 +16,8 @@ esac
 # window, GTK and root-colour set. The list and this table must match
 # slopos_core::appearance::APPEARANCES (a repository test checks the ids).
 case "$mode" in
-  day|modern-light) base=platinum ;;
-  night|modern-dark|modern-monokai) base=graphite ;;
+  modern-light) base=platinum ;;
+  modern-dark|modern-monokai) base=graphite ;;
   modern-hacker|modern-high-contrast|classic-high-contrast) base=oled ;;
   *) base="$mode" ;;
 esac
@@ -30,9 +30,9 @@ appearance_file="$slopos_config/appearance"
 if [[ "$mode" == "status" ]]; then
   if [[ -r "$appearance_file" ]]; then
     value="$(tr -d '[:space:]' < "$appearance_file")"
-    case "$value" in day|night|classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom) echo "$value"; exit 0 ;; esac
+    case "$value" in classic|platinum|graphite|oled|classic-high-contrast|modern-light|modern-dark|modern-monokai|modern-hacker|modern-high-contrast|custom) echo "$value"; exit 0 ;; esac
   fi
-  echo day
+  echo platinum
   exit 0
 fi
 
@@ -58,7 +58,7 @@ if [[ "$mode" == "custom" ]]; then
   css_name="custom-theme.css"
   rc_name="rc.xml"
   dark_pref=0
-  root_color="#3B5575"
+  root_color="#2B7798"
   if [[ -f "$slopos_config/root_color" ]]; then
     root_color="$(tr -d '\r\n' < "$slopos_config/root_color")"
   fi
@@ -73,7 +73,7 @@ elif [[ "$base" == "graphite" ]]; then
   css_name="gtk-graphite.css"
   rc_name="rc-graphite.xml"
   dark_pref=1
-  root_color="#1C2838"
+  root_color="#25272B"
 elif [[ "$base" == "classic" ]]; then
   gtk_theme="slopos-gtk-classic"
   css_name="gtk-classic.css"
@@ -85,7 +85,7 @@ else
   css_name="gtk.css"
   rc_name="rc.xml"
   dark_pref=0
-  root_color="#3B5575"
+  root_color="#2B7798"
 fi
 
 cat > "$gtk_config/settings.ini.tmp" <<EOF

@@ -136,7 +136,7 @@ jobs:
           for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor; do
             test -x "$root/usr/bin/$binary"
           done
-          grep -Fqx day "$root/usr/share/slopos-i/recovery/appearance"
+          grep -Fqx platinum "$root/usr/share/slopos-i/recovery/appearance"
           grep -Fq 'Exec=/usr/bin/start-slopos-i' "$root/usr/share/xsessions/slopos-i.desktop"
           echo 'ARCH_PACKAGE_QA_STATUS_0'
       - name: Upload Arch package evidence

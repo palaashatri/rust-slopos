@@ -54,9 +54,9 @@ impl Appearance {
 
     pub fn root_color(self) -> &'static str {
         match self {
-            Self::Platinum => "#3B5575",
+            Self::Platinum => "#2B7798",
             Self::Classic => "#808080",
-            Self::Graphite => "#1C2838",
+            Self::Graphite => "#25272B",
             Self::Oled => "#000000",
         }
     }

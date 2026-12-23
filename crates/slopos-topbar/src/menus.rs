@@ -271,7 +271,7 @@ mod tests {
             restart: true,
             ..Capabilities::default()
         };
-        let system = system_menu(&all, Some("platinum"));
+        let system = system_menu(&all, Some("oled"));
         assert!(system
             .items
             .iter()
@@ -282,8 +282,8 @@ mod tests {
                 .filter(|(_, c)| matches!(c, Some(Command::Appearance(_))))
                 .count()
         };
-        assert_eq!(appearances(&system), 4, "the older choice in use is kept");
-        assert_eq!(appearances(&system_menu(&all, Some("night"))), 3);
+        assert_eq!(appearances(&system), 5, "the older choice in use is kept");
+        assert_eq!(appearances(&system_menu(&all, Some("graphite"))), 4);
         assert!(system.items.iter().any(|(item, c)| {
             item.label == "Volume Mixer…" && item.enabled && *c == Some(Command::VolumeMixer)
         }));

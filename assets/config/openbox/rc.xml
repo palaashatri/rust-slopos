@@ -11,10 +11,10 @@
     <titleLayout>CLSMI</titleLayout>
     <keepBorder>yes</keepBorder>
     <animateIconify>no</animateIconify>
-    <font place="ActiveWindow"><name>Atkinson Hyperlegible</name><size>9</size><weight>Bold</weight></font>
-    <font place="InactiveWindow"><name>Atkinson Hyperlegible</name><size>9</size><weight>Normal</weight></font>
-    <font place="MenuHeader"><name>Atkinson Hyperlegible</name><size>9</size><weight>Bold</weight></font>
-    <font place="MenuItem"><name>Atkinson Hyperlegible</name><size>9</size><weight>Normal</weight></font>
+    <font place="ActiveWindow"><name>Liberation Sans</name><size>9</size><weight>Bold</weight></font>
+    <font place="InactiveWindow"><name>Liberation Sans</name><size>9</size><weight>Normal</weight></font>
+    <font place="MenuHeader"><name>Liberation Sans</name><size>9</size><weight>Bold</weight></font>
+    <font place="MenuItem"><name>Liberation Sans</name><size>9</size><weight>Normal</weight></font>
   </theme>
   <margins><top>26</top><bottom>0</bottom><left>0</left><right>0</right></margins>
   <desktops>

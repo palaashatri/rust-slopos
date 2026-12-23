@@ -206,11 +206,11 @@ xdotool key super+r
 expect_shaded yes "Super+R"
 xdotool key super+r
 expect_shaded no "a second Super+R"
-# The title bar's buttons are 20 px apart: Shade is the third from the right.
+# The title bar's buttons are 16 px apart: Shade is the third from the right.
 # xwininfo, because xdotool counts the frame twice in a framed window's position.
 read -r SHADE_X SHADE_Y < <(xwininfo -id "$CALC_WINDOW" | awk '
   /Absolute upper-left X/ { x = $4 } /Absolute upper-left Y/ { y = $4 } $1 == "Width:" { w = $2 }
-  END { print x + w - 54, y - 13 }')
+  END { print x + w - 42, y - 10 }')
 xdotool mousemove "$SHADE_X" "$SHADE_Y" click 1
 expect_shaded yes "a click on the Shade button"
 xdotool mousemove "$SHADE_X" "$SHADE_Y" click 1

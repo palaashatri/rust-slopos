@@ -120,7 +120,7 @@ cp -a assets/wallpapers/. "$ROOTFS/usr/local/share/slopos-i/wallpapers/"
 # Ship a deliberately bounded reset payload. Recovery returns the user to the
 # known-good Platinum configuration without copying unrelated system files.
 mkdir -p "$ROOTFS/usr/local/share/slopos-i/recovery"
-printf '%s\n' day >"$ROOTFS/usr/local/share/slopos-i/recovery/appearance"
+printf '%s\n' platinum >"$ROOTFS/usr/local/share/slopos-i/recovery/appearance"
 install -Dm644 assets/config/openbox/rc.xml \
   "$ROOTFS/usr/local/share/slopos-i/recovery/openbox/rc.xml"
 install -Dm644 assets/config/openbox/menu.xml \
