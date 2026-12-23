@@ -21,6 +21,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/qa/x11-lib.sh"
 mode="${1:-}"
 source_path="${2:-}"
 [[ "$mode" == --bin-dir || "$mode" == --deb ]] && [[ -n "$source_path" ]] || {
@@ -119,8 +120,8 @@ if [[ -n "${CALC_QA_BASELINE_BIN:-}" ]]; then
   for scale in $SCALES; do
     SLOPOS_SCALE="$scale" "$CALC_QA_BASELINE_BIN" --snapshot "$OUT/baseline-${scale}x.png"
     SLOPOS_SCALE="$scale" "$BIN_DIR/slopos-calculator" --snapshot "$OUT/current-${scale}x.png"
-    differing="$(compare -metric AE "$OUT/baseline-${scale}x.png" "$OUT/current-${scale}x.png" \
-      "$OUT/baseline-diff-${scale}x.png" 2>&1 >/dev/null || true)"
+    differing="$(ae_pixels "$OUT/baseline-${scale}x.png" "$OUT/current-${scale}x.png" \
+      "$OUT/baseline-diff-${scale}x.png" || echo "an unknown number of")"
     if [[ "$differing" == 0 ]]; then
       rm -f "$OUT/baseline-diff-${scale}x.png"
       echo "BASELINE ${scale}x: identical to $CALC_QA_BASELINE_BIN" | tee -a "$OUT/calculator-qa.log"

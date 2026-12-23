@@ -14,6 +14,7 @@
 # A real session with many applications installed is NOT covered. Needs Xvfb,
 # openbox, xdotool, dbus-run-session, ImageMagick (import, compare).
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: launcher-search.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -48,7 +49,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
 shot() { import -window root "$WORK/$1.png"; [ -n "$OUT" ] && cp "$WORK/$1.png" "$OUT/launcher-$1.png"; }
-differs() { local p; p=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*'); [ "${p:-0}" -gt 200 ]; }
+differs() { local p; p=$(ae_pixels "$1" "$2"); [ "${p:-0}" -gt 200 ]; }
 window_of() { xdotool search --onlyvisible --class "$1" 2>/dev/null | tail -n 1; }
 wait_window() { local w=""; for _ in $(seq 1 60); do w=$(window_of "$1"); [ -n "$w" ] && break; sleep 0.2; done; echo "$w"; }
 close_window() { local w; w=$(window_of "$1"); [ -n "$w" ] && { xdotool windowfocus "$w" 2>/dev/null; xdotool key alt+F4; sleep 1; }; }

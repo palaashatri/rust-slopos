@@ -12,6 +12,7 @@
 # provided, so live provider values are NOT covered.
 # Needs Xvfb, openbox, xdotool, ImageMagick (import, compare).
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: control-panels-journey.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -41,7 +42,7 @@ trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
 differs() {
   local pixels
-  pixels=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*')
+  pixels=$(ae_pixels "$1" "$2")
   [ "${pixels:-0}" -gt 100 ]
 }
 Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset >"$WORK/xvfb.log" 2>&1 &

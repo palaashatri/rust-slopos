@@ -31,7 +31,8 @@ cargo test --workspace --locked
 
 python3 -m venv .venv && .venv/bin/pip install -r qa/requirements-architecture.txt
 .venv/bin/python -m pytest -q scripts/test_check_architecture.py \
-  scripts/test_classic_source_mapping.py scripts/test_release_runner_inventory.py
+  scripts/test_classic_source_mapping.py scripts/test_release_runner_inventory.py \
+  scripts/test_qa_x11_lib.py
 python3 scripts/check-architecture.py          # apps/ must not depend on GTK
 python3 scripts/check-classic-source-mapping.py
 python3 scripts/check-release-runner-inventory.py

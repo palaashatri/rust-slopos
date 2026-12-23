@@ -16,6 +16,7 @@
 # brightness on-screen displays are NOT covered here.
 # Needs Xvfb, openbox, xdotool, gdbus, dbus-run-session, ImageMagick (import, convert, compare).
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: topbar-shell.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -48,9 +49,9 @@ trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
 # The top-right 640x330 of the screen holds the bar, popovers and toasts.
 shot() { import -window root "$WORK/full-$1.png"; convert "$WORK/full-$1.png" -crop 640x330+640+0 +repage "$WORK/$1.png"; [ -n "$OUT" ] && cp "$WORK/$1.png" "$OUT/topbar-$1.png"; }
-differs() { local p; p=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*'); [ "${p:-0}" -gt 200 ]; }
+differs() { local p; p=$(ae_pixels "$1" "$2"); [ "${p:-0}" -gt 200 ]; }
 # A missing or unreadable picture is a failure, not "no difference".
-same() { local p; p=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*'); [ -n "$p" ] && [ "$p" -lt 50 ]; }
+same() { local p; p=$(ae_pixels "$1" "$2"); [ -n "$p" ] && [ "$p" -lt 50 ]; }
 
 Xvfb "$DISPLAY" -screen 0 1280x800x24 -nolisten tcp -noreset >"$WORK/xvfb.log" 2>&1 &
 XVFB=$!

@@ -14,6 +14,7 @@
 # a stand-in gio, by scripts/qa/files-signin.sh.
 # Needs Xvfb, openbox, xdotool, ImageMagick (import, compare), gio.
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 
 if [ "$#" -lt 1 ]; then
   echo "usage: files-large-network.sh BIN_DIR [OUT_DIR]" >&2
@@ -52,7 +53,7 @@ check() { # check LABEL EXIT-STATUS
 }
 differs() { # differs A.png B.png -> success when the pictures differ
   local pixels
-  pixels=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*')
+  pixels=$(ae_pixels "$1" "$2")
   [ "${pixels:-0}" -gt 200 ]
 }
 

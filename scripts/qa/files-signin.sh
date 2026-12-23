@@ -13,6 +13,7 @@
 # Real SMB/SFTP servers are NOT covered; only the dialog flow, the prompt
 # answering and the listing do. Needs Xvfb, openbox, xdotool, ImageMagick.
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: files-signin.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -57,7 +58,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 check() { if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi; }
-differs() { local px; px=$(compare -metric AE "$1" "$2" null: 2>&1 | grep -o '^[0-9]*'); [ "${px:-0}" -gt 200 ]; }
+differs() { local px; px=$(ae_pixels "$1" "$2"); [ "${px:-0}" -gt 200 ]; }
 
 . "$(dirname "$0")/xvfb-lib.sh"
 start_xvfb "$WORK/xvfb.log" || exit 2
