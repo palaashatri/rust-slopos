@@ -11,7 +11,7 @@ depends=(
   pcmanfm xfce4-terminal mousepad ristretto zathura zathura-pdf-mupdf mpv galculator supertux
   networkmanager network-manager-applet pavucontrol pipewire pipewire-pulse wireplumber
   blueman upower xfce4-power-manager xfce4-settings lxappearance arandr xorg-xrandr xorg-xsetroot
-  xdotool wmctrl adwaita-icon-theme librsvg ttf-liberation ttf-dejavu inter-font ttf-jetbrains-mono feh
+  xdotool wmctrl adwaita-icon-theme librsvg ttf-liberation ttf-dejavu inter-font ttf-atkinson-hyperlegible ttf-jetbrains-mono feh
   udisks2 polkit xdg-desktop-portal ibus gvfs
 )
 makedepends=(cargo pkgconf rust git openssl gstreamer gst-plugins-base-libs pam clang)
@@ -109,7 +109,7 @@ package() {
   cp -a assets/wallpapers/. "$pkgdir/usr/share/slopos-i/wallpapers/"
 
   mkdir -p "$pkgdir/usr/share/slopos-i/recovery"
-  printf '%s\n' platinum >"$pkgdir/usr/share/slopos-i/recovery/appearance"
+  printf '%s\n' day >"$pkgdir/usr/share/slopos-i/recovery/appearance"
   install -Dm644 assets/config/openbox/rc.xml "$pkgdir/usr/share/slopos-i/recovery/openbox/rc.xml"
   install -Dm644 assets/config/openbox/menu.xml "$pkgdir/usr/share/slopos-i/recovery/openbox/menu.xml"
 

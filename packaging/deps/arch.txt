@@ -29,4 +29,5 @@ gst-plugins-good
 ttf-liberation
 ttf-dejavu
 inter-font
+ttf-atkinson-hyperlegible
 ttf-jetbrains-mono

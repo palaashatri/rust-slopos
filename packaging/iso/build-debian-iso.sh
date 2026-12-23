@@ -69,6 +69,7 @@ lxappearance
 arandr
 fonts-liberation
 fonts-dejavu-core
+fonts-atkinson-hyperlegible
 fonts-inter
 fonts-jetbrains-mono
 EOF

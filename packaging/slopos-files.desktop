@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=SLOPOS Files
-Comment=Browse files using the native SLOPOS UI toolkit
+Name=Files
+Comment=Find, open and organise your files
 Exec=slopos-files %f
 TryExec=slopos-files
 Icon=system-file-manager

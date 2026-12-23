@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=SLOPOS Media
+Name=Media
 Comment=Play videos and music
 Exec=slopos-media %f
 TryExec=slopos-media

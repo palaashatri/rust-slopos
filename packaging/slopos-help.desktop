@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Help
-Comment=Read the repository README and developer documentation, offline, with search
+Comment=Search and read the SLOPOS guides, offline
 Exec=slopos-help
 TryExec=slopos-help
 Icon=help-browser

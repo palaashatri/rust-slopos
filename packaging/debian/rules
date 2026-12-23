@@ -72,7 +72,7 @@ override_dh_auto_install:
 	mkdir -p debian/slopos-i/usr/share/slopos-i/wallpapers
 	cp -a assets/wallpapers/. debian/slopos-i/usr/share/slopos-i/wallpapers/
 	mkdir -p debian/slopos-i/usr/share/slopos-i/recovery
-	printf '%s\n' platinum > debian/slopos-i/usr/share/slopos-i/recovery/appearance
+	printf '%s\n' day > debian/slopos-i/usr/share/slopos-i/recovery/appearance
 	install -Dm644 assets/config/openbox/rc.xml debian/slopos-i/usr/share/slopos-i/recovery/openbox/rc.xml
 	install -Dm644 assets/config/openbox/menu.xml debian/slopos-i/usr/share/slopos-i/recovery/openbox/menu.xml
 	mkdir -p debian/slopos-i/usr/share/slopos-i/themes
