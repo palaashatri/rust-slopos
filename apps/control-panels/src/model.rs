@@ -30,27 +30,77 @@ impl Unavailable {
         }
     }
 
-    /// One sentence for the panel.
+    /// What is wrong, in one sentence a person can act on. The service's own
+    /// name and error go in [`Self::details`].
     pub fn message(&self, service: &str) -> String {
-        let reason = match self.availability {
-            Availability::Loading => return format!("Checking {service}…"),
-            Availability::MissingService => format!("{service} is not running on this computer"),
+        let (what, plural) = subject(service);
+        let (is_not, does) = if plural {
+            ("aren't", "have")
+        } else {
+            ("isn't", "has")
+        };
+        match self.availability {
+            Availability::Loading => format!("Checking {}…", lower_first(what)),
+            Availability::MissingService => {
+                format!("{what} {is_not} available: the service behind it isn't running.")
+            }
             Availability::UnsupportedHardware => {
-                "this computer has no supported hardware".to_owned()
+                "This computer doesn't have the hardware for this.".to_owned()
             }
             // Covers reads (a panel showing a file or socket) and changes.
-            Availability::PermissionDenied => "SLOPOS is not allowed to access this".to_owned(),
-            Availability::Disconnected => format!("the connection to {service} was lost"),
+            Availability::PermissionDenied => "SLOPOS isn't allowed to access this.".to_owned(),
+            Availability::Disconnected => format!("{what} {does} stopped responding."),
             Availability::Failed | Availability::Available => {
-                format!("{service} reported an error")
+                format!("{what} {is_not} working properly.")
             }
-        };
-        if self.detail.is_empty() {
-            format!("Unavailable: {reason}.")
-        } else {
-            format!("Unavailable: {reason} ({}).", self.detail)
         }
     }
+
+    /// The part for whoever fixes it: the service's name and what it reported.
+    /// `None` while loading, when nothing is wrong yet.
+    pub fn details(&self, service: &str) -> Option<String> {
+        match (self.availability, self.detail.is_empty()) {
+            (Availability::Loading, _) => None,
+            (_, true) => Some(format!("Details: {service}.")),
+            (_, false) => Some(format!("Details: {service}, {}.", self.detail)),
+        }
+    }
+
+    /// The panel's lines: the sentence, then the details.
+    pub fn lines(&self, service: &str) -> Vec<String> {
+        std::iter::once(self.message(service))
+            .chain(self.details(service))
+            .collect()
+    }
+}
+
+/// What a service means to a person, and whether that is a plural.
+fn subject(service: &str) -> (&str, bool) {
+    match service {
+        "NetworkManager" => ("Networking", false),
+        "the sound server" | "PipeWire" => ("Sound", false),
+        "BlueZ" => ("Bluetooth", false),
+        "the power service" => ("Battery and power information", false),
+        "systemd-timedated" => ("Date and time settings", true),
+        "CUPS" => ("Printing", false),
+        "the display service" => ("Display settings", true),
+        "the backlight service" => ("Brightness control", false),
+        "the X server's input settings" => ("Keyboard and mouse settings", true),
+        "the Dock settings" => ("Dock settings", true),
+        other => (other, false),
+    }
+}
+
+/// "Networking" inside a sentence, but "Bluetooth" keeps its capital.
+fn lower_first(text: &str) -> String {
+    if text == "Bluetooth" {
+        return text.to_owned();
+    }
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_lowercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// A provider's latest state.
@@ -603,16 +653,22 @@ mod tests {
         );
         assert_eq!(
             missing.message("NetworkManager"),
-            "Unavailable: NetworkManager is not running on this computer (org.freedesktop.NetworkManager)."
+            "Networking isn't available: the service behind it isn't running."
         );
         assert_eq!(
-            loading::<()>().unwrap_err().message("PipeWire"),
-            "Checking PipeWire…"
+            missing.details("NetworkManager").as_deref(),
+            Some("Details: NetworkManager, org.freedesktop.NetworkManager.")
         );
+        assert_eq!(missing.lines("NetworkManager").len(), 2);
+        assert_eq!(
+            loading::<()>().unwrap_err().message("PipeWire"),
+            "Checking sound…"
+        );
+        assert_eq!(loading::<()>().unwrap_err().lines("PipeWire").len(), 1);
         let denied = Unavailable::new(Availability::PermissionDenied, "");
         assert_eq!(
             denied.message("BlueZ"),
-            "Unavailable: SLOPOS is not allowed to access this."
+            "SLOPOS isn't allowed to access this."
         );
     }
 
@@ -662,7 +718,7 @@ mod tests {
         // A missing CUPS says so in the panel's own words.
         assert_eq!(
             Unavailable::new(Availability::MissingService, "").message("CUPS"),
-            "Unavailable: CUPS is not running on this computer."
+            "Printing isn't available: the service behind it isn't running."
         );
     }
 
@@ -672,14 +728,14 @@ mod tests {
         let refused = Unavailable::new(Availability::PermissionDenied, "");
         assert_eq!(
             refused.message("CUPS"),
-            "Unavailable: SLOPOS is not allowed to access this."
+            "SLOPOS isn't allowed to access this."
         );
         assert!(!refused.message("the Dock settings").contains("change"));
         let blocked = Unavailable::new(
             Availability::PermissionDenied,
             "the socket refuses this user",
         );
-        assert!(blocked.message("CUPS").contains("not allowed to access"));
+        assert!(blocked.message("CUPS").contains("isn't allowed to access"));
         assert!(!blocked.message("CUPS").contains("change"));
     }
 

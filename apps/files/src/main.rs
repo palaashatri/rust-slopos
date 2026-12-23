@@ -302,8 +302,10 @@ fn places(
                 });
             }
         }
+        // Nothing plugged in: nothing to show.
+        _ if removable.is_some() || devices.is_some() => {}
         _ => places.push(Place {
-            name: "Removable: unavailable".into(),
+            name: "Can't read drives".into(),
             icon: "drive-removable-media",
             path: None,
             unavailable: true,
@@ -604,6 +606,13 @@ impl FilesApp {
         let mut toolbar_button = |id, label, icon: &str| {
             let mut button = button(id, label);
             button.icon = icon_lookup.load(icon, 16, scale);
+            // The arrows are drawn in one dark colour: take the theme's ink so
+            // they show on dark buttons. Home is a coloured picture.
+            if icon != "go-home" {
+                button.icon = button
+                    .icon
+                    .and_then(|image| image.tinted(slopos_ui::theme::palette().ink).ok());
+            }
             button
         };
         let back = toolbar_button(BACK_ID, "Back", "go-previous");
@@ -3169,12 +3178,8 @@ mod tests {
             .position(|place| place.name == "Trash")
             .unwrap();
         assert_eq!(app.sidebar.selection(), vec![trash], "Trash is highlighted");
-        let unavailable = app
-            .places
-            .iter()
-            .position(|place| place.unavailable)
-            .unwrap();
-        assert!(!app.sidebar.selection().contains(&unavailable));
+        let unavailable = app.places.iter().position(|place| place.unavailable);
+        assert!(unavailable.is_none_or(|row| !app.sidebar.selection().contains(&row)));
     }
 
     #[test]
@@ -3567,13 +3572,19 @@ mod tests {
     }
 
     #[test]
-    fn removable_volumes_are_listed_or_shown_as_unavailable() {
+    fn removable_volumes_are_listed_and_only_a_failure_to_read_them_is_mentioned() {
         let none = places(None, None, None);
         let row = none.iter().find(|place| place.unavailable).unwrap();
-        assert_eq!(row.name, "Removable: unavailable");
+        assert_eq!(row.name, "Can't read drives");
         assert!(row.path.is_none());
         let empty = places(None, Some(&[]), None);
-        assert!(empty.iter().any(|place| place.unavailable));
+        assert!(
+            !empty.iter().any(|place| place.unavailable),
+            "no drives, no row"
+        );
+        assert!(!places(None, None, Some(&[]))
+            .iter()
+            .any(|place| place.unavailable));
         let volume = volumes::Volume {
             mount: PathBuf::from("/media/alice/USB"),
             label: "USB".into(),
@@ -4071,7 +4082,7 @@ mod tests {
                 "Documents",
                 "Pictures",
                 "Computer",
-                "Removable: unavailable",
+                "Can't read drives",
                 "Trash"
             ]
         );
