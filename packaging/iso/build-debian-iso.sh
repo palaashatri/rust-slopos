@@ -69,7 +69,6 @@ lxappearance
 arandr
 fonts-liberation
 fonts-dejavu-core
-fonts-atkinson-hyperlegible
 fonts-inter
 fonts-jetbrains-mono
 EOF
@@ -104,9 +103,11 @@ install -Dm644 "$ROOT/assets/config/openbox/rc-classic.xml" "config/includes.chr
 install -Dm644 "$ROOT/assets/config/openbox/rc-graphite.xml" "config/includes.chroot/usr/share/slopos-i/openbox/rc-graphite.xml"
 install -Dm644 "$ROOT/assets/config/openbox/menu.xml" "config/includes.chroot/usr/share/slopos-i/openbox/menu.xml"
 
-install -Dm644 "$ROOT/themes/slopos-openbox/openbox-3/themerc" "config/includes.chroot/usr/share/themes/slopos-openbox/openbox-3/themerc"
-install -Dm644 "$ROOT/themes/slopos-openbox-classic/openbox-3/themerc" "config/includes.chroot/usr/share/themes/slopos-openbox-classic/openbox-3/themerc"
-install -Dm644 "$ROOT/themes/slopos-openbox-graphite/openbox-3/themerc" "config/includes.chroot/usr/share/themes/slopos-openbox-graphite/openbox-3/themerc"
+# Whole directories: the title-bar buttons are bitmaps next to themerc.
+for ob_theme in slopos-openbox slopos-openbox-classic slopos-openbox-graphite; do
+  mkdir -p "config/includes.chroot/usr/share/themes/$ob_theme/openbox-3"
+  cp "$ROOT/themes/$ob_theme/openbox-3/"* "config/includes.chroot/usr/share/themes/$ob_theme/openbox-3/"
+done
 
 install -Dm644 "$ROOT/assets/config/gtk-3.0/gtk.css" "config/includes.chroot/usr/share/themes/slopos-gtk/gtk-3.0/gtk.css"
 install -Dm644 "$ROOT/assets/config/gtk-3.0/gtk-classic.css" "config/includes.chroot/usr/share/themes/slopos-gtk-classic/gtk-3.0/gtk.css"

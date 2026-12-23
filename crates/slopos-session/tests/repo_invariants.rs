@@ -809,3 +809,48 @@ fn session_shares_one_dbus_session_bus_for_global_menus() {
     assert!(start.contains("exec dbus-run-session -- \"$0\" \"$@\""));
     assert!(deps.lines().any(|line| line == "dbus-user-session"));
 }
+
+#[test]
+fn every_openbox_configuration_can_roll_a_window_up() {
+    for name in ["rc.xml", "rc-classic.xml", "rc-graphite.xml", "rc-oled.xml"] {
+        let text = fs::read_to_string(root().join("assets/config/openbox").join(name)).unwrap();
+        assert!(
+            text.contains("<keybind key=\"W-r\"><action name=\"ToggleShade\"/></keybind>"),
+            "{name}: Super+R"
+        );
+        assert!(
+            text.contains("<titleLayout>CLSMI</titleLayout>")
+                && text.contains("<context name=\"Shade\">"),
+            "{name}: the Shade button"
+        );
+    }
+}
+
+/// Recovery stages the default appearance, and the package checks look for it.
+#[test]
+fn packages_and_their_checks_agree_on_the_recovery_appearance() {
+    let id = slopos_core::appearance::DEFAULT_ID;
+    for (path, line) in [
+        ("packaging/debian/rules", format!("printf '%s\\n' {id} >")),
+        ("packaging/arch/PKGBUILD", format!("printf '%s\\n' {id} >")),
+        (
+            ".github/workflows/debian-package.yml",
+            format!("grep -Fqx {id} "),
+        ),
+        (
+            ".github/workflows/arch-package.yml",
+            format!("grep -Fqx {id} "),
+        ),
+        (
+            "scripts/run-debian-package-qa.sh",
+            format!("grep -Fqx {id} "),
+        ),
+    ] {
+        let text = fs::read_to_string(root().join(path)).unwrap();
+        assert!(
+            text.lines()
+                .any(|l| l.contains(&line) && l.contains("recovery/appearance")),
+            "{path} does not use {id}"
+        );
+    }
+}

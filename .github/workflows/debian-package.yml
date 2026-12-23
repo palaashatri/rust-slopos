@@ -126,7 +126,7 @@ jobs:
           for binary in slopos-session slopos-topbar slopos-desktop slopos-dock slopos-calculator slopos-control-panels slopos-files start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor; do
             test -x "$root/usr/bin/$binary"
           done
-          grep -Fqx platinum "$root/usr/share/slopos-i/recovery/appearance"
+          grep -Fqx day "$root/usr/share/slopos-i/recovery/appearance"
           grep -Fq 'Exec=/usr/bin/start-slopos-i' "$root/usr/share/xsessions/slopos-i.desktop"
           grep -Fq 'Type=Application' "$root/usr/share/xsessions/slopos-i.desktop"
           echo 'DEBIAN_PACKAGE_QA_STATUS_0'

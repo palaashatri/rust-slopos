@@ -125,8 +125,11 @@ install -Dm644 "$ROOT/assets/config/openbox/rc.xml" "chroot/usr/share/slopos-i/o
 install -Dm644 "$ROOT/assets/config/openbox/rc-graphite.xml" "chroot/usr/share/slopos-i/openbox/rc-graphite.xml"
 install -Dm644 "$ROOT/assets/config/openbox/menu.xml" "chroot/usr/share/slopos-i/openbox/menu.xml"
 
-install -Dm644 "$ROOT/themes/slopos-openbox/openbox-3/themerc" "chroot/usr/share/themes/slopos-openbox/openbox-3/themerc"
-install -Dm644 "$ROOT/themes/slopos-openbox-graphite/openbox-3/themerc" "chroot/usr/share/themes/slopos-openbox-graphite/openbox-3/themerc"
+# Whole directories: the title-bar buttons are bitmaps next to themerc.
+for ob_theme in slopos-openbox slopos-openbox-graphite; do
+  mkdir -p "chroot/usr/share/themes/$ob_theme/openbox-3"
+  cp "$ROOT/themes/$ob_theme/openbox-3/"* "chroot/usr/share/themes/$ob_theme/openbox-3/"
+done
 install -Dm644 "$ROOT/assets/config/gtk-3.0/gtk.css" "chroot/usr/share/themes/slopos-gtk/gtk-3.0/gtk.css"
 install -Dm644 "$ROOT/assets/config/gtk-3.0/gtk-graphite.css" "chroot/usr/share/themes/slopos-gtk-graphite/gtk-3.0/gtk.css"
 
