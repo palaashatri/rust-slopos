@@ -1,6 +1,8 @@
-"""Tests for scripts/qa/x11-lib.sh, with stand-ins for compare and xmodmap."""
+"""Tests for scripts/qa/x11-lib.sh, with stand-ins for compare and xmodmap,
+and rules every QA script keeps."""
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -57,5 +59,40 @@ def test_no_script_reads_compare_output_by_itself():
         str(path.relative_to(SCRIPTS))
         for path in SCRIPTS.rglob("*.sh")
         if path != LIB and "compare -metric" in path.read_text()
+    ]
+    assert offenders == []
+
+
+# `check "... $(cmd)" $?` gives check the status of cmd, not of the line before,
+# so it passes whatever happened. `$((...))` is arithmetic and leaves $? alone.
+LOST_STATUS = re.compile(r'\bcheck\s+".*\$\((?!\().*"[ \t]+"?\$\?"?[ \t]*(#.*)?$', re.MULTILINE)
+
+
+def lost_statuses(script: str) -> list[str]:
+    joined = script.replace("\\\n", " ")
+    return [match.group(0) for match in LOST_STATUS.finditer(joined)]
+
+
+@pytest.mark.parametrize(
+    "script, lost",
+    [
+        ('check "it says why: $(head -n 1 "$log")" $?', 1),
+        ('[ -n "$x" ]; check "it says $(cat f)" "$?"  # why', 1),
+        ('check "it says $(cat f)" \\\n  $?', 1),
+        ('check "it says $(cat f)" "$rc"', 0),
+        ('check "it exits 3 (status $status)" $?', 0),
+        ('check "waited $((B - A)) s" $?', 0),
+        ('check "it says $(cat f)" \\\n  "$(grep -q x f; echo $?)"', 0),
+    ],
+)
+def test_a_lost_status_is_recognised(script, lost):
+    assert len(lost_statuses(script)) == lost
+
+
+def test_no_check_takes_a_status_its_own_message_replaces():
+    offenders = [
+        f"{path.relative_to(SCRIPTS)}: {line}"
+        for path in sorted(SCRIPTS.rglob("*.sh"))
+        for line in lost_statuses(path.read_text())
     ]
     assert offenders == []

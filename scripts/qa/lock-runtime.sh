@@ -80,7 +80,8 @@ status=$?
 [ "$status" -eq 3 ]
 check "with no PAM service installed the lock refuses and exits 3 (status $status)" $?
 grep -q "not locking" "$WORK/nopam.out"
-check "it says why: $(head -n 1 "$WORK/nopam.out")" $?
+rc=$?
+check "it says why: $(head -n 1 "$WORK/nopam.out")" "$rc"
 
 # 2. With the service installed, the lock takes a password.
 install -m 644 "$PAMSRC" "$PAMFILE"
