@@ -9,14 +9,14 @@ anti-pattern 19).
 
 Taken with `scripts/capture-p1-screenshots.sh .work/p1/target/release`
 (release build of this branch): Xvfb 1280×800, Openbox with the SLOPOS
-Platinum theme, `slopos-desktop`, `slopos-shell` (then `slopos-topbar` and `slopos-dock`), the bundled
+Platinum theme, `slopos-shell` (then `slopos-desktop`, `slopos-topbar` and `slopos-dock`), the bundled
 SLOPOS-Platinum icon theme and wallpapers, and a throwaway home folder. The
 container has no NetworkManager, sound server or BlueZ, so status items and
 panels honestly show those as unavailable.
 
 | File | What it shows |
 |---|---|
-| `desktop.png` | The desktop: the picture painted by `slopos-session --paint-desktop`, `slopos-desktop`'s icons (Home, a Projects folder and Welcome.txt from `~/Desktop`, Trash), the top bar's desktop menus, the Dock with Files, Calculator, Media, Software and Control Panels. |
+| `desktop.png` | The desktop: the picture painted by `slopos-session --paint-desktop`, the desktop's icons (Home, a Projects folder and Welcome.txt from `~/Desktop`, Trash), the top bar's desktop menus, the Dock with Files, Calculator, Media, Software and Control Panels. |
 | `desktop-context-menu.png` | Right-click on the desktop: New Folder, Change Desktop Picture…, Open Desktop in Files. |
 | `desktop-icons-menu.png`, `session-desktop.png` | Earlier development captures of the desktop window (a selected folder and the context menu; the full smoke session). |
 | `files.png` | Files: Places sidebar, theme icons, icon toolbar; its File/Edit/View/Go menus are in the top bar, not the window. |

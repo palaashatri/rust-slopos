@@ -9,7 +9,6 @@ members = [
     "tools/slopos-ui-gallery",
     "crates/slopos-session",
     "crates/slopos-shell",
-    "crates/slopos-desktop",
     "crates/slopos-mixer",
     "crates/slopos-portal",
     "apps/calculator",

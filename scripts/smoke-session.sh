@@ -57,7 +57,7 @@ fail() {
 # Session processes that belong to our display.
 session_pids() {
   local name pid
-  for name in slopos-session slopos-shell slopos-desktop openbox; do
+  for name in slopos-session slopos-shell openbox; do
     for pid in $(pgrep -x "$name" 2>/dev/null || true); do
       if { tr '\0' '\n' < "/proc/$pid/environ"; } 2>/dev/null | grep -qx "DISPLAY=$DISPLAY"; then
         echo "$pid"
@@ -111,13 +111,11 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 xdotool search --name '^SLOPOS Dock$' >/dev/null 2>&1 || fail "the Dock never appeared"
-if [ -x "$BIN_DIR/slopos-desktop" ]; then
-  for _ in $(seq 1 50); do
-    xdotool search --class '^slopos-desktop$' >/dev/null 2>&1 && break
-    sleep 0.2
-  done
-  xdotool search --class '^slopos-desktop$' >/dev/null 2>&1 || fail "the desktop never appeared"
-fi
+for _ in $(seq 1 50); do
+  xdotool search --class '^slopos-desktop$' >/dev/null 2>&1 && break
+  sleep 0.2
+done
+xdotool search --class '^slopos-desktop$' >/dev/null 2>&1 || fail "the desktop never appeared"
 sleep 1
 shoot_painted desktop
 echo "smoke: menu bar and Dock are up"
@@ -218,9 +216,10 @@ xdotool mousemove "$SHADE_X" "$SHADE_Y" click 1
 expect_shaded no "a second click on the Shade button"
 echo "smoke: a window rolls up and back with Super+R and the Shade button"
 
-# The menu bar and the Dock are one program. Cutting the Dock's X connection
-# must bring back the Dock alone, knowing the open windows; the menu bar and
-# the program stay. Restarting the program must bring back both.
+# The menu bar, the Dock and the desktop are one program. Cutting the X
+# connection of the Dock or the desktop must bring back that one alone (the Dock
+# knowing the open windows); the menu bar and the program stay. Restarting the
+# program must bring back all three.
 surface() { xdotool search --name "^SLOPOS $1\$" 2>/dev/null | head -1 || true; }
 shell_pid() {
   local pid
@@ -250,6 +249,30 @@ owned_by Dock "$SHELL_PID" || fail "the Dock did not come back after it was cut 
 sleep 1
 NEW_WIDTH="$(xdotool getwindowgeometry "$(surface Dock)" | sed -n 's/.*Geometry: \([0-9]*\)x.*/\1/p')"
 [ "$NEW_WIDTH" = "$DOCK_WIDTH" ] || fail "the new Dock lost the open windows' tiles ($DOCK_WIDTH -> $NEW_WIDTH)"
+# The desktop recovers the same way, and leaves none of its watchers behind.
+desktop_window() { xdotool search --class '^slopos-desktop$' 2>/dev/null | head -1 || true; }
+desktop_owned_by() { # process id
+  for _ in $(seq 1 50); do
+    [ "$(xdotool getwindowpid "$(desktop_window)" 2>/dev/null)" = "$1" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+watchers() { cat /proc/"$SHELL_PID"/task/*/comm 2>/dev/null | grep '^desktop-' | sort | tr '\n' ' '; }
+desktop_endings() { grep -c 'the desktop .*; starting it again' "$OUT/session.log" || true; }
+desktop_owned_by "$SHELL_PID" || fail "the desktop is not part of the shell"
+WATCHERS="$(watchers)"
+[ "$WATCHERS" = "desktop-items desktop-root desktop-trash " ] || fail "unexpected desktop watchers: $WATCHERS"
+DOCK_WINDOW="$(surface Dock)" ENDINGS="$(desktop_endings)"
+xdotool windowkill "$(desktop_window)"
+for _ in $(seq 1 50); do [ "$(desktop_endings)" -gt "$ENDINGS" ] && break; sleep 0.1; done
+[ "$(desktop_endings)" -gt "$ENDINGS" ] || fail "the shell did not notice that the desktop was cut off"
+desktop_owned_by "$SHELL_PID" || fail "the desktop did not come back after it was cut off"
+[ "$(shell_pid)" = "$SHELL_PID" ] || fail "losing the desktop restarted the whole shell"
+[ "$(surface 'Top Bar')" = "$BAR_WINDOW" ] || fail "losing the desktop took the menu bar with it"
+[ "$(surface Dock)" = "$DOCK_WINDOW" ] || fail "losing the desktop took the Dock with it"
+sleep 1
+[ "$(watchers)" = "$WATCHERS" ] || fail "the old desktop's watchers are still running: $(watchers)"
 kill -TERM "$SHELL_PID"
 for _ in $(seq 1 50); do
   NEW_SHELL="$(shell_pid)"
@@ -259,8 +282,9 @@ done
 [ "$(echo "$NEW_SHELL" | wc -w)" -eq 1 ] && [ "$NEW_SHELL" != "$SHELL_PID" ] || fail "the shell did not start again"
 owned_by 'Top Bar' "$NEW_SHELL" || fail "the menu bar did not come back with a new shell"
 owned_by Dock "$NEW_SHELL" || fail "the Dock did not come back with a new shell"
+desktop_owned_by "$NEW_SHELL" || fail "the desktop did not come back with a new shell"
 sleep 1
-echo "smoke: the Dock recovers on its own, and a new shell brings back both"
+echo "smoke: the Dock and the desktop each recover on their own, and a new shell brings back all three"
 xdotool windowclose "$CALC_WINDOW"
 for _ in $(seq 1 25); do kill -0 "$CALC_PID" 2>/dev/null || break; sleep 0.2; done
 if kill -0 "$CALC_PID" 2>/dev/null; then

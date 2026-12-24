@@ -3,8 +3,8 @@
 #
 #   scripts/qa/desktop-ops.sh BIN_DIR [OUT_DIR]
 #
-# Runs slopos-desktop on Xvfb + Openbox with two files in ~/Desktop and checks
-# on disk, as a person would:
+# Runs slopos-shell (menu bar and desktop, the Dock left out) on Xvfb + Openbox
+# with two files in ~/Desktop and checks on disk, as a person would:
 #   - F2 renames a file; renaming onto an existing name shows an error and
 #     replaces nothing;
 #   - Delete moves a file to the Trash (~/.local/share/Trash/files);
@@ -21,7 +21,7 @@ OUT="${2:-}"
 if [ -z "${SLOPOS_DESKTOP_RUNTIME_IN_BUS:-}" ]; then
   exec env SLOPOS_DESKTOP_RUNTIME_IN_BUS=1 dbus-run-session -- "$0" "$BIN_DIR" "$OUT"
 fi
-BIN="$BIN_DIR/slopos-desktop"
+BIN="$BIN_DIR/slopos-shell"
 [ -x "$BIN" ] || { echo "desktop-ops: $BIN is not built" >&2; exit 2; }
 for tool in Xvfb openbox xdotool xmodmap import; do
   command -v "$tool" >/dev/null || { echo "desktop-ops: $tool is required" >&2; exit 2; }
@@ -58,7 +58,7 @@ sleep 1
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
-"$BIN" >"$WORK/app.log" 2>&1 &
+SLOPOS_NO_DOCK=1 "$BIN" >"$WORK/app.log" 2>&1 &
 APP=$!
 sleep 3
 shot start

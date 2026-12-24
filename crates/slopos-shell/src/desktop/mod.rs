@@ -1,6 +1,6 @@
-//! SLOPOS desktop: the full-screen window under every other window that
-//! shows the desktop picture and icons for Home, mounted volumes, the
-//! items in `~/Desktop` and the Trash.
+//! The desktop: the full-screen window under every other window that shows
+//! the desktop picture and icons for Home, mounted volumes, the items in
+//! `~/Desktop` and the Trash.
 //!
 //! Click selects (Ctrl adds), dragging moves an icon to another cell and
 //! remembers it, double-click or Return opens, arrows move the selection,
@@ -15,7 +15,7 @@ mod watch;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use model::{Direction, Grid, Item, Kind};
 use slopos_core::process::{launch, launch_in_terminal};
@@ -27,12 +27,16 @@ use slopos_ui::event::{AccessibilityRequest, DropAction, Event, Key, PointerButt
 use slopos_ui::foundation::color::Color;
 use slopos_ui::foundation::geometry::Rect;
 use slopos_ui::image::Image;
-use slopos_ui::platform::{self, App, Control, Proxy, WindowKind, WindowOptions};
+use slopos_ui::platform::{self, App, Control, WindowKind, WindowOptions};
 use slopos_ui::render::{RasterSurface, RenderError};
 use slopos_ui::text::{measure, Font};
 use slopos_ui::theme::palette;
 use watch::Change;
 
+use crate::wake::WakeSlot;
+
+/// The window's class, kept from when the desktop was a program of its own.
+const APP_ID: &str = "slopos-desktop";
 const LIST_ID: u64 = 2;
 const MENU_ID: u64 = 3;
 /// The desktop's dialogs. Their own node ids are this, +1 and +10 and up,
@@ -853,8 +857,6 @@ fn data_home(home: &Path) -> PathBuf {
         .unwrap_or_else(|| home.join(".local/share"))
 }
 
-type WakeSlot = Arc<Mutex<Option<Proxy>>>;
-
 /// Start the application a `.desktop` file on the desktop describes.
 /// The command line a launcher starts, and whether it wants a terminal.
 fn launcher_command(path: &Path) -> Result<(Vec<String>, bool), String> {
@@ -882,63 +884,41 @@ fn start_launcher(path: &Path) -> Result<(), String> {
     launch(program, &args).map(|_| ())
 }
 
-fn main() {
-    if std::env::var_os("RUST_LOG").is_some() {
-        let _ = env_logger::try_init();
-    }
+/// Show the desktop until its window ends.
+pub fn run() -> Result<(), String> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/"));
     let config = slopos_core::wallpaper::config_dir();
-    let slot: WakeSlot = Arc::new(Mutex::new(None));
+    let slot = WakeSlot::default();
     let wake_slot = slot.clone();
-    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        if let Ok(guard) = wake_slot.lock() {
-            if let Some(proxy) = guard.as_ref() {
-                proxy.wake();
-            }
-        }
-    });
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_slot.wake());
     let (sender, receiver) = mpsc::channel();
+    // Held until the window ends, however it ends.
+    let (_stop, stopped) = watch::stop_channel().map_err(|error| error.to_string())?;
     let app = Desktop::new(home, config, Some(receiver));
     watch::watch_items(
         app.folder.clone(),
         app.trash.clone(),
         sender.clone(),
         wake.clone(),
+        stopped.clone(),
     );
-    if watch::watch_root(sender, wake).is_none() {
+    if watch::watch_root(sender, wake, stopped).is_none() {
         log::warn!("desktop: can't follow the screen size or desktop picture");
     }
-    let (width, height) = x11rb::connect(None)
-        .ok()
-        .map(|(conn, screen)| {
-            let root = &x11rb::connection::Connection::setup(&conn).roots[screen];
-            (
-                u32::from(root.width_in_pixels),
-                u32::from(root.height_in_pixels),
-            )
-        })
-        .unwrap_or((1024, 768));
-    let scale = platform::scale_from_environment();
+    let screen = platform::x11::screen_size().map_err(|error| error.to_string())?;
+    let factor = platform::scale_from_environment().factor();
     let mut options = WindowOptions::new(
         "Desktop",
-        "slopos-desktop",
-        (width / scale.factor()).max(1),
-        (height / scale.factor()).max(1),
+        APP_ID,
+        (screen.0 / factor).max(1),
+        (screen.1 / factor).max(1),
     );
     options.kind = WindowKind::Desktop;
     options.resizable = false;
     options.position = Some((0, 0));
-    if let Err(error) = platform::run(options, app, move |proxy| {
-        if let Ok(mut guard) = slot.lock() {
-            *guard = Some(proxy.clone());
-        }
-        proxy.wake();
-    }) {
-        eprintln!("slopos-desktop: {error}");
-        std::process::exit(1);
-    }
+    platform::run(options, app, |proxy| slot.fill(proxy)).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

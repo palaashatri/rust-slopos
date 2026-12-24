@@ -102,10 +102,6 @@ fn main() -> ExitCode {
     let mut agents = Child::new("session agents", Policy::Optional, spawn_session_agents);
     // Give Openbox a moment to own the screen before the shell maps its bar.
     thread::sleep(Duration::from_millis(150));
-    // The desktop icons sit on the root picture the session painted above.
-    let mut desktop = env::var_os("SLOPOS_NO_DESKTOP")
-        .is_none()
-        .then(|| Child::new("SLOPOS desktop", Policy::Optional, spawn_desktop));
     let mut shell = Child::new("SLOPOS shell", Policy::Important, spawn_shell);
     // Locks the screen on idle, before suspend and on logind requests.
     let mut lock_watch = Child::new("SLOPOS lock watcher", Policy::Optional, spawn_lock_watcher);
@@ -120,7 +116,6 @@ fn main() -> ExitCode {
             agents.next_wakeup(),
             shell.next_wakeup(),
             lock_watch.next_wakeup(),
-            desktop.as_ref().and_then(Child::next_wakeup),
         ]
         .into_iter()
         .flatten()
@@ -152,16 +147,10 @@ fn main() -> ExitCode {
         if let Err(error) = lock_watch.supervise() {
             log::warn!("{error}; the screen will not lock on its own");
         }
-        if let Some(Err(error)) = desktop.as_mut().map(Child::supervise) {
-            log::warn!("{error}; the desktop picture stays, without icons");
-        }
     }
 
     log::info!("Stopping SLOPOS-I session");
     lock_watch.stop();
-    if let Some(desktop) = desktop.as_mut() {
-        desktop.stop();
-    }
     shell.stop();
     agents.stop();
     polkit.stop();
@@ -222,13 +211,10 @@ fn restore_settings() {
     }
 }
 
-/// The menu bar and the Dock. `SLOPOS_NO_DOCK` leaves the Dock out.
+/// The menu bar, the Dock and the desktop. `SLOPOS_NO_DOCK` and
+/// `SLOPOS_NO_DESKTOP` leave the last two out.
 fn spawn_shell() -> Option<std::process::Child> {
     spawn_component("slopos-shell")
-}
-
-fn spawn_desktop() -> Option<std::process::Child> {
-    spawn_component("slopos-desktop")
 }
 
 /// `slopos-lock --watch`, from the copy next to this binary.

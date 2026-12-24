@@ -136,6 +136,23 @@ fn shipping_sources_do_not_reintroduce_wayland_or_vision() {
     }
 }
 
+// ----- the shell's desktop ----------------------------------------------------
+
+#[test]
+fn the_desktop_is_a_surface_of_the_shell_and_can_still_be_left_out() {
+    let session = read("crates/slopos-session/src/main.rs");
+    assert!(
+        !session.contains("spawn_component(\"slopos-desktop\")"),
+        "the session must not start a second desktop"
+    );
+    let shell = read("crates/slopos-shell/src/main.rs");
+    assert!(shell.contains("var_os(\"SLOPOS_NO_DESKTOP\")"));
+    assert!(shell.contains("desktop::run"));
+    // Window rules and scripts match the class the program had.
+    let desktop = read("crates/slopos-shell/src/desktop/mod.rs");
+    assert!(desktop.contains("const APP_ID: &str = \"slopos-desktop\";"));
+}
+
 // ----- the native top bar ---------------------------------------------------
 
 #[test]

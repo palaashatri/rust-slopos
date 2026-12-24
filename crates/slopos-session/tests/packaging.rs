@@ -36,8 +36,8 @@ fn every_component_the_session_starts_is_packaged() {
     let packaged = names("packaging/binaries.txt");
     let spawned = spawned_components();
     assert!(
-        spawned.len() >= 4,
-        "the session starts the shell, desktop, polkit agent and session agents; found {spawned:?}"
+        spawned.len() >= 3,
+        "the session starts the shell, polkit agent and session agents; found {spawned:?}"
     );
     for name in &spawned {
         assert!(
@@ -57,11 +57,12 @@ fn the_list_has_no_duplicates_and_includes_the_session_itself() {
     assert!(packaged.iter().any(|name| name == "slopos-session"));
     assert!(packaged.iter().any(|name| name == "slopos-terminal"));
     // The GTK 3 settings and catalogue programs are replaced by Control Panels
-    // and Software, and the separate menu bar and Dock by slopos-shell; no
-    // installer ships them.
+    // and Software, and the separate menu bar, Dock and desktop by
+    // slopos-shell; no installer ships them.
     for retired in [
         "slopos-topbar",
         "slopos-dock",
+        "slopos-desktop",
         "slopos-settings",
         "slopos-catalogue",
     ] {

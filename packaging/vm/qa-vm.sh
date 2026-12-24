@@ -12,7 +12,7 @@ step() { printf '\n=== [%s] %s ===\n' "$(date +%H:%M:%S)" "$*"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 step "installed release assets"
-for binary in slopos-session slopos-shell slopos-desktop slopos-calculator slopos-control-panels slopos-software slopos-volume-mixer start-slopos-i slopos-recovery; do
+for binary in slopos-session slopos-shell slopos-calculator slopos-control-panels slopos-software slopos-volume-mixer start-slopos-i slopos-recovery; do
   command -v "$binary" >/dev/null 2>&1 || fail "$binary is not installed"
 done
 session_asset=""

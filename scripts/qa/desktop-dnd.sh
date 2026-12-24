@@ -3,8 +3,8 @@
 #
 #   scripts/qa/desktop-dnd.sh BIN_DIR [OUT_DIR]
 #
-# Runs slopos-desktop and slopos-files (two programs, two X clients) on Xvfb +
-# Openbox and drags a desktop icon onto the Files window with the pointer,
+# Runs slopos-shell (for the desktop; the Dock left out) and slopos-files on
+# Xvfb + Openbox and drags a desktop icon onto the Files window with the pointer,
 # speaking XDND between them:
 #   - a file dragged onto empty space in Files is copied into its folder, and
 #     stays on the desktop;
@@ -22,7 +22,7 @@ OUT="${2:-}"
 if [ -z "${SLOPOS_DND_RUNTIME_IN_BUS:-}" ]; then
   exec env SLOPOS_DND_RUNTIME_IN_BUS=1 dbus-run-session -- "$0" "$BIN_DIR" "$OUT"
 fi
-for bin in slopos-desktop slopos-files; do
+for bin in slopos-shell slopos-files; do
   [ -x "$BIN_DIR/$bin" ] || { echo "desktop-dnd: $BIN_DIR/$bin is not built" >&2; exit 2; }
 done
 for tool in Xvfb openbox xdotool import; do
@@ -58,7 +58,7 @@ sleep 1
 openbox >"$WORK/openbox.log" 2>&1 &
 OPENBOX=$!
 sleep 1
-"$BIN_DIR/slopos-desktop" >"$WORK/desktop.log" 2>&1 &
+SLOPOS_NO_DOCK=1 "$BIN_DIR/slopos-shell" >"$WORK/desktop.log" 2>&1 &
 DESK=$!
 sleep 2
 "$BIN_DIR/slopos-files" "$HOME/Target" >"$WORK/files.log" 2>&1 &
@@ -102,8 +102,9 @@ check "the original stays on the desktop (a drop copies)" $?
 shot after-empty
 
 # 2. Onto a folder row: copy into that folder. The window lists Inner first,
-# at y=141 on the screen with the window at 40,40.
-drag_to $a_y 300 141 folder
+# at y=121 on the screen with the window at 40,40 (the menu bar holds Files'
+# menus, so the window has no menu row of its own).
+drag_to $a_y 300 121 folder
 shot after-folder
 [ -e "$HOME/Target/Inner/a.txt" ]
 check "a file dropped on a folder row is copied into that folder" $?
