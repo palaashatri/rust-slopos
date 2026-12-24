@@ -7,7 +7,8 @@
 //! - symbolic links are created only after every file is written, and only
 //!   when they point inside the extracted folder, so no file is ever
 //!   written through a link; hard links, devices and FIFOs are skipped;
-//! - modes keep only the permission bits (no setuid/setgid/sticky);
+//! - modes keep only the permission bits (no setuid/setgid/sticky), and a
+//!   `.desktop` file is never made executable;
 //! - the number of entries and the bytes written are bounded by the
 //!   archive's size and the free space, against archive bombs.
 //!
@@ -285,7 +286,11 @@ impl Unpacker<'_> {
             }
             output.write_all(&buffer[..read]).map_err(io_error(&path))?;
         }
-        fs::set_permissions(&path, fs::Permissions::from_mode((mode & 0o777) | 0o600))
+        // The desktop runs an executable launcher and shows its `Name=`, not
+        // its file name, so an archive never unpacks one as executable.
+        let launcher = path.extension().is_some_and(|kind| kind == "desktop");
+        let kept = if launcher { 0o666 } else { 0o777 };
+        fs::set_permissions(&path, fs::Permissions::from_mode((mode & kept) | 0o600))
             .map_err(io_error(&path))
     }
 
@@ -852,6 +857,31 @@ mod tests {
         // setuid is dropped.
         let mode = fs::metadata(out.join("file.txt")).unwrap().mode();
         assert_eq!(mode & 0o7000, 0);
+    }
+
+    #[test]
+    fn an_unpacked_launcher_is_never_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("mail.tar");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut tar = tar::Builder::new(file);
+            for name in ["Invoice.pdf.desktop", "run.sh"] {
+                let data = b"[Desktop Entry]\nType=Application\nName=x\nExec=true\n";
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                tar.append_data(&mut header, name, &data[..]).unwrap();
+            }
+            tar.finish().unwrap();
+        }
+        let out = extract(&archive, &Job::default()).unwrap();
+        let mode = |name: &str| fs::metadata(out.join(name)).unwrap().mode() & 0o777;
+        // The desktop runs an executable launcher and shows its `Name=`, so
+        // an archive must not be able to ship one.
+        assert_eq!(mode("Invoice.pdf.desktop"), 0o644);
+        assert_eq!(mode("run.sh"), 0o755);
     }
 
     #[test]
