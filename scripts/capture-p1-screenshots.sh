@@ -87,7 +87,6 @@ sleep 1
 openbox --config-file "$ROOT/assets/config/openbox/$RC" >/dev/null 2>&1 &
 sleep 1
 slopos-session --paint-desktop
-slopos-desktop >"$WORK/desktop.log" 2>&1 &
 sleep 1
 slopos-shell >"$WORK/shell.log" 2>&1 &
 TOPBAR=$!

@@ -245,7 +245,6 @@ cat <<EOF
 Binaries:
   $PREFIX/bin/slopos-session
   $PREFIX/bin/slopos-shell
-  $PREFIX/bin/slopos-desktop
   $PREFIX/bin/slopos-calculator
   $PREFIX/bin/slopos-image-viewer
   $PREFIX/bin/slopos-files

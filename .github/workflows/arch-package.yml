@@ -133,7 +133,7 @@ jobs:
           root="$RUNNER_TEMP/slopos-arch-root"
           mkdir -p "$root"
           bsdtar -xf artifacts/arch-package/slopos-i.pkg.tar.zst -C "$root"
-          for binary in slopos-session slopos-shell slopos-desktop slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor; do
+          for binary in slopos-session slopos-shell slopos-calculator slopos-control-panels slopos-software slopos-files slopos-volume-mixer start-slopos-i start-slopos-browser slopos-appearance slopos-recovery slopos-text-editor; do
             test -x "$root/usr/bin/$binary"
           done
           grep -Fqx platinum "$root/usr/share/slopos-i/recovery/appearance"

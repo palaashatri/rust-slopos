@@ -3,7 +3,6 @@
 # crates/slopos-session checks it covers every component the session starts.
 slopos-session
 slopos-shell
-slopos-desktop
 slopos-polkit-agent
 slopos-session-agents
 slopos-calculator

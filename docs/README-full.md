@@ -27,7 +27,7 @@ Captured from real sessions (Xvfb + Openbox with the SLOPOS top bar, and the liv
 
 ## What works today
 
-- **Session:** `slopos-session` supervises Openbox, an optional compositor, the top bar, the desktop window and the Dock, and re-applies the display, keyboard and mouse settings kept in Control Panels at login. It restarts crashed components with backoff and has a real **Log Out**: it stops every session process and nothing is left behind.
+- **Session:** `slopos-session` supervises Openbox, an optional compositor and the shell (menu bar, Dock and desktop), and re-applies the display, keyboard and mouse settings kept in Control Panels at login. It restarts crashed components with backoff and has a real **Log Out**: it stops every session process and nothing is left behind.
 - **Menu bar** (part of `slopos-shell`, on the SLOPOS toolkit):
   - the System menu, and desktop menus (New Folder, Empty Trash with confirmation, Control Panels, Software, About);
   - the focused app's own menus: SLOPOS apps export theirs over the GTK menu protocol (`org.gtk.Menus`), and so do GTK apps; other windows get window actions. If the top bar is not running, SLOPOS apps draw their menu bar in the window instead;
@@ -35,7 +35,7 @@ Captured from real sessions (Xvfb + Openbox with the SLOPOS top bar, and the liv
 - **Dock:** pinned and running apps, one dot per window, attention state. Click to launch, raise or cycle windows; middle-click starts a new instance.
 - **Launcher:** Super+Space or Ctrl+F2 opens a fuzzy search over installed applications.
 - **Notifications:** a built-in `org.freedesktop.Notifications` daemon.
-- **Desktop:** the session paints the picture (a bundled pattern or your own PNG, chosen in Control Panels); `slopos-desktop` shows Home, mounted volumes, the items in your Desktop folder and the Trash as icons you can select, open, move and add folders to.
+- **Desktop:** the session paints the picture (a bundled pattern or your own PNG, chosen in Control Panels); the shell's desktop window shows Home, mounted volumes, the items in your Desktop folder and the Trash as icons you can select, open, move and add folders to.
 - **Files:** Places sidebar, theme icons, list with Name/Size/Modified/Kind, copy/move/rename/new folder with conflict handling and cancel, Trash with restore and empty, Compress (zip, tar.gz) and Extract Here (zip, tar, tar.gz/xz/zst) with protection against hostile archives, open with the default app.
 - **Image Viewer:** PNG, JPEG, GIF, BMP, WebP, TIFF and SVG with bounded decoding, folder navigation, zoom and pan.
 - **Media:** GStreamer playback of video and audio with seek, volume, mute and sidecar subtitles.

@@ -3310,21 +3310,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "slopos-desktop"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "env_logger",
- "libc",
- "log",
- "slopos-core",
- "slopos-fileops",
- "slopos-ui",
- "tempfile",
- "x11rb",
-]
-
-[[package]]
 name = "slopos-disks"
 version = "0.1.0"
 dependencies = [

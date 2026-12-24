@@ -3,7 +3,7 @@ name = "slopos-shell"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "SLOPOS shell: the menu bar and the Dock, in one program"
+description = "SLOPOS shell: the menu bar, the Dock and the desktop, in one program"
 
 [dependencies]
 slopos-ui = { path = "../slopos-ui" }

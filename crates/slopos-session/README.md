@@ -41,9 +41,9 @@ start-slopos-i ─► slopos-session
                    ├─ slopos-control-panels --restore   once, ≤ 5 s
                    ├─ openbox               required
                    ├─ picom / xcompmgr      optional, skipped if missing
-                   ├─ slopos-desktop        optional, off with SLOPOS_NO_DESKTOP
-                   └─ slopos-shell          important: the menu bar and the Dock;
-                                            SLOPOS_NO_DOCK leaves the Dock out
+                   └─ slopos-shell          important: the menu bar, the Dock and
+                                            the desktop; SLOPOS_NO_DOCK and
+                                            SLOPOS_NO_DESKTOP leave the last two out
 ```
 
 Applications started from the top bar, the desktop or the Dock are detached,
@@ -57,8 +57,8 @@ slopos-session --paint-desktop     # repaint the desktop picture
 slopos-session --logout            # stop the running session
 ```
 
-`SLOPOS_NO_COMPOSITOR`, `SLOPOS_NO_DESKTOP` and `SLOPOS_NO_DOCK` leave out the
-optional programs.
+`SLOPOS_NO_COMPOSITOR` leaves out the compositor, `SLOPOS_NO_DESKTOP` and
+`SLOPOS_NO_DOCK` the shell's desktop and Dock.
 
 ## Files
 

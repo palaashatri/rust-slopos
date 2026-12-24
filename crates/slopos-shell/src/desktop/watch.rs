@@ -7,11 +7,14 @@
 //!   `/proc/self/mountinfo`, which the kernel raises when mounts change.
 //!
 //! Each change is sent once a burst of events has been read, then `wake`
-//! runs. Nothing polls on a timer.
+//! runs. Nothing polls on a timer. The threads end when the [`Stop`] made
+//! with their [`Stopped`] is dropped, so a desktop that is started again
+//! leaves none of the old ones behind.
 
 use std::ffi::CString;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -40,6 +43,62 @@ pub enum Change {
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
+
+/// Held by the desktop. Dropping it ends the watcher threads.
+pub struct Stop {
+    _held: UnixStream,
+}
+
+/// The watcher threads' end of [`Stop`]: readable once that is dropped.
+pub type Stopped = Arc<UnixStream>;
+
+pub fn stop_channel() -> std::io::Result<(Stop, Stopped)> {
+    let (held, watched) = UnixStream::pair()?;
+    Ok((Stop { _held: held }, Arc::new(watched)))
+}
+
+/// Sleep until `fd` has something to read. `false` once the desktop is gone.
+fn wait_readable(fd: RawFd, stopped: &UnixStream) -> bool {
+    let mut fds = [fd, stopped.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: `fds` lives across the call.
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+        if ready >= 0 {
+            return fds[1].revents == 0;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+/// Block until the root picture or the screen size changes. `false` once the
+/// desktop is gone or the X connection is lost.
+fn wait_for_root_change(conn: &RustConnection, root: u32, atom: u32, stopped: &UnixStream) -> bool {
+    loop {
+        // Everything already read, so a burst counts once.
+        let mut changed = false;
+        loop {
+            match conn.poll_for_event() {
+                Ok(Some(Event::PropertyNotify(notify))) => changed |= notify.atom == atom,
+                Ok(Some(Event::ConfigureNotify(notify))) => changed |= notify.window == root,
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(_) => return false,
+            }
+        }
+        if changed {
+            return true;
+        }
+        if !wait_readable(conn.stream().as_raw_fd(), stopped) {
+            return false;
+        }
+    }
+}
 
 /// Copy of the root window's background pixmap, if the session set one.
 fn root_picture(conn: &RustConnection, root: u32, atom: u32, size: (u32, u32)) -> Option<Image> {
@@ -92,7 +151,7 @@ pub fn bgrx_to_image(data: &[u8], width: u32, height: u32, lsb_first: bool) -> O
 }
 
 /// Follow the root picture and the screen size.
-pub fn watch_root(sender: Sender<Change>, wake: Wake) -> Option<()> {
+pub fn watch_root(sender: Sender<Change>, wake: Wake, stopped: Stopped) -> Option<()> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen].root;
     let atom = conn
@@ -121,20 +180,8 @@ pub fn watch_root(sender: Sender<Change>, wake: Wake) -> Option<()> {
                 return;
             }
             wake();
-            // Wait for a change that matters, then read the burst after it.
-            loop {
-                let Ok(event) = conn.wait_for_event() else {
-                    return;
-                };
-                let relevant = match event {
-                    Event::PropertyNotify(notify) => notify.atom == atom,
-                    Event::ConfigureNotify(notify) => notify.window == root,
-                    _ => false,
-                };
-                if relevant {
-                    while let Ok(Some(_)) = conn.poll_for_event() {}
-                    break;
-                }
+            if !wait_for_root_change(&conn, root, atom, &stopped) {
+                return;
             }
         })
         .ok()?;
@@ -157,7 +204,13 @@ fn add_watch(fd: i32, path: &Path) {
 }
 
 /// Follow `~/Desktop`, the Trash's files and the mount table.
-pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wake: Wake) {
+pub fn watch_items(
+    desktop: PathBuf,
+    trash: PathBuf,
+    sender: Sender<Change>,
+    wake: Wake,
+    stopped: Stopped,
+) {
     // The Trash probe has its own thread: asking a stalled volume must not
     // keep the item watcher from draining its events. The first probe is
     // requested before inotify is set up, so the start-up state is found
@@ -193,13 +246,22 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
                         revents: 0,
                     });
                 }
+                // Last, so the indices above stay.
+                fds.push(libc::pollfd {
+                    fd: stopped.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
                 // SAFETY: `fds` lives across the call.
                 let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
                 if ready < 0 {
                     if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                         continue;
                     }
-                    return;
+                    break;
+                }
+                if fds.last().is_some_and(|stop| stop.revents != 0) {
+                    break;
                 }
                 if fds[0].revents & libc::POLLIN != 0 {
                     // Read everything queued; the contents don't matter.
@@ -234,7 +296,7 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
                 // The folder refreshes at once with the last known Trash
                 // state; the probe thread corrects it when it has an answer.
                 if sender.send(Change::Items).is_err() {
-                    return;
+                    break;
                 }
                 wake();
                 if let Some(probe) = &probe {
@@ -242,6 +304,8 @@ pub fn watch_items(desktop: PathBuf, trash: PathBuf, sender: Sender<Change>, wak
                     let _ = probe.try_send(());
                 }
             }
+            // SAFETY: the descriptor made above, not used again.
+            unsafe { libc::close(fd) };
         });
 }
 
@@ -299,11 +363,13 @@ mod tests {
         let desktop = dir.path().join("Desktop");
         std::fs::create_dir(&desktop).unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
+        let (_stop, stopped) = stop_channel().unwrap();
         watch_items(
             desktop.clone(),
             dir.path().join("Trash/files"),
             sender,
             Arc::new(|| {}),
+            stopped,
         );
         // Give the thread its watch before changing anything.
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -332,16 +398,64 @@ mod tests {
         std::fs::create_dir(&desktop).unwrap();
         std::env::set_var("XDG_DATA_HOME", dir.path().join("data"));
         let (sender, receiver) = std::sync::mpsc::channel();
+        let (_stop, stopped) = stop_channel().unwrap();
         watch_items(
             desktop,
             dir.path().join("data/Trash/files"),
             sender,
             Arc::new(|| {}),
+            stopped,
         );
         // Nothing touches ~/Desktop, yet the start-up probe reports.
         let change = receiver
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
         assert!(matches!(change, Change::TrashFull(true)));
+    }
+
+    #[test]
+    fn the_watcher_threads_end_with_the_desktop_without_waiting_for_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (stop, stopped) = stop_channel().unwrap();
+        watch_items(
+            dir.path().join("Desktop"),
+            dir.path().join("Trash/files"),
+            sender,
+            Arc::new(|| {}),
+            stopped,
+        );
+        drop(stop);
+        // Each thread holds a sender, so the channel closes once both are gone.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match receiver.recv_timeout(left) {
+                Ok(_) => continue,
+                Err(error) => {
+                    assert_eq!(error, std::sync::mpsc::RecvTimeoutError::Disconnected);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn waiting_ends_for_input_and_for_the_desktop_going() {
+        use std::io::{Read, Write};
+        let (mut source, mut far) = UnixStream::pair().unwrap();
+        let (stop, stopped) = stop_channel().unwrap();
+        far.write_all(b"x").unwrap();
+        assert!(wait_readable(source.as_raw_fd(), &stopped));
+        source.read_exact(&mut [0]).unwrap();
+        drop(stop);
+        // On a thread of its own, so that a wait which misses the stop fails
+        // the test instead of hanging it.
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(wait_readable(source.as_raw_fd(), &stopped)));
+        assert_eq!(
+            result.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(false)
+        );
     }
 }

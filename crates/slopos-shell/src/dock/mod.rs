@@ -1543,6 +1543,10 @@ mod tests {
         // Toggling saves the preference, so the test points it at a scratch directory.
         let config = std::env::temp_dir().join(format!("slopos-dock-a11y-{}", std::process::id()));
         std::fs::create_dir_all(&config).expect("a scratch config directory");
+        // The desktop's tests change the same variable.
+        let _env = slopos_fileops::trash::TEST_ENV
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         std::env::set_var("XDG_CONFIG_HOME", &config);
         let mut dock = dock(vec![app("a")], Vec::new());
         let mut control = Control::default();

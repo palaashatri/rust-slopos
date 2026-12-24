@@ -1,17 +1,18 @@
-//! SLOPOS shell: the menu bar and the Dock, in one program.
+//! SLOPOS shell: the menu bar, the Dock and the desktop, in one program.
 //!
 //! Each surface has its own window, X connection and event loop, so a slow
-//! moment in one never freezes the other. They share what would otherwise be
+//! moment in one never freezes the others. They share what would otherwise be
 //! kept twice: the installed applications ([`apps`]), the open windows
 //! ([`windows`]), the signals ([`signals`]) and the toolkit's fonts.
 //!
 //! The menu bar runs on the main thread and the program lives as long as it
-//! does. The Dock runs on a thread of its own: if it fails, only the Dock is
-//! started again. If the menu bar fails, the program ends and `slopos-session`
-//! starts it again, Dock included.
+//! does. The Dock and the desktop each run on a thread of their own: if one
+//! fails, only that one is started again. If the menu bar fails, the program
+//! ends and `slopos-session` starts it again, Dock and desktop included.
 
 mod apps;
 mod bar;
+mod desktop;
 mod dock;
 mod restart;
 mod signals;
@@ -45,16 +46,28 @@ fn main() {
     }
     if std::env::var_os("SLOPOS_NO_DOCK").is_none() {
         let feeds = feeds.clone();
-        let spawned = std::thread::Builder::new()
-            .name("dock".into())
-            .spawn(move || restart::keep_running("the Dock", || dock::run(&feeds, &dock_slot)));
-        if let Err(error) = spawned {
-            log::error!("the Dock could not be started: {error}");
-        }
+        beside_the_bar("dock", "the Dock", move || dock::run(&feeds, &dock_slot));
+    }
+    if std::env::var_os("SLOPOS_NO_DESKTOP").is_none() {
+        beside_the_bar("desktop", "the desktop", desktop::run);
     }
     if let Err(error) = bar::run(&feeds, bar_slot) {
         eprintln!("slopos-shell: {error}");
         std::process::exit(1);
+    }
+}
+
+/// Run a surface on a thread of its own, starting it again whenever it ends.
+fn beside_the_bar(
+    thread: &str,
+    name: &'static str,
+    run: impl Fn() -> Result<(), String> + Send + 'static,
+) {
+    let spawned = std::thread::Builder::new()
+        .name(thread.into())
+        .spawn(move || restart::keep_running(name, run));
+    if let Err(error) = spawned {
+        log::error!("{name} could not be started: {error}");
     }
 }
 
