@@ -90,17 +90,32 @@ pub fn wait(limit: Duration) -> Result<bool, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::time::Instant;
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{
         AtomEnum, ChangeWindowAttributesAux, ConnectionExt, EventMask, PropMode,
     };
     use x11rb::protocol::Event;
+    use x11rb::rust_connection::RustConnection;
     use x11rb::wrapper::ConnectionExt as _;
 
-    /// Only one client at a time may manage a screen.
-    static SCREEN: Mutex<()> = Mutex::new(());
+    /// The screen, for one test at a time: only one client may manage it.
+    fn screen() -> MutexGuard<'static, ()> {
+        static SCREEN: Mutex<()> = Mutex::new(());
+        /// Never closed. A server resets when its last client leaves, and a
+        /// client arriving just then, the next test's, is cut off.
+        static KEEPER: OnceLock<RustConnection> = OnceLock::new();
+        let guard = SCREEN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        KEEPER.get_or_init(|| {
+            x11rb::connect(None)
+                .expect("needs an X server in $DISPLAY")
+                .0
+        });
+        guard
+    }
 
     /// A stand-in window manager that owns the screen and, like Openbox while it
     /// starts, leaves the first `ignored` requests unanswered. The flag says
@@ -159,9 +174,7 @@ mod tests {
     #[test]
     #[ignore = "needs an X server with no window manager; CI runs it under xvfb-run"]
     fn a_manager_that_is_still_starting_is_asked_again() {
-        let _screen = SCREEN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _screen = screen();
         let answered = manager(2);
         assert!(wait(Duration::from_secs(5)).unwrap());
         assert!(
@@ -173,9 +186,7 @@ mod tests {
     #[test]
     #[ignore = "needs an X server with no window manager; CI runs it under xvfb-run"]
     fn with_no_window_manager_it_gives_up_at_the_limit() {
-        let _screen = SCREEN
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _screen = screen();
         let limit = Duration::from_millis(600);
         let start = Instant::now();
         assert!(!wait(limit).unwrap());
