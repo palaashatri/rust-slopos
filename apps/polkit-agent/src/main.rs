@@ -5,8 +5,8 @@
 //! needed; the window closes on submit, cancel or a polkit cancel. The
 //! password goes to the polkit helper and nowhere else.
 //!
-//! Started by the desktop session? No: the session does not start agents yet,
-//! so this binary must be launched by the session (or by hand) to be used.
+//! `slopos-session` starts it as an optional child. It serves the login
+//! session it runs in, and exits if it belongs to none.
 
 mod prompt;
 

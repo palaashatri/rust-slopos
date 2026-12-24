@@ -119,19 +119,27 @@ impl AuthRequest {
         self.attempt
     }
 
-    /// Show "Wrong password" in the prompt. Only true for a retry that polkit
-    /// started after the helper rejected the previous password.
+    /// Show "Wrong password" in the prompt: it is a retry after the helper
+    /// rejected the previous password.
     pub fn shows_wrong_password(&self) -> bool {
         self.phase == Phase::Prompting && self.wrong_password_before
     }
 
-    /// polkit called BeginAuthentication. `after_wrong_password` says the
-    /// previous attempt on this agent was rejected for its password.
-    pub fn begin(&mut self, after_wrong_password: bool) -> Result<(), TransitionError> {
+    /// polkit called BeginAuthentication.
+    pub fn begin(&mut self) -> Result<(), TransitionError> {
         self.step(Phase::Idle, "begin", |state| {
             state.phase = Phase::Prompting;
             state.attempt += 1;
-            state.wrong_password_before = after_wrong_password;
+        })
+    }
+
+    /// The helper rejected the password and the user gets another try, within
+    /// the same request.
+    pub fn retry(&mut self) -> Result<(), TransitionError> {
+        self.step(Phase::Verifying, "retry", |state| {
+            state.phase = Phase::Prompting;
+            state.attempt += 1;
+            state.wrong_password_before = true;
         })
     }
 
@@ -149,17 +157,7 @@ impl AuthRequest {
         })
     }
 
-    /// The helper rejected the verification.
-    pub fn rejected(&mut self, wrong_password: bool) -> Result<(), TransitionError> {
-        let failure = if wrong_password {
-            Failure::WrongPassword
-        } else {
-            Failure::Helper
-        };
-        self.fail(failure, "reject")
-    }
-
-    /// The request could not run (no identity, no helper, ...).
+    /// The request ended without an authorization.
     pub fn fail(&mut self, failure: Failure, action: &'static str) -> Result<(), TransitionError> {
         match self.phase {
             Phase::Idle | Phase::Prompting | Phase::Verifying => {
@@ -247,7 +245,7 @@ mod tests {
     fn begin_moves_idle_to_prompting_and_counts_attempts() {
         let mut state = request();
         assert_eq!(state.phase(), Phase::Idle);
-        state.begin(false).unwrap();
+        state.begin().unwrap();
         assert_eq!(state.phase(), Phase::Prompting);
         assert_eq!(state.attempt(), 1);
         assert!(!state.shows_wrong_password());
@@ -256,7 +254,10 @@ mod tests {
     #[test]
     fn retry_after_wrong_password_shows_the_message() {
         let mut state = request();
-        state.begin(true).unwrap();
+        state.begin().unwrap();
+        state.submit().unwrap();
+        state.retry().unwrap();
+        assert_eq!(state.attempt(), 2);
         assert!(state.shows_wrong_password());
         state.submit().unwrap();
         assert!(
@@ -268,7 +269,7 @@ mod tests {
     #[test]
     fn submit_then_verified_answers() {
         let mut state = request();
-        state.begin(false).unwrap();
+        state.begin().unwrap();
         state.submit().unwrap();
         assert_eq!(state.phase(), Phase::Verifying);
         state.verified().unwrap();
@@ -276,26 +277,11 @@ mod tests {
     }
 
     #[test]
-    fn rejected_maps_to_wrong_password_or_generic_failure() {
-        let mut wrong = request();
-        wrong.begin(false).unwrap();
-        wrong.submit().unwrap();
-        wrong.rejected(true).unwrap();
-        assert_eq!(wrong.phase(), Phase::Failed(Failure::WrongPassword));
-
-        let mut other = request();
-        other.begin(false).unwrap();
-        other.submit().unwrap();
-        other.rejected(false).unwrap();
-        assert_eq!(other.phase(), Phase::Failed(Failure::Helper));
-    }
-
-    #[test]
     fn cancel_is_allowed_before_answer_and_during_verification() {
         for setup in [0, 1, 2] {
             let mut state = request();
             if setup >= 1 {
-                state.begin(false).unwrap();
+                state.begin().unwrap();
             }
             if setup == 2 {
                 state.submit().unwrap();
@@ -312,12 +298,12 @@ mod tests {
         assert_eq!(idle.phase(), Phase::Failed(Failure::NoIdentity));
 
         let mut prompting = request();
-        prompting.begin(false).unwrap();
+        prompting.begin().unwrap();
         prompting.fail(Failure::HelperUnavailable, "fail").unwrap();
         assert_eq!(prompting.phase(), Phase::Failed(Failure::HelperUnavailable));
 
         let mut verifying = request();
-        verifying.begin(false).unwrap();
+        verifying.begin().unwrap();
         verifying.submit().unwrap();
         verifying.fail(Failure::Helper, "fail").unwrap();
         assert_eq!(verifying.phase(), Phase::Failed(Failure::Helper));
@@ -334,8 +320,8 @@ mod tests {
         assert_eq!(error.from, Phase::Idle);
         assert_eq!(state.phase(), Phase::Idle);
 
-        state.begin(false).unwrap();
-        let error = state.begin(false).unwrap_err();
+        state.begin().unwrap();
+        let error = state.begin().unwrap_err();
         assert_eq!(error.from, Phase::Prompting);
         assert_eq!(state.attempt(), 1, "a refused begin does not count");
         let error = state.verified().unwrap_err();
@@ -353,10 +339,10 @@ mod tests {
         for terminal in terminals {
             let mut state = request();
             state.phase = terminal;
-            assert!(state.begin(false).is_err());
+            assert!(state.begin().is_err());
+            assert!(state.retry().is_err());
             assert!(state.submit().is_err());
             assert!(state.verified().is_err());
-            assert!(state.rejected(true).is_err());
             assert!(state.fail(Failure::Helper, "fail").is_err());
             assert!(state.cancel().is_err());
             assert_eq!(state.phase(), terminal, "{terminal:?} must stay put");
