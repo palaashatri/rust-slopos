@@ -94,7 +94,7 @@ fn run_command(arguments: &[String]) -> Option<i32> {
             println!(
                 "slopos-shell: Dock auto-hide {}; saved, and {} running shell(s) told",
                 if on { "on" } else { "off" },
-                signals::announce_dock_settings()
+                dock_prefs::announce_change()
             );
             Some(0)
         }
