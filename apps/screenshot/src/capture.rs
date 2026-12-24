@@ -115,7 +115,7 @@ impl Backend for X11Backend {
         for &window in &windows {
             let _ = session.send_to_root(window, session.atoms.WM_CHANGE_STATE, ICONIC_STATE);
         }
-        let _ = session.conn.flush();
+        session.finish();
         windows
     }
 
@@ -143,7 +143,7 @@ impl Backend for X11Backend {
             // iconified window; a map request is the ICCCM way to restore it.
             let _ = session.conn.map_window(window);
         }
-        let _ = session.conn.flush();
+        session.finish();
     }
 }
 
@@ -300,6 +300,12 @@ impl Session {
         Ok(reply.value32().map(Iterator::collect).unwrap_or_default())
     }
 
+    /// Returns once the server has handled everything sent. A connection that
+    /// closes right after a flush can have its requests dropped unread.
+    fn finish(&self) {
+        let _ = self.conn.get_input_focus().map(|cookie| cookie.reply());
+    }
+
     /// Sends a client message to the root window, where the window manager
     /// listens for requests such as iconify and activate.
     fn send_to_root(&self, window: u32, message_type: u32, data0: u32) -> Result<(), CaptureError> {
@@ -390,7 +396,9 @@ mod tests {
     #[test]
     #[ignore = "needs an X server: run under xvfb-run -a with --ignored"]
     fn live_capture_reads_the_screen_and_the_active_window() {
-        use x11rb::protocol::xproto::{CreateWindowAux, PropMode, WindowClass};
+        use x11rb::protocol::xproto::{
+            ChangeWindowAttributesAux, CreateWindowAux, PropMode, WindowClass,
+        };
         use x11rb::protocol::Event;
         // change_property8/32 are on the wrapper trait, not the xproto one.
         use x11rb::wrapper::ConnectionExt as _;
@@ -467,5 +475,40 @@ mod tests {
             backend.grab_active_window(),
             Err(CaptureError::OwnWindowActive)
         ));
+
+        // Hiding and showing send their requests on a connection of their own
+        // that closes at once, and the server can drop what it has not read by
+        // then. Stand in for the window manager and count what arrives.
+        let atom = |name: &[u8]| conn.intern_atom(false, name).unwrap().reply().unwrap().atom;
+        let change_state = atom(b"WM_CHANGE_STATE");
+        conn.change_property32(
+            PropMode::REPLACE,
+            root,
+            atom(b"_NET_CLIENT_LIST"),
+            AtomEnum::WINDOW,
+            &[window],
+        )
+        .unwrap();
+        conn.change_window_attributes(
+            root,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT),
+        )
+        .unwrap()
+        .check()
+        .expect("no window manager on this display");
+        for _ in 0..50 {
+            assert_eq!(backend.hide_own_windows(), [window]);
+            backend.show_windows(&[window]);
+        }
+        // Whatever the server handled has been delivered once this returns.
+        conn.get_input_focus().unwrap().reply().unwrap();
+        let (mut hides, mut shows) = (0, 0);
+        while let Some(event) = conn.poll_for_event().unwrap() {
+            if let Event::ClientMessage(message) = event {
+                hides += u32::from(message.type_ == change_state);
+                shows += u32::from(message.type_ == active);
+            }
+        }
+        assert_eq!((hides, shows), (50, 50), "requests to hide and show");
     }
 }
