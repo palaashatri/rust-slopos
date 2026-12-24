@@ -138,7 +138,8 @@ status=$?
 [ "$status" -ne 0 ]
 check "with no chooser installed the backend exits non-zero (status $status)" $?
 grep -q "slopos-file-chooser is not installed" "$WORK/solo.log"
-check "it says the chooser is missing: $(head -n 1 "$WORK/solo.log")" $?
+rc=$?
+check "it says the chooser is missing: $(head -n 1 "$WORK/solo.log")" "$rc"
 gdbus introspect --session --dest "$NAME" --object-path "$PATH_OBJ" >/dev/null 2>&1
 [ $? -ne 0 ]
 check "it never claims $NAME" $?
