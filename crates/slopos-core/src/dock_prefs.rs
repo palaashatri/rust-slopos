@@ -85,9 +85,54 @@ pub fn save_autohide_at(path: &Path, on: bool) -> io::Result<()> {
     fs::rename(&temporary, path)
 }
 
+/// The signal that makes a running `slopos-shell` read these preferences again.
+pub const CHANGED_SIGNAL: libc::c_int = libc::SIGHUP;
+
+/// Whether a `/proc/<pid>/status` text says the process handles `signal`: its
+/// `SigCgt` mask (hex) has the signal's bit set.
+fn handles(status: &str, signal: libc::c_int) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigCgt:"))
+        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+        .is_some_and(|mask| mask & (1 << (signal - 1)) != 0)
+}
+
+/// Tell every other running `slopos-shell` of this user that the preferences
+/// were saved. Returns how many were told. Reads `/proc` once per call.
+pub fn announce_change() -> usize {
+    let me = std::process::id() as i32;
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    let told = |entry: &fs::DirEntry| {
+        let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
+        let read = |name: &str| fs::read_to_string(entry.path().join(name)).ok();
+        // Only a shell that has installed the handler can take the signal. The
+        // default action would end one that is still starting.
+        let ready = pid != me
+            && read("comm")?.trim_end() == "slopos-shell"
+            && handles(&read("status")?, CHANGED_SIGNAL);
+        // SAFETY: kill(2) with a valid signal number; a failure (another
+        // user's process, for example) is simply not counted.
+        (ready && unsafe { libc::kill(pid, CHANGED_SIGNAL) } == 0).then_some(())
+    };
+    entries.flatten().filter_map(|entry| told(&entry)).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_process_that_handles_the_signal_is_told() {
+        // SIGHUP is signal 1, so bit 0; SIGUSR1 is 10, bit 9.
+        assert!(handles("Name:\tx\nSigCgt:\t0000000000000001\n", 1));
+        assert!(!handles("Name:\tx\nSigCgt:\t0000000000000200\n", 1));
+        assert!(handles("SigCgt:\t0000000000000a01\n", 10));
+        assert!(!handles("Name:\tx\n", 1), "no mask, no signal");
+        assert!(!handles("SigCgt:\tnonsense\n", 1));
+    }
 
     #[test]
     fn the_config_file_needs_only_the_config_directory() {

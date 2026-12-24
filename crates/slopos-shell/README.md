@@ -120,7 +120,6 @@ bash scripts/qa/dock-autohide.sh
 
 - Not built: a bar, Dock or desktop on each monitor, drag to reorder and pinning
   in the Dock, and mounting unmounted volumes from the desktop.
-- A saved auto-hide choice from Control Panels applies when the Dock next starts.
 - If the menu bar keeps failing, the session leaves the whole shell alone for five
   minutes, so the Dock and the desktop icons are gone for that time too. The
   Openbox menu still works.

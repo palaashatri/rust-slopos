@@ -451,7 +451,12 @@ async fn run(
                     }
                     Command::SetDockAutohide(on) => {
                         match dock_prefs::save_autohide(on) {
-                            Ok(()) => send(Update::Dock(Ok(on))),
+                            Ok(()) => {
+                                // A running Dock applies it now, not at its
+                                // next start.
+                                dock_prefs::announce_change();
+                                send(Update::Dock(Ok(on)));
+                            }
                             Err(error) => {
                                 // Show what is really saved, not the toggle.
                                 send(Update::Failed(format!("the Dock setting wasn't saved: {error}")));
