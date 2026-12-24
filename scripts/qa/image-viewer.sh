@@ -6,6 +6,7 @@
 # comparing the pictures painted before and after a zoom key. Screenshots are kept
 # for visual review. Needs Xvfb, openbox, xdotool, ImageMagick (convert, import, compare).
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/.work/qa-runtime/image-viewer"
 BIN="${SLOPOS_IMAGE_VIEWER:-$ROOT/target/debug/slopos-image-viewer}"
@@ -86,11 +87,11 @@ xdotool key --window "$win" 0; sleep 1
 import -window "$win" "$OUT/4-fit.png"
 xdotool key --window "$win" 1; sleep 1
 import -window "$win" "$OUT/5-actual.png"
-differ=$(compare -metric AE "$OUT/4-fit.png" "$OUT/5-actual.png" null: 2>&1 || true)
+differ=$(ae_pixels "$OUT/4-fit.png" "$OUT/5-actual.png" || true)
 [ "${differ:-0}" -gt 0 ] 2>/dev/null; check "actual size (1) paints differently from fit (0): $differ pixels" $?
 xdotool key --window "$win" plus; sleep 1
 import -window "$win" "$OUT/6-zoom-in.png"
-zoomed=$(compare -metric AE "$OUT/5-actual.png" "$OUT/6-zoom-in.png" null: 2>&1 || true)
+zoomed=$(ae_pixels "$OUT/5-actual.png" "$OUT/6-zoom-in.png" || true)
 [ "${zoomed:-0}" -gt 0 ] 2>/dev/null; check "zoom in (+) changes the painted picture: $zoomed pixels" $?
 
 kill $VIEWER 2>/dev/null; wait $VIEWER 2>/dev/null

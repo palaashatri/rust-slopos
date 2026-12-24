@@ -11,8 +11,9 @@
 #   - Ctrl+F3 then Escape leaves and removes the label;
 #   - Ctrl+F3, Menu opens the Dock's context menu, and Escape closes it.
 # Captures are kept in OUT_DIR. Needs Xvfb, openbox, xdotool, xprop,
-# ImageMagick (import, convert, compare).
+# xmodmap, ImageMagick (import, convert, compare).
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: dock-keyboard.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -24,7 +25,7 @@ fi
 for bin in slopos-shell slopos-calculator; do
   [ -x "$BIN_DIR/$bin" ] || { echo "dock-keyboard: $BIN_DIR/$bin is not built" >&2; exit 2; }
 done
-for tool in Xvfb openbox dbus-run-session xdotool xprop import convert compare; do
+for tool in Xvfb openbox dbus-run-session xdotool xmodmap xprop import convert compare; do
   command -v "$tool" >/dev/null || { echo "dock-keyboard: $tool is required (NOT_RUN)" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
@@ -80,16 +81,12 @@ grab() {
     || { echo "FAIL capture of $1 failed"; exit 1; }
 }
 differs() {
-  local out
-  out=$(compare -metric AE "$1" "$2" null: 2>&1)
-  case $? in 0|1) ;; *) echo "FAIL compare $1 $2 errored: $out" >&2; exit 1;; esac
-  out=${out%% *}
-  case "$out" in ''|*[!0-9]*) echo "FAIL compare gave no number: $out" >&2; exit 1;; esac
-  printf '%s' "$out"
+  ae_pixels "$1" "$2" || { echo "FAIL compare $1 $2 gave no pixel count" >&2; exit 1; }
 }
 grab "$WORK/base.png"
 
-xdotool key ctrl+F3
+F3=$(keycode_of F3) || { echo "FAIL the keyboard has no F3 key"; exit 1; }
+xdotool key "ctrl+$F3"
 sleep 1
 grab "$WORK/label.png"
 n=$(differs "$WORK/base.png" "$WORK/label.png") || exit 1
@@ -118,7 +115,7 @@ n3=$(differs "$WORK/base.png" "$WORK/after.png") || exit 1
 [ "$n3" -lt 200 ]
 check "the label and previews are gone after Return ($n3 pixels differ)" $?
 
-xdotool key ctrl+F3
+xdotool key "ctrl+$F3"
 sleep 1
 xdotool key Escape
 sleep 1
@@ -127,7 +124,7 @@ n4=$(differs "$WORK/base.png" "$WORK/escaped.png") || exit 1
 [ "$n4" -lt 200 ]
 check "Ctrl+F3 then Escape leaves and removes the label ($n4 pixels differ)" $?
 
-xdotool key ctrl+F3
+xdotool key "ctrl+$F3"
 sleep 1
 xdotool key Menu
 sleep 1

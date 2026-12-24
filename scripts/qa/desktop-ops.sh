@@ -10,9 +10,10 @@
 #   - Delete moves a file to the Trash (~/.local/share/Trash/files);
 #   - dragging a file onto the Trash icon moves it there too.
 # Drag and drop between the desktop and Files windows is checked by
-# scripts/qa/desktop-dnd.sh. Needs Xvfb, openbox, xdotool, dbus-run-session,
+# scripts/qa/desktop-dnd.sh. Needs Xvfb, openbox, xdotool, xmodmap, dbus-run-session,
 # ImageMagick import.
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: desktop-ops.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -22,7 +23,7 @@ if [ -z "${SLOPOS_DESKTOP_RUNTIME_IN_BUS:-}" ]; then
 fi
 BIN="$BIN_DIR/slopos-desktop"
 [ -x "$BIN" ] || { echo "desktop-ops: $BIN is not built" >&2; exit 2; }
-for tool in Xvfb openbox xdotool import; do
+for tool in Xvfb openbox xdotool xmodmap import; do
   command -v "$tool" >/dev/null || { echo "desktop-ops: $tool is required" >&2; exit 2; }
 done
 WORK="$(mktemp -d)"
@@ -67,7 +68,7 @@ check "the desktop starts with two files on it" $?
 # Rename a.txt to a2.txt.
 xdotool mousemove $col $a_y click 1
 sleep 0.5
-xdotool key F2
+xdotool key "$(keycode_of F2)"
 sleep 1
 shot rename-dialog
 xdotool key ctrl+a
@@ -81,7 +82,7 @@ shot renamed
 # Rename b.txt onto the existing a2.txt: refused, nothing replaced.
 xdotool mousemove $col $b_y click 1
 sleep 0.5
-xdotool key F2
+xdotool key "$(keycode_of F2)"
 sleep 1
 xdotool key ctrl+a
 xdotool type --delay 30 'a2.txt'

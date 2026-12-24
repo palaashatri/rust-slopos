@@ -14,6 +14,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/qa/x11-lib.sh"
 OUT="$(mkdir -p "${1:-$ROOT/artifacts/smoke}" && cd "${1:-$ROOT/artifacts/smoke}" && pwd)"
 BIN_DIR="$(cd "${SLOPOS_BIN_DIR:-$ROOT/target/debug}" && pwd)"
 export DISPLAY="${SMOKE_DISPLAY:-:97}"
@@ -156,7 +157,7 @@ if command -v import >/dev/null && command -v compare >/dev/null; then
   changed=0
   for _ in $(seq 1 25); do
     import -window root -crop 320x194+0+26 +repage "$OUT/file-menu-open.png" 2>/dev/null
-    changed="$(compare -metric AE "$OUT/file-menu-before.png" "$OUT/file-menu-open.png" null: 2>&1 || true)"
+    changed="$(ae_pixels "$OUT/file-menu-before.png" "$OUT/file-menu-open.png" || true)"
     case "$changed" in ''|*[!0-9]*) changed=0 ;; esac
     [ "$changed" -gt 0 ] && break
     sleep 0.2

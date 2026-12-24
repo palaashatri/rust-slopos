@@ -7,6 +7,7 @@
 # checked: the run has no sound device. Needs Xvfb, openbox, xdotool, ImageMagick
 # (import, compare), ffmpeg, and the GStreamer VP8/Vorbis/Matroska plugins.
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/.work/qa-runtime/media-player"
 BIN="${SLOPOS_MEDIA:-$ROOT/target/debug/slopos-media}"  # debug build: dev profile optimises tiny-skia (Cargo.toml)
@@ -66,14 +67,14 @@ sleep 2
 import -window "$win" "$OUT/0-start-a.png"
 sleep 1.5
 import -window "$win" "$OUT/0-start-b.png"
-idle=$(compare -metric AE "$OUT/0-start-a.png" "$OUT/0-start-b.png" null: 2>&1 || true)
+idle=$(ae_pixels "$OUT/0-start-a.png" "$OUT/0-start-b.png" || true)
 [ "${idle:-1}" -eq 0 ] 2>/dev/null; check "the player starts paused: picture still over 1.5 s ($idle pixels changed)" $?
 
 xdotool key --window "$win" k; sleep 1.5
 import -window "$win" "$OUT/1-playing-a.png"
 sleep 1
 import -window "$win" "$OUT/2-playing-b.png"
-moving=$(compare -metric AE "$OUT/1-playing-a.png" "$OUT/2-playing-b.png" null: 2>&1 || true)
+moving=$(ae_pixels "$OUT/1-playing-a.png" "$OUT/2-playing-b.png" || true)
 [ "${moving:-0}" -gt 0 ] 2>/dev/null; check "k starts playback: frames change ($moving pixels)" $?
 
 # Pause must take effect promptly: the picture is sampled 0.6 s and 1.2 s after the
@@ -82,14 +83,14 @@ xdotool key --window "$win" k; sleep 0.6
 import -window "$win" "$OUT/3-paused-a.png"
 sleep 0.6
 import -window "$win" "$OUT/4-paused-b.png"
-still=$(compare -metric AE "$OUT/3-paused-a.png" "$OUT/4-paused-b.png" null: 2>&1 || true)
+still=$(ae_pixels "$OUT/3-paused-a.png" "$OUT/4-paused-b.png" || true)
 [ "${still:-1}" -eq 0 ] 2>/dev/null; check "k pauses: picture still 0.6 s after the press ($still pixels changed)" $?
 
 xdotool key --window "$win" k; sleep 1.5
 import -window "$win" "$OUT/5-resumed-a.png"
 sleep 1.5
 import -window "$win" "$OUT/6-resumed-b.png"
-resumed=$(compare -metric AE "$OUT/5-resumed-a.png" "$OUT/6-resumed-b.png" null: 2>&1 || true)
+resumed=$(ae_pixels "$OUT/5-resumed-a.png" "$OUT/6-resumed-b.png" || true)
 [ "${resumed:-0}" -gt 0 ] 2>/dev/null; check "k resumes: frames change again ($resumed pixels)" $?
 
 kill $PLAYER 2>/dev/null; wait $PLAYER 2>/dev/null

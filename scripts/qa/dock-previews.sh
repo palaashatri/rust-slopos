@@ -12,6 +12,7 @@
 # The window pictures and titles are in the captures kept in OUT_DIR for
 # review. Needs Xvfb, openbox, xdotool, xprop, ImageMagick (import, convert).
 set -u
+. "$(dirname "$0")/x11-lib.sh"
 if [ "$#" -lt 1 ]; then echo "usage: dock-previews.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
 OUT="${2:-}"
@@ -117,7 +118,7 @@ check "moving from the tile into the previews keeps them open" $?
 xdotool mousemove 5 5
 sleep 1.2
 grab "$WORK/closed.png"
-pixels=$(compare -metric AE "$WORK/base.png" "$WORK/closed.png" null: 2>&1 | grep -o '^[0-9]*')
+pixels=$(ae_pixels "$WORK/base.png" "$WORK/closed.png")
 [ "${pixels:-1}" -lt 200 ]
 check "moving away closes the previews (${pixels:-?} pixels differ)" $?
 
