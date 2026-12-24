@@ -327,13 +327,15 @@ pub fn run<A: App>(
     if options.kind == WindowKind::Lock {
         // A compositor makes the server report a covered window as unobscured,
         // so visibility alone is not enough. Any other window that appears or
-        // is restacked at the root is also a reason to come back on top.
+        // is restacked at the root is also a reason to come back on top. The
+        // root's own change of size says the screen has grown or shrunk.
         conn.change_window_attributes(
             screen.root,
             &x11rb::protocol::xproto::ChangeWindowAttributesAux::new().event_mask(
                 conn.get_window_attributes(screen.root)?
                     .reply()?
                     .your_event_mask
+                    | EventMask::STRUCTURE_NOTIFY
                     | EventMask::SUBSTRUCTURE_NOTIFY,
             ),
         )?;
@@ -351,11 +353,10 @@ pub fn run<A: App>(
     if options.kind == WindowKind::Lock {
         // Requests are handled in order, so the grabs see the mapped window.
         grab_for_lock(&conn, window)?;
-        // Anything mapped before the root events were selected is below now.
-        conn.configure_window(
-            window,
-            &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
-        )?;
+        // Anything mapped before the root events were selected is below now,
+        // and a change of screen size before then is made up for.
+        let now = conn.get_geometry(screen.root)?.reply()?;
+        cover_screen(&conn, window, now.width, now.height)?;
         // A round trip: the server has handled the grabs and the raise before
         // the caller is told the lock is up.
         conn.sync()?;
@@ -769,6 +770,15 @@ pub fn run<A: App>(
                     conn.flush()?;
                     continue;
                 }
+                // The screen changed size: a display was plugged in or out,
+                // or its mode changed.
+                XEvent::ConfigureNotify(configure)
+                    if options.kind == WindowKind::Lock && configure.window == screen.root =>
+                {
+                    cover_screen(&conn, window, configure.width, configure.height)?;
+                    conn.flush()?;
+                    continue;
+                }
                 XEvent::ConfigureNotify(configure)
                     if configure.window != window
                         && configure.event == screen.root
@@ -1098,6 +1108,25 @@ fn lock_must_rise(kind: WindowKind, obscured: bool) -> bool {
 /// visibility event.
 fn lock_must_rise_for_sibling(kind: WindowKind, other_window: bool) -> bool {
     kind == WindowKind::Lock && other_window
+}
+
+/// Size a lock window to the whole screen and put it on top.
+fn cover_screen(
+    conn: &RustConnection,
+    window: u32,
+    width: u16,
+    height: u16,
+) -> Result<(), PlatformError> {
+    conn.configure_window(
+        window,
+        &ConfigureWindowAux::new()
+            .x(0)
+            .y(0)
+            .width(u32::from(width))
+            .height(u32::from(height))
+            .stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+    )?;
+    Ok(())
 }
 
 /// The window an input or expose event is addressed to.

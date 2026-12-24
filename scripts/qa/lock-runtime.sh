@@ -6,12 +6,13 @@
 # Needs root in a disposable machine (it adds and removes a user and, if it is
 # missing, /etc/pam.d/slopos-lock). It checks:
 #   - with no PAM service file installed, slopos-lock refuses to lock and exits 3;
-#   - with the service installed, the lock covers the screen, a wrong password
-#     keeps it locked, and the right one unlocks it (exit 0);
+#   - with the service installed, the lock covers the screen, keeps covering it
+#     when it grows, a wrong password keeps it locked, and the right one unlocks
+#     it (exit 0);
 #   - neither password appears in the lock's log or output.
 # Not covered: logind Lock/Unlock, idle locking, suspend, and the
 # lockout delay on real hardware. Needs Xvfb, openbox, xdotool, useradd,
-# userdel, chpasswd, setpriv, ImageMagick import.
+# userdel, chpasswd, setpriv, xwininfo, python3, libXrandr, ImageMagick import.
 set -u
 if [ "$#" -lt 1 ]; then echo "usage: lock-runtime.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
@@ -85,11 +86,31 @@ check "it says why: $(head -n 1 "$WORK/nopam.out")" "$rc"
 
 # 2. With the service installed, the lock takes a password.
 install -m 644 "$PAMSRC" "$PAMFILE"
+# Lock a smaller screen than the server's, so that it can grow while locked.
+screen_size() { xwininfo -root | awk '/Width:|Height:/ { printf "%s ", $2 }'; }
+FULL="$(screen_size)"
+python3 -I "$(dirname "$0")/x11-resize-screen.py" 1024 640
+[ "$(screen_size)" = "1024 640 " ]
+check "the screen is 1024x640 before locking" $?
 as_user "$BIN" >"$WORK/lock.out" 2>&1 &
 LOCK=$!
 sleep 4
 kill -0 "$LOCK" 2>/dev/null
 check "the lock is running and covering the screen" $?
+# A display that grows while locked (one plugged in or enlarged) is covered too.
+# shellcheck disable=SC2086 # two numbers
+python3 -I "$(dirname "$0")/x11-resize-screen.py" $FULL
+sleep 1
+[ "$(screen_size)" = "$FULL" ]
+check "the screen grew to ${FULL% } while locked" $?
+lock_size="$(xwininfo -name 'Screen locked' | awk '/Width:|Height:/ { printf "%s ", $2 }')"
+[ "$lock_size" = "$FULL" ]
+check "the lock grew with it (lock ${lock_size:-none}, screen $FULL)" $?
+# The same fact as pixels: the bottom-right corner is the lock's backdrop.
+import -window root "$WORK/grown.png"
+corner=$(convert "$WORK/grown.png" -format '%[hex:u.p{1270,790}]' info: 2>/dev/null)
+[ "$corner" = "1E1E1E" ]
+check "the newly shown part of the screen is covered (${corner:-unread})" $?
 [ -n "$OUT" ] && import -window root "$OUT/lock-locked.png"
 # Something mapped after the lock (a notification, a new window) must not end
 # up above it: the lock raises itself when it is covered.
