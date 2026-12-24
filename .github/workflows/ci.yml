@@ -86,6 +86,17 @@ jobs:
         run: |
           cargo build --workspace --locked
           bash scripts/smoke-session.sh "$RUNNER_TEMP/smoke"
+      - name: Screen lock covers a growing screen and unlocks (Xvfb, root)
+        # Adds a throwaway user and /etc/pam.d/slopos-lock, and removes both.
+        # It runs from a copy because that user cannot read the runner's home.
+        run: |
+          set -euo pipefail
+          lock="$(mktemp -d)"
+          mkdir "$lock/bin"
+          cp target/debug/slopos-lock "$lock/bin/"
+          cp -r scripts packaging "$lock/"
+          chmod -R a+rX "$lock"
+          sudo bash "$lock/scripts/qa/lock-runtime.sh" "$lock/bin" "$RUNNER_TEMP/smoke/lock"
       - name: Calculator keyboard, pointer and AT-SPI QA at 1x and 2x
         run: bash scripts/run-calculator-qa.sh --bin-dir target/debug "$RUNNER_TEMP/smoke/calculator"
       - name: Upload smoke screenshots and logs
