@@ -1,23 +1,22 @@
 //! The polkit authentication agent on the system bus.
 //!
 //! The agent registers with `org.freedesktop.PolicyKit1.Authority`
-//! (`RegisterAuthenticationAgent`, subject `unix-process`) and serves
-//! `org.freedesktop.PolicyKit1.AuthenticationAgent` at its own object path.
-//! polkit calls `BeginAuthentication`, which returns at once; a request thread
-//! then runs the helper, asks the UI for the password through a [`PromptSink`]
-//! and, when the helper succeeds, calls `AuthenticationAgentResponse2` on the
-//! Authority. `CancelAuthentication` stops a request. The agent never checks
-//! or stores a password: the helper and polkit do that.
+//! (`RegisterAuthenticationAgent`, subject `unix-session`: the login session)
+//! and serves `org.freedesktop.PolicyKit1.AuthenticationAgent` at its own
+//! object path. polkit calls `BeginAuthentication` and takes its reply to mean
+//! that the authentication is over, so the call is answered only when a
+//! request thread, which runs the helper and asks the UI for the password
+//! through a [`PromptSink`], is done. The helper is setuid root and tells the
+//! Authority about a success itself; only root may. A wrong password is asked
+//! for again within the same call, [`ATTEMPTS`] times at most.
+//! `CancelAuthentication` stops a request. The agent never checks or stores a
+//! password: the helper and polkit do that.
 //!
-//! Target: polkit's agent API as shipped in polkit 0.105 and later (the
-//! `Response2` call carries the uid). Not run against a real polkitd yet.
+//! `scripts/qa/polkit-runtime.sh` runs it against a real polkitd and helper.
 
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
 };
 
 use tokio::sync::oneshot;
@@ -28,7 +27,7 @@ use zbus::{
 
 use super::{
     helper::{CancelToken, Conversation, Helper, HelperOutcome},
-    state::{choose_identity, AuthRequest, Failure, Identity, Phase},
+    state::{choose_identity, AuthRequest, Failure, Identity},
 };
 use crate::polkit::helper::username_for_uid;
 
@@ -41,6 +40,9 @@ pub const AGENT_INTERFACE: &str = "org.freedesktop.PolicyKit1.AuthenticationAgen
 /// Where the agent serves its interface. Any path works; polkit learns it
 /// from the registration call.
 pub const AGENT_OBJECT_PATH: &str = "/org/slopos/PolicyKit1/AuthenticationAgent";
+
+/// How many passwords one request accepts before it fails.
+pub const ATTEMPTS: u32 = 3;
 
 /// A `(sa{sv})` subject or identity as it crosses D-Bus.
 pub type Wire = (String, HashMap<String, OwnedValue>);
@@ -61,6 +63,19 @@ pub enum PolkitError {
     Thread(#[source] std::io::Error),
     #[error("could not encode a D-Bus value: {0}")]
     Encode(#[from] zbus::zvariant::Error),
+    #[error("this process belongs to no login session: {0}")]
+    NoSession(#[source] zbus::Error),
+}
+
+/// What `BeginAuthentication` answers when it did not authenticate. polkit
+/// tells a dismissed dialog apart from a failure by the error's name.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
+enum Refusal {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    Cancelled(String),
+    Failed(String),
 }
 
 /// What the UI needs to show one password prompt.
@@ -135,7 +150,9 @@ pub fn parse_start_time(stat: &str) -> Option<u64> {
     after_comm.split_whitespace().nth(22 - 3)?.parse().ok()
 }
 
-fn unix_process_subject() -> Result<Wire, PolkitError> {
+/// This process alone as a subject. The agent serves the login session; a
+/// check of the agent against itself uses this.
+pub fn process_subject() -> Result<Wire, PolkitError> {
     let stat = std::fs::read_to_string("/proc/self/stat").map_err(PolkitError::StartTime)?;
     let start_time = parse_start_time(&stat).ok_or_else(|| {
         PolkitError::StartTime(std::io::Error::other("unparsable /proc/self/stat"))
@@ -152,6 +169,45 @@ fn unix_process_subject() -> Result<Wire, PolkitError> {
     Ok(("unix-process".to_owned(), details))
 }
 
+/// The login session this process is in, as polkit's `unix-session` subject:
+/// `named` (`XDG_SESSION_ID`) when set, else logind's answer for this process.
+async fn session_subject(
+    connection: &Connection,
+    named: Option<String>,
+) -> Result<Wire, PolkitError> {
+    let id = match named.filter(|id| !id.is_empty()) {
+        Some(id) => id,
+        None => logind_session_id(connection)
+            .await
+            .map_err(PolkitError::NoSession)?,
+    };
+    let mut details = HashMap::new();
+    details.insert(
+        "session-id".to_owned(),
+        OwnedValue::try_from(Value::from(id))?,
+    );
+    Ok(("unix-session".to_owned(), details))
+}
+
+async fn logind_session_id(connection: &Connection) -> zbus::Result<String> {
+    const LOGIND: &str = "org.freedesktop.login1";
+    let reply = connection
+        .call_method(
+            Some(LOGIND),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "GetSessionByPID",
+            &(std::process::id(),),
+        )
+        .await?;
+    let path: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;
+    zbus::Proxy::new(connection, LOGIND, path, "org.freedesktop.login1.Session")
+        .await?
+        .get_property("Id")
+        .await
+}
+
+#[cfg(test)]
 fn unix_user_wire(uid: u32) -> Result<Wire, PolkitError> {
     let mut details = HashMap::new();
     details.insert("uid".to_owned(), OwnedValue::try_from(Value::from(uid))?);
@@ -171,28 +227,30 @@ struct ActiveRequest {
 /// State shared by the D-Bus object and the request threads.
 struct Shared {
     agent_uid: u32,
-    connection: Connection,
     sink: Arc<dyn PromptSink>,
     helper: Arc<dyn Helper>,
     active: Mutex<HashMap<String, Arc<ActiveRequest>>>,
-    /// The last helper run rejected the password, so polkit's next
-    /// BeginAuthentication is a retry that shows "Wrong password".
-    last_wrong_password: AtomicBool,
+}
+
+/// How a request thread ended.
+enum Ending {
+    Authenticated,
+    Dismissed,
+    Failed(Failure),
 }
 
 /// polkit's BeginAuthentication: validate, record the request and start its
-/// thread. Returns before any prompt is shown.
+/// thread. The receiver gets the thread's ending.
 fn begin(
     shared: &Arc<Shared>,
     action_id: String,
     message: String,
     cookie: String,
     identities: Vec<Wire>,
-) -> zbus::fdo::Result<()> {
+) -> Result<oneshot::Receiver<Ending>, Refusal> {
+    let refuse = |error: PolkitError| Refusal::Failed(error.to_string());
     if lock(&shared.active).contains_key(&cookie) {
-        return Err(zbus::fdo::Error::Failed(
-            PolkitError::DuplicateCookie(cookie).to_string(),
-        ));
+        return Err(refuse(PolkitError::DuplicateCookie(cookie)));
     }
     let offered: Vec<Identity> = identities
         .iter()
@@ -200,33 +258,36 @@ fn begin(
         .collect();
     let identity = choose_identity(&offered, shared.agent_uid)
         .cloned()
-        .ok_or_else(|| zbus::fdo::Error::Failed(PolkitError::NoIdentity.to_string()))?;
+        .ok_or_else(|| refuse(PolkitError::NoIdentity))?;
     let uid = match &identity {
         Identity::UnixUser { uid } => *uid,
-        Identity::Other { .. } => {
-            return Err(zbus::fdo::Error::Failed(
-                PolkitError::NoIdentity.to_string(),
-            ))
-        }
+        Identity::Other { .. } => return Err(refuse(PolkitError::NoIdentity)),
     };
-    let username = username_for_uid(uid)
-        .ok_or_else(|| zbus::fdo::Error::Failed(PolkitError::UnknownUser(uid).to_string()))?;
+    let username = username_for_uid(uid).ok_or_else(|| refuse(PolkitError::UnknownUser(uid)))?;
     let mut request = AuthRequest::new(&cookie, &action_id, &message, identity);
-    let after_wrong = shared.last_wrong_password.load(Ordering::SeqCst);
     request
-        .begin(after_wrong)
-        .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+        .begin()
+        .map_err(|error| Refusal::Failed(error.to_string()))?;
     let active = Arc::new(ActiveRequest {
         request: Mutex::new(request),
         cancel: CancelToken::default(),
     });
     lock(&shared.active).insert(cookie.clone(), Arc::clone(&active));
     let worker = Arc::clone(shared);
+    let (ended, ending) = oneshot::channel();
+    let name = cookie.clone();
     std::thread::Builder::new()
         .name("polkit-request".into())
-        .spawn(move || run(&worker, &active, &cookie, &username, uid))
-        .map_err(|error| zbus::fdo::Error::Failed(PolkitError::Thread(error).to_string()))?;
-    Ok(())
+        .spawn(move || {
+            let result = run(&worker, &active, &cookie, &username);
+            lock(&worker.active).remove(&cookie);
+            let _ = ended.send(result);
+        })
+        .map_err(|error| {
+            lock(&shared.active).remove(&name);
+            refuse(PolkitError::Thread(error))
+        })?;
+    Ok(ending)
 }
 
 /// polkit's CancelAuthentication: stop the request, kill its helper and close
@@ -246,106 +307,53 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// One request thread: run the helper, then settle the request.
-fn run(shared: &Arc<Shared>, active: &Arc<ActiveRequest>, cookie: &str, username: &str, uid: u32) {
-    // Read each field in its own statement: a guard taken inside one struct
-    // literal lives until the literal is finished, and a second lock of the
-    // same mutex in that literal would deadlock this thread.
-    let action_id = lock(&active.request).action_id.clone();
-    let message = lock(&active.request).message.clone();
-    let mut conversation = UiConversation {
-        shared,
-        active,
-        cookie,
-        action_id,
-        message,
-        username,
-    };
-    let outcome = shared
-        .helper
-        .authenticate(username, cookie, &mut conversation, &active.cancel);
-    match outcome {
-        HelperOutcome::Authenticated => respond_authorized(shared, active, cookie, uid),
-        HelperOutcome::WrongPassword => {
-            let _ = lock(&active.request).fail(Failure::WrongPassword, "reject");
-        }
-        HelperOutcome::Failed(_) => {
-            let _ = lock(&active.request).fail(Failure::Helper, "fail");
-        }
-        HelperOutcome::Cancelled => {
-            let _ = lock(&active.request).cancel();
-        }
-        HelperOutcome::Unavailable(_) => {
-            let _ = lock(&active.request).fail(Failure::HelperUnavailable, "fail");
-        }
-    }
-    lock(&shared.active).remove(cookie);
-    let phase = {
-        let mut request = lock(&active.request);
-        // A request the helper never settled (for example it authenticated
-        // without asking) must not stay live.
-        if matches!(
-            request.phase(),
-            Phase::Idle | Phase::Prompting | Phase::Verifying
-        ) {
-            let _ = request.fail(Failure::Helper, "fail");
-        }
-        request.phase()
-    };
-    shared.last_wrong_password.store(
-        phase == Phase::Failed(Failure::WrongPassword),
-        Ordering::SeqCst,
-    );
-    match phase {
-        Phase::Failed(Failure::WrongPassword) | Phase::Answered | Phase::Cancelled => {}
-        Phase::Failed(failure) => {
+/// One request thread: run the helper until the password is right, the user
+/// gives up or it cannot go on, and say how that went.
+fn run(shared: &Arc<Shared>, active: &Arc<ActiveRequest>, cookie: &str, username: &str) -> Ending {
+    loop {
+        // Read each field in its own statement: a guard taken inside one
+        // struct literal lives until the literal is finished, and a second
+        // lock of the same mutex in that literal would deadlock this thread.
+        let action_id = lock(&active.request).action_id.clone();
+        let message = lock(&active.request).message.clone();
+        let mut conversation = UiConversation {
+            shared,
+            active,
+            cookie,
+            action_id,
+            message,
+            username,
+        };
+        let outcome =
             shared
-                .sink
-                .send(UiCommand::Error(failure.message().to_owned()));
-        }
-        Phase::Idle | Phase::Prompting | Phase::Verifying => {}
+                .helper
+                .authenticate(username, cookie, &mut conversation, &active.cancel);
+        let failure = match outcome {
+            HelperOutcome::Authenticated => {
+                let _ = lock(&active.request).verified();
+                return Ending::Authenticated;
+            }
+            HelperOutcome::Cancelled => {
+                let _ = lock(&active.request).cancel();
+                return Ending::Dismissed;
+            }
+            HelperOutcome::WrongPassword => {
+                if lock(&active.request).attempt() < ATTEMPTS
+                    && lock(&active.request).retry().is_ok()
+                {
+                    continue;
+                }
+                Failure::WrongPassword
+            }
+            HelperOutcome::Failed(_) => Failure::Helper,
+            HelperOutcome::Unavailable(_) => Failure::HelperUnavailable,
+        };
+        let _ = lock(&active.request).fail(failure, "fail");
+        shared
+            .sink
+            .send(UiCommand::Error(failure.message().to_owned()));
+        return Ending::Failed(failure);
     }
-}
-
-/// The helper said SUCCESS: report the identity to polkit. Only a request
-/// still waiting for its answer may be authorized, so a cancel that raced
-/// the helper wins.
-fn respond_authorized(shared: &Arc<Shared>, active: &Arc<ActiveRequest>, cookie: &str, uid: u32) {
-    if lock(&active.request).phase() != Phase::Verifying {
-        return;
-    }
-    let result =
-        futures::executor::block_on(respond(&shared.connection, shared.agent_uid, cookie, uid));
-    let mut request = lock(&active.request);
-    match result {
-        Ok(()) => {
-            let _ = request.verified();
-        }
-        Err(_) => {
-            let _ = request.fail(Failure::Helper, "fail");
-        }
-    }
-}
-
-/// `AuthenticationAgentResponse2(uid, cookie, identity)`. The first uid is
-/// the agent's own user; the identity names the account authenticated.
-async fn respond(
-    connection: &Connection,
-    agent_uid: u32,
-    cookie: &str,
-    identity_uid: u32,
-) -> Result<(), PolkitError> {
-    let identity = unix_user_wire(identity_uid)?;
-    connection
-        .call_method(
-            Some(AUTHORITY_SERVICE),
-            AUTHORITY_PATH,
-            Some(AUTHORITY_INTERFACE),
-            "AuthenticationAgentResponse2",
-            &(agent_uid, cookie, identity),
-        )
-        .await?;
-    Ok(())
 }
 
 /// The helper's conversation: each PAM prompt becomes a UI prompt.
@@ -407,11 +415,16 @@ impl AgentObject {
         details: HashMap<String, String>,
         cookie: String,
         identities: Vec<Wire>,
-    ) -> zbus::fdo::Result<()> {
+    ) -> Result<(), Refusal> {
         // The icon and details are polkit's presentation hints; the dialog
         // uses the message and the action id.
         let _ = (icon_name, details);
-        begin(&self.shared, action_id, message, cookie, identities)
+        match begin(&self.shared, action_id, message, cookie, identities)?.await {
+            Ok(Ending::Authenticated) => Ok(()),
+            Ok(Ending::Dismissed) => Err(Refusal::Cancelled("dismissed".to_owned())),
+            Ok(Ending::Failed(failure)) => Err(Refusal::Failed(failure.message().to_owned())),
+            Err(_) => Err(Refusal::Failed("the request thread died".to_owned())),
+        }
     }
 
     async fn cancel_authentication(&self, cookie: String) -> zbus::fdo::Result<()> {
@@ -429,27 +442,37 @@ pub struct AgentService {
 }
 
 impl AgentService {
-    /// Serve the agent object on `connection` and register it. `connection`
-    /// is the system bus in production and a private bus in tests.
+    /// Serve the agent object on `connection` and register it for this login
+    /// session. `connection` is the system bus in production.
     pub async fn start(
         connection: Connection,
         sink: Arc<dyn PromptSink>,
         helper: Arc<dyn Helper>,
         object_path: &str,
     ) -> Result<Self, PolkitError> {
+        let named = std::env::var("XDG_SESSION_ID").ok();
+        let subject = session_subject(&connection, named).await?;
+        Self::start_for(connection, sink, helper, object_path, subject).await
+    }
+
+    /// As [`Self::start`], for a subject of the caller's choosing.
+    pub async fn start_for(
+        connection: Connection,
+        sink: Arc<dyn PromptSink>,
+        helper: Arc<dyn Helper>,
+        object_path: &str,
+        subject: Wire,
+    ) -> Result<Self, PolkitError> {
         let shared = Arc::new(Shared {
             agent_uid: current_uid(),
-            connection: connection.clone(),
             sink,
             helper,
             active: Mutex::new(HashMap::new()),
-            last_wrong_password: AtomicBool::new(false),
         });
         connection
             .object_server()
             .at(object_path, AgentObject { shared })
             .await?;
-        let subject = unix_process_subject()?;
         let locale = std::env::var("LANG").unwrap_or_else(|_| "C".to_owned());
         connection
             .call_method(
@@ -660,11 +683,12 @@ mod bus_tests {
                 .unwrap();
             let agent_name = agent.unique_name().unwrap().to_string();
             let (sink_tx, commands) = std_mpsc::channel();
-            let service = AgentService::start(
+            let service = AgentService::start_for(
                 agent,
                 Arc::new(sink_tx),
                 Arc::new(AcceptingHelper),
                 AGENT_OBJECT_PATH,
+                process_subject().unwrap(),
             )
             .await
             .expect("the agent registers with the fake Authority");
@@ -679,29 +703,36 @@ mod bus_tests {
             }
         }
 
-        /// polkit's BeginAuthentication, sent by the fake Authority to the agent.
-        async fn begin(&self, cookie: &str) -> zbus::Result<()> {
+        /// polkit's BeginAuthentication, sent by the fake Authority to the
+        /// agent. polkit takes the reply to mean the authentication is over,
+        /// so the call runs on its own task and the test watches it.
+        fn begin(&self, cookie: &str) -> tokio::task::JoinHandle<zbus::Result<()>> {
             let identities: Vec<Wire> = vec![
                 ("unix-group".to_owned(), HashMap::new()),
                 unix_user_wire(current_uid()).unwrap(),
             ];
-            self.authority
-                .call_method(
-                    Some(self.agent_name.as_str()),
-                    AGENT_OBJECT_PATH,
-                    Some(AGENT_INTERFACE),
-                    "BeginAuthentication",
-                    &(
-                        "org.example.install",
-                        "Install software.",
-                        "",
-                        HashMap::<String, String>::new(),
-                        cookie,
-                        identities,
-                    ),
-                )
-                .await
-                .map(drop)
+            let authority = self.authority.clone();
+            let agent = self.agent_name.clone();
+            let cookie = cookie.to_owned();
+            tokio::spawn(async move {
+                authority
+                    .call_method(
+                        Some(agent.as_str()),
+                        AGENT_OBJECT_PATH,
+                        Some(AGENT_INTERFACE),
+                        "BeginAuthentication",
+                        &(
+                            "org.example.install",
+                            "Install software.",
+                            "",
+                            HashMap::<String, String>::new(),
+                            cookie,
+                            identities,
+                        ),
+                    )
+                    .await
+                    .map(drop)
+            })
         }
 
         /// polkit's CancelAuthentication.
@@ -730,8 +761,23 @@ mod bus_tests {
         }
     }
 
+    /// The D-Bus error a finished BeginAuthentication came back with.
+    async fn refusal(call: tokio::task::JoinHandle<zbus::Result<()>>) -> String {
+        match tokio::time::timeout(WAIT, call).await.unwrap().unwrap() {
+            Err(zbus::Error::MethodError(name, _, _)) => name.to_string(),
+            other => panic!("expected a D-Bus error, got {other:?}"),
+        }
+    }
+
+    fn answer(request: PromptRequest, password: &str) {
+        request
+            .reply
+            .send(PromptReply::Password(Zeroizing::new(password.to_owned())))
+            .unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn registers_as_a_unix_process_agent_at_its_path() {
+    async fn registers_for_the_subject_at_its_path() {
         let harness = Harness::start().await;
         let (subject, path) = harness.registered.recv_timeout(WAIT).unwrap();
         assert_eq!(subject.0, "unix-process");
@@ -743,55 +789,82 @@ mod bus_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn correct_password_is_answered_to_the_authority() {
+    async fn the_call_returns_only_once_the_password_is_checked() {
         let harness = Harness::start().await;
-        harness.registered.recv_timeout(WAIT).unwrap();
-        harness.begin("cookie-ok").await.unwrap();
-
+        let call = harness.begin("cookie-ok");
         let request = harness.next_prompt();
         assert_eq!(request.cookie, "cookie-ok");
         assert_eq!(request.action_id, "org.example.install");
         assert_eq!(request.message, "Install software.");
         assert!(!request.wrong_password);
-        let PromptRequest { reply, .. } = request;
-        reply
-            .send(PromptReply::Password(Zeroizing::new(
-                "correct horse".to_owned(),
-            )))
-            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!call.is_finished(), "polkit would take that as the answer");
 
-        let (uid, cookie, identity) = harness.responses.recv_timeout(WAIT).unwrap();
-        assert_eq!(uid, current_uid(), "the agent's own uid comes first");
-        assert_eq!(cookie, "cookie-ok");
-        assert_eq!(identity.0, "unix-user");
-        assert_eq!(
-            u32::try_from(&identity.1["uid"]).unwrap(),
-            current_uid(),
-            "the agent's own user is the identity chosen"
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_user_cancelling_the_dialog_answers_nothing() {
-        let harness = Harness::start().await;
-        harness.registered.recv_timeout(WAIT).unwrap();
-        harness.begin("cookie-user-cancel").await.unwrap();
-        let PromptRequest { reply, .. } = harness.next_prompt();
-        reply.send(PromptReply::Cancel).unwrap();
+        answer(request, "correct horse");
+        tokio::time::timeout(WAIT, call)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("authenticated");
+        // The helper, which runs as root, is what answers the Authority.
         assert!(harness
             .responses
-            .recv_timeout(Duration::from_millis(500))
+            .recv_timeout(Duration::from_millis(300))
             .is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn polkit_cancelling_closes_the_prompt_and_answers_nothing() {
+    async fn a_wrong_password_asks_again_in_the_same_call() {
         let harness = Harness::start().await;
-        harness.registered.recv_timeout(WAIT).unwrap();
-        harness.begin("cookie-cancel").await.unwrap();
+        let call = harness.begin("cookie-retry");
+        answer(harness.next_prompt(), "wrong");
+        let again = harness.next_prompt();
+        assert!(again.wrong_password);
+        answer(again, "correct horse");
+        tokio::time::timeout(WAIT, call)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("authenticated on the second try");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn three_wrong_passwords_fail_the_request_and_say_so() {
+        let harness = Harness::start().await;
+        let call = harness.begin("cookie-wrong");
+        for _ in 0..3 {
+            answer(harness.next_prompt(), "wrong");
+        }
+        assert_eq!(
+            refusal(call).await,
+            "org.freedesktop.PolicyKit1.Error.Failed"
+        );
+        match harness.next_command() {
+            UiCommand::Error(message) => assert_eq!(message, "Wrong password"),
+            other => panic!("expected an error dialog, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_the_dialog_is_reported_as_cancelled() {
+        let harness = Harness::start().await;
+        let call = harness.begin("cookie-user-cancel");
+        let PromptRequest { reply, .. } = harness.next_prompt();
+        reply.send(PromptReply::Cancel).unwrap();
+        assert_eq!(
+            refusal(call).await,
+            "org.freedesktop.PolicyKit1.Error.Cancelled"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn polkit_cancelling_closes_the_prompt_and_ends_the_call() {
+        let harness = Harness::start().await;
+        let call = harness.begin("cookie-cancel");
         let request = harness.next_prompt();
         assert_eq!(request.cookie, "cookie-cancel");
 
+        // The call is still open, and the cancel has to get through anyway.
         harness.cancel("cookie-cancel").await;
         match harness.next_command() {
             UiCommand::Cancel { cookie } => assert_eq!(cookie, "cookie-cancel"),
@@ -799,10 +872,66 @@ mod bus_tests {
         }
         // The UI drops its reply when it closes the dialog.
         drop(request);
-        assert!(harness
-            .responses
-            .recv_timeout(Duration::from_millis(500))
-            .is_err());
+        assert_eq!(
+            refusal(call).await,
+            "org.freedesktop.PolicyKit1.Error.Cancelled"
+        );
+    }
+
+    /// Stands in for logind's manager and one session.
+    struct FakeLogin;
+
+    #[zbus::interface(name = "org.freedesktop.login1.Manager")]
+    impl FakeLogin {
+        #[zbus(name = "GetSessionByPID")]
+        fn get_session_by_pid(&self, pid: u32) -> zbus::zvariant::OwnedObjectPath {
+            let _ = pid;
+            zbus::zvariant::OwnedObjectPath::try_from("/org/freedesktop/login1/session/_37")
+                .unwrap()
+        }
+    }
+
+    struct FakeSession;
+
+    #[zbus::interface(name = "org.freedesktop.login1.Session")]
+    impl FakeSession {
+        #[zbus(property)]
+        fn id(&self) -> String {
+            "7".to_owned()
+        }
+    }
+
+    fn session_id(subject: &Wire) -> String {
+        assert_eq!(subject.0, "unix-session");
+        String::try_from(subject.1["session-id"].try_clone().unwrap()).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_agent_serves_the_login_session() {
+        let (_bus, address) = private_bus();
+        let _logind = Builder::address(address.as_str())
+            .unwrap()
+            .name("org.freedesktop.login1")
+            .unwrap()
+            .serve_at("/org/freedesktop/login1", FakeLogin)
+            .unwrap()
+            .serve_at("/org/freedesktop/login1/session/_37", FakeSession)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        let connection = Builder::address(address.as_str())
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        // The session the environment names, and otherwise logind's answer.
+        let named = session_subject(&connection, Some("c2".to_owned())).await;
+        assert_eq!(session_id(&named.unwrap()), "c2");
+        for unset in [None, Some(String::new())] {
+            let asked = session_subject(&connection, unset).await;
+            assert_eq!(session_id(&asked.unwrap()), "7");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

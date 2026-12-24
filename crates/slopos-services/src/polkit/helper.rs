@@ -4,15 +4,15 @@
 //! back the password. Verification happens inside the helper and polkit; this
 //! module never checks a password itself.
 //!
-//! Protocol (as shipped by polkit; checked against the helper's source
-//! strings, not yet against a running polkitd, so it is NOT_RUN):
+//! Protocol (as shipped by polkit; `scripts/qa/polkit-runtime.sh` runs it
+//! against a real polkitd):
 //! - stdin, first line: the cookie;
 //! - stdout lines: `PAM_PROMPT_ECHO_OFF <text>` / `PAM_PROMPT_ECHO_ON <text>`
 //!   (answer with one line on stdin), `PAM_ERROR_MSG <text>`,
 //!   `PAM_TEXT_INFO <text>`, then `SUCCESS` or `FAILURE`.
 //!
-//! On `SUCCESS` the helper has already answered the Authority; the agent
-//! then calls `AuthenticationAgentResponse2` itself (see `agent.rs`).
+//! On `SUCCESS` the helper, which is root, has already answered the Authority
+//! (`AuthenticationAgentResponse2`), so the agent does not.
 
 use std::{
     ffi::CStr,
