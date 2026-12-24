@@ -61,6 +61,9 @@ jobs:
         # them as ignored. This step runs only them, under Xvfb with a 24-bit
         # screen, the depth the capture code supports.
         run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo test -p slopos-screenshot --locked -- --ignored
+      - name: Session waits for the window manager (Xvfb)
+        # Also #[ignore]d for want of an X server. No window manager may run.
+        run: xvfb-run -a cargo test -p slopos-session --locked --bin slopos-session wm_ready -- --ignored
       - name: Architecture and spec checks
         run: |
           set -euo pipefail

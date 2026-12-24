@@ -6,6 +6,7 @@
 mod environment;
 mod supervisor;
 mod wake;
+mod wm_ready;
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -100,8 +101,13 @@ fn main() -> ExitCode {
     // The session agents ask for Wi-Fi passwords and Bluetooth pairing codes.
     // Without them NetworkManager and BlueZ get no answer and refuse.
     let mut agents = Child::new("session agents", Policy::Optional, spawn_session_agents);
-    // Give Openbox a moment to own the screen before the shell maps its bar.
-    thread::sleep(Duration::from_millis(150));
+    // A window mapped while Openbox is still starting can stay invisible until
+    // something else happens, so the shell waits for it to answer.
+    match wm_ready::wait(Duration::from_secs(30)) {
+        Ok(true) => log::info!("Openbox is ready"),
+        Ok(false) => log::warn!("Openbox did not answer; starting the shell anyway"),
+        Err(error) => log::warn!("could not wait for Openbox: {error}"),
+    }
     let mut shell = Child::new("SLOPOS shell", Policy::Important, spawn_shell);
     // Locks the screen on idle, before suspend and on logind requests.
     let mut lock_watch = Child::new("SLOPOS lock watcher", Policy::Optional, spawn_lock_watcher);

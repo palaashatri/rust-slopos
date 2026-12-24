@@ -105,6 +105,7 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 xdotool search --name '^SLOPOS Top Bar$' >/dev/null 2>&1 || fail "the menu bar never appeared"
+grep -q 'Openbox is ready' "$OUT/session.log" || fail "the shell was started before Openbox answered"
 pgrep -x openbox >/dev/null || fail "Openbox is not running"
 for _ in $(seq 1 50); do
   xdotool search --name '^SLOPOS Dock$' >/dev/null 2>&1 && break
