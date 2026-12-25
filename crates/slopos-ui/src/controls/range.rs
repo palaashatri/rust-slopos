@@ -405,15 +405,17 @@ impl Checkbox {
             width: size as u32,
             height: size as u32,
         };
-        surface.fill_rect(
-            check_box,
-            if self.pressed {
-                colors.bevel_shadow
-            } else {
-                colors.content
-            },
-        )?;
-        surface.stroke_rect(check_box, ink)?;
+        let box_fill = if self.pressed {
+            colors.bevel_shadow
+        } else {
+            colors.content
+        };
+        if style().surface == Surface::Flat {
+            paint_flat_frame(surface, check_box, style(), ink, Some(box_fill))?;
+        } else {
+            surface.fill_rect(check_box, box_fill)?;
+            surface.stroke_rect(check_box, ink)?;
+        }
         if self.checked {
             // A Classic "X"-free check: two strokes drawn with 2x2 dots.
             let points = [
@@ -502,7 +504,19 @@ impl ProgressBar {
 
     pub fn paint(&self, surface: &RasterSurface) -> Result<(), RenderError> {
         let colors = palette();
-        surface.fill_rect(self.bounds, colors.track)?;
+        let metrics = style();
+        let flat = metrics.surface == Surface::Flat;
+        if flat {
+            paint_flat_frame(
+                surface,
+                self.bounds,
+                metrics,
+                colors.border,
+                Some(colors.track),
+            )?;
+        } else {
+            surface.fill_rect(self.bounds, colors.track)?;
+        }
         let inner = Rect {
             x: self.bounds.x + 1,
             y: self.bounds.y + 1,
@@ -516,13 +530,19 @@ impl ProgressBar {
                 } else {
                     fraction.clamp(0.0, 1.0)
                 };
-                surface.fill_rect(
-                    Rect {
-                        width: (f64::from(inner.width) * fraction).round() as u32,
-                        ..inner
-                    },
-                    colors.menu_highlight,
-                )?;
+                let fill = Rect {
+                    width: (f64::from(inner.width) * fraction).round() as u32,
+                    ..inner
+                };
+                if flat {
+                    surface.fill_smooth_rounded_rect(
+                        fill,
+                        metrics.corner_radius.saturating_sub(metrics.border_width),
+                        colors.menu_highlight,
+                    )?;
+                } else {
+                    surface.fill_rect(fill, colors.menu_highlight)?;
+                }
             }
             None => {
                 surface.with_clip(inner, || {
@@ -542,7 +562,10 @@ impl ProgressBar {
                 })?;
             }
         }
-        surface.stroke_rect(self.bounds, colors.border)
+        if !flat {
+            surface.stroke_rect(self.bounds, colors.border)?;
+        }
+        Ok(())
     }
 
     pub fn accessibility_node(&self) -> accesskit::Node {
