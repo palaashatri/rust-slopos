@@ -33,7 +33,8 @@ check item that follows Files' state.*
   permanently after a confirmation.
 - **Archives:** Compress to zip or tar.gz; Extract Here for zip, tar, tar.gz,
   tar.xz and tar.zst. Extraction refuses absolute and `..` paths, never makes a
-  `.desktop` file executable, and caps the number of entries and bytes.
+  `.desktop` file executable, and caps the number of entries and bytes. When
+  entries are left out it says how many.
 - **Opening files:** uses the MIME default from `mimeapps.list`, or a desktop
   entry's `MimeType`, and falls back to `xdg-open`.
 - **Live refresh:** an inotify watcher updates the listing when the folder

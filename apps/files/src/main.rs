@@ -1371,6 +1371,15 @@ impl FilesApp {
     fn finish(&mut self, done: Finished) {
         self.running = None;
         let completed = done.completed;
+        // Said in a dialog: the listing that follows overwrites the status bar.
+        let left_out = match done.skipped {
+            0 => None,
+            count => Some(format!(
+                "{count} {} in the archive {} not extracted: unsafe paths, links that leave the folder, hard links, device files or repeated names.",
+                if count == 1 { "item" } else { "items" },
+                if count == 1 { "was" } else { "were" },
+            )),
+        };
         // A conflict after some entries committed: those are not asked about or
         // retried. Their cut items leave the clipboard, and the question covers
         // only the rest.
@@ -1433,6 +1442,17 @@ impl FilesApp {
             }
             Err(OpError::Cancelled) => self.set_status(format!("{} cancelled", operation.verb())),
             Err(error) => self.message(&format!("{} failed", operation.verb()), &error.to_string()),
+        }
+        // A later archive can fail after an earlier one left entries out; the
+        // error above then takes the dialog, and the count joins it.
+        if let Some(text) = left_out {
+            match &mut self.dialog {
+                Some((dialog, Pending::Message)) => {
+                    dialog.message = format!("{}\n{text}", dialog.message);
+                    dialog.layout(self.window);
+                }
+                _ => self.message("Some items were not extracted", &text),
+            }
         }
         self.refresh_listing();
     }
@@ -3278,6 +3298,7 @@ mod tests {
             },
             result: Err(OpError::ExistsAfter(dest.join("b.png"), vec![a.clone()])),
             completed: vec![a.clone()],
+            skipped: 0,
         });
         assert_eq!(
             app.clipboard,
@@ -3297,6 +3318,24 @@ mod tests {
     }
 
     #[test]
+    fn extracting_with_entries_left_out_says_how_many() {
+        let dir = fixture();
+        let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
+        app.initial_snapshot().unwrap();
+        let finished = |skipped| worker::Finished {
+            operation: worker::Operation::Extract(vec![dir.path().join("a.tar")]),
+            result: Ok(vec![dir.path().join("a")]),
+            completed: Vec::new(),
+            skipped,
+        };
+        app.finish(finished(0));
+        assert!(app.dialog.is_none(), "nothing to say about a whole archive");
+        app.finish(finished(3));
+        let (dialog, _) = app.dialog.as_ref().expect("a message");
+        assert!(dialog.message.starts_with("3 items"), "{}", dialog.message);
+    }
+
+    #[test]
     fn a_cut_moved_under_a_new_name_leaves_the_clipboard() {
         let dir = fixture();
         let mut app = FilesApp::new(dir.path().to_path_buf()).unwrap();
@@ -3312,6 +3351,7 @@ mod tests {
             },
             result: Ok(vec![dir.path().join("Folder").join("a 2.txt")]),
             completed: vec![a.clone()],
+            skipped: 0,
         });
         assert_eq!(app.clipboard, None, "the renamed move consumed the cut");
     }
@@ -3334,6 +3374,7 @@ mod tests {
             },
             result: Ok(vec![dir.path().join("Folder").join("a.txt")]),
             completed: vec![a.clone()],
+            skipped: 0,
         });
         assert_eq!(
             app.clipboard, None,
@@ -3358,6 +3399,7 @@ mod tests {
             },
             result: Ok(vec![dir.path().join("Folder").join("a.txt")]),
             completed: vec![a.clone()],
+            skipped: 0,
         });
         assert_eq!(
             app.clipboard,

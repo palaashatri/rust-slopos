@@ -12,6 +12,9 @@
 //! - the number of entries and the bytes written are bounded by the
 //!   archive's size and the free space, against archive bombs.
 //!
+//! Every entry left out for one of these reasons, or because its name was
+//! already taken, is counted, and Files says how many.
+//!
 //! A single top-level folder is not nested again: "Photos.zip" holding
 //! "Photos/…" gives "Photos", not "Photos/Photos".
 
@@ -227,6 +230,7 @@ struct Unpacker<'a> {
     entries: u64,
     links: Vec<(PathBuf, PathBuf)>,
     dirs: Vec<(PathBuf, u32)>,
+    skipped: u64,
     job: &'a Job,
 }
 
@@ -265,7 +269,10 @@ impl Unpacker<'_> {
         {
             Ok(file) => file,
             // A repeated name: the first one stays.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                self.skipped += 1;
+                return Ok(());
+            }
             Err(error) => return Err(io_error(&path)(error)),
         };
         let mut buffer = vec![0u8; 128 * 1024];
@@ -298,12 +305,15 @@ impl Unpacker<'_> {
         self.count()?;
         if link_stays_inside(relative, target) {
             self.links.push((relative.to_owned(), target.to_owned()));
+        } else {
+            self.skipped += 1;
         }
         Ok(())
     }
 
     /// Links last (nothing is written through them), then folder modes.
-    fn finish(self) -> OpResult<()> {
+    /// Returns how many entries were left out.
+    fn finish(mut self) -> OpResult<u64> {
         for (relative, target) in &self.links {
             let path = self.root.join(relative);
             if let Some(parent) = path.parent() {
@@ -312,16 +322,15 @@ impl Unpacker<'_> {
             // Links made earlier in this loop can sit in this link's path, so
             // the names the archive gave are not where the link would land.
             // Judge it by where it really is: its parent resolved on disk.
-            if !lands_inside(&self.root, &path, target) {
-                continue;
-            }
             // An existing name keeps the file that is already there.
-            let _ = symlink(target, &path);
+            if !lands_inside(&self.root, &path, target) || symlink(target, &path).is_err() {
+                self.skipped += 1;
+            }
         }
         for (path, mode) in self.dirs.iter().rev() {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode((mode & 0o777) | 0o700));
         }
-        Ok(())
+        Ok(self.skipped)
     }
 }
 
@@ -345,6 +354,7 @@ fn unpack_zip(file: Progress<'_, fs::File>, unpacker: &mut Unpacker<'_>) -> OpRe
                 false => OpError::NotArchive(archive_path.clone(), error.to_string()),
             })?;
         let Some(relative) = entry.enclosed_name().as_deref().and_then(entry_path) else {
+            unpacker.skipped += 1;
             continue;
         };
         let mode = entry.unix_mode().unwrap_or(0o644);
@@ -382,6 +392,7 @@ fn unpack_tar<R: Read>(reader: R, unpacker: &mut Unpacker<'_>) -> OpResult<()> {
             .map_err(|error| read_error(job, &archive_path, error))?
             .into_owned();
         let Some(relative) = entry_path(&raw) else {
+            unpacker.skipped += 1;
             continue;
         };
         if kind.is_dir() {
@@ -404,13 +415,23 @@ fn unpack_tar<R: Read>(reader: R, unpacker: &mut Unpacker<'_>) -> OpResult<()> {
         } else {
             // Hard links, devices and FIFOs are not recreated.
             unpacker.count()?;
+            unpacker.skipped += 1;
         }
     }
     Ok(())
 }
 
-/// Extract `archive` next to itself. Returns the folder created.
-pub fn extract(archive: &Path, job: &Job) -> OpResult<PathBuf> {
+/// What Extract Here made of one archive.
+#[derive(Debug)]
+pub struct Extracted {
+    /// The folder created.
+    pub folder: PathBuf,
+    /// Entries of the archive that are not in it (see the module docs).
+    pub skipped: u64,
+}
+
+/// Extract `archive` next to itself.
+pub fn extract(archive: &Path, job: &Job) -> OpResult<Extracted> {
     let name = archive
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -431,6 +452,7 @@ pub fn extract(archive: &Path, job: &Job) -> OpResult<PathBuf> {
         entries: 0,
         links: Vec::new(),
         dirs: Vec::new(),
+        skipped: 0,
         job,
     };
     let reader = Progress { inner: file, job };
@@ -458,11 +480,15 @@ pub fn extract(archive: &Path, job: &Job) -> OpResult<PathBuf> {
         Format::TarXz => unpack_xz(reader, &mut unpacker),
     }
     .and_then(|()| unpacker.finish());
-    if let Err(error) = result {
-        let _ = ops::delete_permanently(&partial);
-        return Err(error);
-    }
-    commit_extracted(&partial, &dir, stem)
+    let skipped = match result {
+        Ok(skipped) => skipped,
+        Err(error) => {
+            let _ = ops::delete_permanently(&partial);
+            return Err(error);
+        }
+    };
+    let folder = commit_extracted(&partial, &dir, stem)?;
+    Ok(Extracted { folder, skipped })
 }
 
 /// Largest zstd window accepted. Above the decoder's 128 MiB default, so
@@ -794,12 +820,12 @@ mod tests {
                 .starts_with("Project 2."));
             let before = tree(&folder);
             fs::rename(&folder, dir.path().join("original")).unwrap();
-            let out = extract(&archive, &Job::default()).unwrap();
+            let out = extract(&archive, &Job::default()).unwrap().folder;
             // One top-level folder: "Project", not "Project/Project".
             assert_eq!(out, dir.path().join("Project"));
             assert_eq!(tree(&out), before, "{format:?}");
             // Extracting again picks a free name.
-            let again = extract(&archive, &Job::default()).unwrap();
+            let again = extract(&archive, &Job::default()).unwrap().folder;
             assert_eq!(again, dir.path().join("Project 2"));
             assert!(fs::read_dir(dir.path())
                 .unwrap()
@@ -846,7 +872,10 @@ mod tests {
         fs::create_dir(&inner).unwrap();
         let archive = inner.join("bad.tar");
         hostile_tar(&archive);
-        let out = extract(&archive, &Job::default()).unwrap();
+        let extracted = extract(&archive, &Job::default()).unwrap();
+        // Two unsafe paths, two links that leave the folder, one hard link.
+        assert_eq!(extracted.skipped, 5);
+        let out = extracted.folder;
         assert_eq!(out, inner.join("bad"));
         assert_eq!(
             tree(&out),
@@ -857,6 +886,45 @@ mod tests {
         // setuid is dropped.
         let mode = fs::metadata(out.join("file.txt")).unwrap().mode();
         assert_eq!(mode & 0o7000, 0);
+    }
+
+    #[test]
+    fn a_repeated_name_counts_as_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("twice.tar");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut tar = tar::Builder::new(file);
+            for data in [&b"first"[..], b"second"] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                tar.append_data(&mut header, "a.txt", data).unwrap();
+            }
+            tar.finish().unwrap();
+        }
+        let extracted = extract(&archive, &Job::default()).unwrap();
+        assert_eq!(extracted.skipped, 1);
+        assert_eq!(fs::read(extracted.folder.join("a.txt")).unwrap(), b"first");
+    }
+
+    #[test]
+    fn a_zip_entry_that_climbs_out_counts_as_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("climb.zip");
+        {
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for name in ["../escape.txt", "kept.txt"] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(b"x").unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let extracted = extract(&archive, &Job::default()).unwrap();
+        assert_eq!(extracted.skipped, 1);
+        assert_eq!(tree(&extracted.folder), ["kept.txt (x)"]);
     }
 
     #[test]
@@ -876,7 +944,7 @@ mod tests {
             }
             tar.finish().unwrap();
         }
-        let out = extract(&archive, &Job::default()).unwrap();
+        let out = extract(&archive, &Job::default()).unwrap().folder;
         let mode = |name: &str| fs::metadata(out.join(name)).unwrap().mode() & 0o777;
         // The desktop runs an executable launcher and shows its `Name=`, so
         // an archive must not be able to ship one.
@@ -912,7 +980,7 @@ mod tests {
             link("a/b/l1/c/d/l2", "../../../../../escape");
             tar.finish().unwrap();
         }
-        let out = extract(&archive, &Job::default()).unwrap();
+        let out = extract(&archive, &Job::default()).unwrap().folder;
         let listing = tree(&out);
         assert!(
             listing.iter().any(|line| line == "a/b/l1 -> ../.."),
@@ -1005,7 +1073,7 @@ mod tests {
                 continue;
             }
             ran += 1;
-            let out = extract(&output, &Job::default()).unwrap();
+            let out = extract(&output, &Job::default()).unwrap().folder;
             assert_eq!(fs::read_to_string(out.join("hello.txt")).unwrap(), "hello");
             fs::remove_dir_all(out).unwrap();
         }
