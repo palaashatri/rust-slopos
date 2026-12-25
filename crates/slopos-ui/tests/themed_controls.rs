@@ -764,3 +764,54 @@ fn tree_disclosure_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+#[test]
+fn tabs_classic_output_is_unchanged() {
+    use slopos_ui::controls::tabs::TabStrip;
+    let _turn = lock();
+    let font = Font::system(12.0);
+    let hashes = golden_hashes(240, 40, |surface, _| {
+        let mut strip = TabStrip::new(1, &["General", "Display", "Sound"]);
+        strip.set_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 220,
+            height: 22,
+        });
+        strip.focused = true;
+        strip.paint(surface, &font).unwrap();
+    });
+    assert_eq!(hashes, TABS_GOLDEN, "Classic tab output changed");
+}
+const TABS_GOLDEN: &[u64] = &[
+    13837279183291682549,
+    6790935290004320760,
+    7285170345722466911,
+    15489443320015762605,
+    38597852497811206,
+    427767002587266823,
+    13860716370756026683,
+    14572901407943954449,
+];
+
+#[test]
+fn tabs_frame_follows_the_style() {
+    use slopos_ui::controls::tabs::TabStrip;
+    let font = Font::system(12.0);
+    assert_frame_follows_style(
+        240,
+        40,
+        (10, 10, 220, 22),
+        |surface, _| {
+            let mut strip = TabStrip::new(1, &["General", "Display", "Sound"]);
+            strip.set_bounds(Rect {
+                x: 10,
+                y: 10,
+                width: 220,
+                height: 22,
+            });
+            strip.paint(surface, &font).unwrap();
+        },
+        |colors| colors.bevel_shadow,
+    );
+}
