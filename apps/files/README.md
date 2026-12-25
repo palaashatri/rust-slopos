@@ -25,7 +25,9 @@ check item that follows Files' state.*
   right-click context menus.
 - **Operations:** copy, move, rename and new folder (Ctrl+Shift+N). Each
   operation runs in its own thread with a progress bar and Cancel. A copy
-  never replaces an existing file silently: the conflict dialog asks.
+  never replaces an existing file silently: the conflict dialog asks. A copy
+  keeps permissions, times, extended attributes and ACLs, and the owner and
+  group where you may set them; never setuid, setgid or file capabilities.
 - **Trash:** Delete moves items to the Trash (freedesktop spec). The Trash view
   can restore items, delete them, or empty the Trash. Shift+Delete deletes
   permanently after a confirmation.
