@@ -66,9 +66,14 @@ impl PasswordCheck for NoAuthentication {
 
 /// Map a PAM result to a verdict. Wrong credentials and an account that may
 /// not log in are rejections; anything else means the check could not run.
+///
+/// `New_Authtok_Reqd` (the password is due for a change) comes from the
+/// account check, which runs only after the password was accepted. The person
+/// is already logged in, so it unlocks; the change is asked for at the next
+/// login.
 pub fn verdict_for_code(code: PamReturnCode) -> Verdict {
     match code {
-        PamReturnCode::Success => Verdict::Accepted,
+        PamReturnCode::Success | PamReturnCode::New_Authtok_Reqd => Verdict::Accepted,
         PamReturnCode::Auth_Err
         | PamReturnCode::User_Unknown
         | PamReturnCode::MaxTries
@@ -293,6 +298,11 @@ pub(crate) mod tests {
         assert_eq!(
             verdict_for_code(PamReturnCode::Acct_Expired),
             Verdict::Rejected
+        );
+        // Only the account check says this, after the password was accepted.
+        assert_eq!(
+            verdict_for_code(PamReturnCode::New_Authtok_Reqd),
+            Verdict::Accepted
         );
         // A missing service or a broken stack must not unlock or count as a
         // wrong password.
