@@ -547,3 +547,56 @@ fn text_area_frame_follows_the_style() {
         |colors| colors.bevel_shadow,
     );
 }
+
+#[test]
+fn list_classic_output_is_unchanged() {
+    use slopos_ui::controls::list::ListView;
+    let _turn = lock();
+    let hashes = golden_hashes(120, 80, |surface, _| {
+        let mut list = ListView::new(1, "Folder contents", 18);
+        list.set_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 60,
+        });
+        list.set_len(6);
+        list.set_selection(&[1]);
+        list.focused = true;
+        list.paint(surface, |_, _, _, _| Ok(())).unwrap();
+    });
+    assert_eq!(hashes, LIST_GOLDEN, "Classic list output changed");
+}
+const LIST_GOLDEN: &[u64] = &[
+    6163012123131907485,
+    13457534517166205285,
+    13082565229927006785,
+    14255523160206694309,
+    17148200880188464493,
+    11656385018274460613,
+    7026850241259874781,
+    4796230931088904837,
+];
+
+#[test]
+fn list_frame_follows_the_style() {
+    use slopos_ui::controls::list::ListView;
+    // The list's frame is its scroll area grown by the 1px border.
+    assert_frame_follows_style(
+        120,
+        80,
+        (9, 9, 102, 62),
+        |surface, _| {
+            let mut list = ListView::new(1, "Folder contents", 18);
+            list.set_bounds(Rect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 60,
+            });
+            list.set_len(6);
+            list.paint(surface, |_, _, _, _| Ok(())).unwrap();
+        },
+        |colors| colors.bevel_shadow,
+    );
+}
