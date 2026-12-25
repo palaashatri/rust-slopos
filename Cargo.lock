@@ -3399,13 +3399,16 @@ name = "slopos-media"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "async-io",
  "env_logger",
+ "futures",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
  "slopos-ui",
  "tempfile",
  "thiserror 1.0.69",
+ "zbus 4.4.0",
 ]
 
 [[package]]
@@ -3436,6 +3439,7 @@ name = "slopos-portal"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "async-io",
  "env_logger",
  "futures",
  "libc",

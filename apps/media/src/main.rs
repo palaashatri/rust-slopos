@@ -9,6 +9,7 @@
 
 mod codecs;
 mod engine;
+mod inhibit;
 mod session;
 
 use std::path::{Path, PathBuf};
@@ -126,6 +127,8 @@ pub struct MediaApp {
     chooser: Option<FileChooser>,
     menu: MenuBar,
     ticking: bool,
+    /// Holds off the idle lock while a video plays.
+    idle: inhibit::IdleInhibitor,
     font: Font,
 }
 
@@ -159,6 +162,7 @@ impl MediaApp {
             chooser: None,
             menu: menu_bar(),
             ticking: false,
+            idle: inhibit::IdleInhibitor::new(),
             font: Font::system(12.0),
         };
         if let Err(error) = engine::init() {
@@ -729,6 +733,9 @@ impl App for MediaApp {
                 self.refresh_controls();
             }
         }
+        // A video keeps the screen unlocked while it plays; sound alone does
+        // not need the screen.
+        self.idle.set(self.session.holds_idle_lock());
         let title = self
             .path
             .as_deref()
@@ -840,6 +847,28 @@ mod tests {
         for factor in [1, 2] {
             let surface = RasterSurface::new(WIDTH, HEIGHT, Scale::new(factor).unwrap()).unwrap();
             app.paint(&surface);
+        }
+    }
+
+    #[test]
+    fn the_idle_lock_is_held_off_only_while_a_video_plays() {
+        let mut app = MediaApp::new(None, WakeSlot::default());
+        let mut control = Control::default();
+        let resize = Event::Resized {
+            width: WIDTH,
+            height: HEIGHT,
+        };
+        for (state, video, held) in [
+            (PlaybackState::Playing, true, true),
+            (PlaybackState::Paused, true, false),
+            (PlaybackState::Playing, false, false),
+            (PlaybackState::Playing, true, true),
+            (PlaybackState::Stopped, true, false),
+        ] {
+            app.session.state = state;
+            app.session.info.has_video = video;
+            app.event(&resize, &mut control);
+            assert_eq!(app.idle.wanted(), held, "{state:?}, video {video}");
         }
     }
 

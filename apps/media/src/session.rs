@@ -208,10 +208,22 @@ impl Session {
                 // Subtitles start on when the file has a track to show.
                 self.subtitle = (!self.info.subtitle_tracks.is_empty()).then_some(0);
             }
-            PlayerEvent::State(state) => self.state = *state,
+            // A failed file stays stopped: a state the engine reports after
+            // the failure in the same batch must not restart it.
+            PlayerEvent::State(state) => {
+                if self.failure.is_none() {
+                    self.state = *state;
+                }
+            }
             PlayerEvent::Frame => {}
             PlayerEvent::Unreadable(_) | PlayerEvent::MissingCodec(_) | PlayerEvent::Error(_) => {}
         }
+    }
+
+    /// Whether a video is playing and so holds off the idle lock. A failed
+    /// file never does, whatever state the engine reported after the failure.
+    pub fn holds_idle_lock(&self) -> bool {
+        self.failure.is_none() && self.state == PlaybackState::Playing && self.info.has_video
     }
 
     /// The transport action for the Play button, or `None` with no file.
@@ -593,6 +605,20 @@ mod tests {
         session.apply(&PlayerEvent::Error("boom".into()));
         assert_eq!(session.status_line("a.webm"), "Playback stopped");
         assert_eq!(session.seek_value_text(), "0:00 of 1:00");
+    }
+
+    #[test]
+    fn a_failed_file_never_holds_off_the_idle_lock() {
+        let mut session = Session::default();
+        session.begin();
+        session.apply(&PlayerEvent::Opened(info(true, false, &[])));
+        session.apply(&PlayerEvent::State(PlaybackState::Playing));
+        assert!(session.holds_idle_lock());
+        // The engine reports an error, then a playing state in the same batch.
+        session.apply(&PlayerEvent::Error("boom".into()));
+        session.apply(&PlayerEvent::State(PlaybackState::Playing));
+        assert_eq!(session.state, PlaybackState::Stopped);
+        assert!(!session.holds_idle_lock());
     }
 
     #[test]
