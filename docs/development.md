@@ -61,9 +61,11 @@ It writes screenshots and logs to `artifacts/smoke/` and is safe to run on a des
 
 ```bash
 cargo install cargo-deny --locked --version 0.22.3
+(status=0
 for workspace in . wayland; do
-  cargo deny --manifest-path "$PWD/$workspace/Cargo.toml" --config "$PWD/deny.toml" check advisories bans sources
+  cargo deny --manifest-path "$PWD/$workspace/Cargo.toml" --config "$PWD/deny.toml" check advisories bans sources || status=1
 done
+exit "$status")
 ```
 
 ## Running things from the source tree

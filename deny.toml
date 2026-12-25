@@ -1,3 +1,7 @@
+[graph]
+# Optional dependencies ship too: wgpu is behind slopos-ui's "gpu" feature.
+all-features = true
+
 [advisories]
 yanked = "deny"
 # A vulnerability or a withdrawn version fails wherever it sits in the graph.
