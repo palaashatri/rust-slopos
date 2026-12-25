@@ -1412,3 +1412,84 @@ fn progress_bar_track_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+/// The focus ring is a dotted outline in Classic and a solid outline in a
+/// flat style. The ring's top edge, 15px in, is a background pixel between two
+/// dots in Classic (the dots sit on even offsets) and a solid `focus` pixel in
+/// a flat style.
+#[test]
+fn focus_ring_follows_the_style() {
+    use slopos_ui::controls::button::paint_focus_ring;
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.focus == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(60, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            paint_focus_ring(
+                &surface,
+                Rect {
+                    x: 10,
+                    y: 10,
+                    width: 30,
+                    height: 20,
+                },
+            )
+            .unwrap();
+            let edge = surface.pixel(25 * factor, 10 * factor).unwrap();
+            if flat {
+                assert_eq!(
+                    edge,
+                    opaque(colors.focus),
+                    "{} ring is solid at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    edge,
+                    opaque(colors.surface),
+                    "{} ring is dotted at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
+
+#[test]
+fn focus_ring_classic_output_is_unchanged() {
+    use slopos_ui::controls::button::paint_focus_ring;
+    let _turn = lock();
+    let hashes = golden_hashes(60, 40, |surface, _| {
+        paint_focus_ring(
+            surface,
+            Rect {
+                x: 10,
+                y: 10,
+                width: 30,
+                height: 20,
+            },
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        hashes, FOCUS_RING_GOLDEN,
+        "Classic focus ring output changed"
+    );
+}
+const FOCUS_RING_GOLDEN: &[u64] = &[
+    8628214738125574626,
+    4854851060795851477,
+    8627912420623903692,
+    5775705920764942453,
+    2908490975375983200,
+    1301181586984788357,
+    15500591246120013375,
+    16646879282901459301,
+];
