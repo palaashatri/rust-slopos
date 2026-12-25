@@ -563,10 +563,7 @@ impl TopBar {
 
     /// The menus for the current focus: System menu first.
     fn rebuild_specs(&mut self) {
-        let mut specs = vec![menus::system_menu(
-            &self.can,
-            slopos_core::appearance::saved().map(|choice| choice.id),
-        )];
+        let mut specs = vec![menus::system_menu(&self.can)];
         let appmenu = self
             .dbusmenu
             .as_ref()

@@ -20,6 +20,7 @@ use x11rb::protocol::Event as XEvent;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
+use super::appearance_watch;
 use super::global_menu::Message as MenuMessage;
 use super::input::{InputMethod, Update as InputUpdate};
 use super::keys::{grab_masks, key_for, keycodes_for, keysym_for, modifier_mask, modifiers};
@@ -38,6 +39,7 @@ use crate::render::{
     gpu::WgpuExecutor,
     list::{DrawExecutor, DrawList},
 };
+use crate::theme;
 
 /// The host's own timer for waiting on another program's drag-and-drop
 /// answer. Apps cannot start it: their timer ids are theirs, and this is
@@ -407,6 +409,19 @@ pub fn run<A: App>(
     let mut control = Control {
         scale: Some(scale),
         ..Control::default()
+    };
+    // The saved appearance is followed while the window is open, so a change
+    // made elsewhere repaints it with the new theme. Without inotify the
+    // window keeps the theme it started with.
+    let mut appearance = match appearance_watch::config_home()
+        .ok_or_else(|| std::io::Error::other("no configuration home"))
+        .and_then(appearance_watch::AppearanceWatch::new)
+    {
+        Ok(watch) => Some(watch),
+        Err(error) => {
+            log::warn!("the appearance is not followed live: {error}");
+            None
+        }
     };
     // The input method is looked up once; its status reaches the app below.
     let input_proxy = wake.proxy.clone();
@@ -935,7 +950,12 @@ pub fn run<A: App>(
             .iter()
             .map(|(deadline, _)| deadline.saturating_duration_since(Instant::now()))
             .min();
-        let signalled = wait(conn.stream().as_raw_fd(), wake.read.as_raw_fd(), timeout)?;
+        let (signalled, appearance_queued) = wait(
+            conn.stream().as_raw_fd(),
+            wake.read.as_raw_fd(),
+            appearance.as_ref().map(|watch| watch.fd()),
+            timeout,
+        )?;
 
         let now = Instant::now();
         let (due, pending): (Vec<_>, Vec<_>) =
@@ -956,6 +976,17 @@ pub fn run<A: App>(
             app.event(&Event::Timer(id), &mut control);
         }
         let drained = wake.drain();
+        if let (true, Some(watch)) = (appearance_queued, appearance.as_mut()) {
+            match watch.read_changes() {
+                Ok(Some(text)) => {
+                    if theme::reload_appearance(text.as_deref()) {
+                        control.request_redraw();
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => log::warn!("could not read the appearance change: {error}"),
+            }
+        }
         deliver_input(&mut app, ime.drain(), &mut control);
         for message in menu_messages.try_iter() {
             let event = match message {
@@ -1606,9 +1637,15 @@ fn num_lock_mask(
         .map_or(0, |modifier| 1u16 << modifier)
 }
 
-/// Block until the X connection or the wake pipe is readable, or `timeout`.
-/// Reports whether the wake pipe was readable.
-fn wait(x_fd: RawFd, wake_fd: RawFd, timeout: Option<Duration>) -> std::io::Result<bool> {
+/// Block until the X connection, the wake pipe or the appearance watch is
+/// readable, or `timeout`. Reports whether the wake pipe and whether the
+/// appearance watch were readable.
+fn wait(
+    x_fd: RawFd,
+    wake_fd: RawFd,
+    appearance_fd: Option<RawFd>,
+    timeout: Option<Duration>,
+) -> std::io::Result<(bool, bool)> {
     let mut fds = [
         libc::pollfd {
             fd: x_fd,
@@ -1620,19 +1657,29 @@ fn wait(x_fd: RawFd, wake_fd: RawFd, timeout: Option<Duration>) -> std::io::Resu
             events: libc::POLLIN,
             revents: 0,
         },
+        libc::pollfd {
+            fd: appearance_fd.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        },
     ];
+    // A negative descriptor is ignored by poll(2), so a missing watch costs nothing.
+    let count = if appearance_fd.is_some() { 3 } else { 2 };
     let timeout_ms = timeout
         .map(|duration| duration.as_millis().min(i32::MAX as u128) as i32)
         .unwrap_or(-1);
-    // SAFETY: polling two valid descriptors in a local array.
-    let result = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+    // SAFETY: polling valid descriptors from a local array.
+    let result = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, timeout_ms) };
     if result < 0 {
         let error = std::io::Error::last_os_error();
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error);
         }
     }
-    Ok(fds[1].revents & libc::POLLIN != 0)
+    Ok((
+        fds[1].revents & libc::POLLIN != 0,
+        fds[2].revents & libc::POLLIN != 0,
+    ))
 }
 
 /// Where frames go for one drawable: its connection, graphics context and the

@@ -1,6 +1,7 @@
 //! Window hosting. An [`App`] receives [`Event`]s and paints into a
 //! [`RasterSurface`]; the platform host owns the native window.
 
+pub mod appearance_watch;
 pub mod global_menu;
 #[cfg(feature = "ibus")]
 pub mod ibus;

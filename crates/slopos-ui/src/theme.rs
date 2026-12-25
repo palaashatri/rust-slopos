@@ -390,6 +390,56 @@ pub fn activate(name: &str) -> bool {
     }
 }
 
+/// Appearance id to built-in theme name, as `slopos_core::appearance` maps
+/// them. The toolkit cannot depend on that crate, so a Control Panels test
+/// checks that the two tables agree. Graphite and OLED both select Classic
+/// Dark, and the Modern choices select their own themes.
+pub const APPEARANCE_THEMES: &[(&str, &str)] = &[
+    ("platinum", "Platinum"),
+    ("classic", "Classic Light"),
+    ("graphite", "Classic Dark"),
+    ("oled", "Classic Dark"),
+    ("classic-high-contrast", "Classic High Contrast"),
+    ("modern-light", "Modern Light"),
+    ("modern-dark", "Modern Dark"),
+    ("modern-monokai", "Modern Monokai"),
+    ("modern-hacker", "Modern Hacker"),
+    ("modern-high-contrast", "Modern High Contrast"),
+];
+
+/// The theme name for a saved appearance id, compared without case and
+/// surrounding space. `None` for an unknown id.
+pub fn theme_for_appearance(id: &str) -> Option<&'static str> {
+    let id = id.trim();
+    APPEARANCE_THEMES
+        .iter()
+        .find(|(known, _)| known.eq_ignore_ascii_case(id))
+        .map(|(_, theme)| *theme)
+}
+
+/// The theme a saved appearance file selects. A missing, unreadable or unknown
+/// value is Platinum, as it is for the session and for `slopos_core`.
+pub fn theme_for_saved(text: Option<&str>) -> &'static str {
+    text.and_then(theme_for_appearance).unwrap_or("Platinum")
+}
+
+/// The theme to switch to when the appearance file now holds `text`, given
+/// the name of the theme in use. `None` when the file selects that theme
+/// already, so nothing needs to change.
+pub fn pending_appearance_theme(active: &str, text: Option<&str>) -> Option<&'static str> {
+    let wanted = theme_for_saved(text);
+    (wanted != active).then_some(wanted)
+}
+
+/// Apply the appearance file's current contents to the process. Returns `true`
+/// when the active theme changed; the caller repaints its windows then.
+pub fn reload_appearance(text: Option<&str>) -> bool {
+    match pending_appearance_theme(&active_theme().name, text) {
+        Some(name) => activate(name),
+        None => false,
+    }
+}
+
 /// The palette for the current process: Platinum unless [`THEME_ENV`] named
 /// another theme or [`activate`] chose one.
 pub fn palette() -> &'static Palette {
@@ -584,6 +634,40 @@ mod tests {
             .unwrap();
         assert_eq!(initial_index(Some("Modern Dark")), dark);
         assert_eq!(initial_index(Some("  Modern Dark \n")), dark);
+    }
+
+    #[test]
+    fn every_appearance_id_selects_a_builtin_theme() {
+        for (id, theme) in APPEARANCE_THEMES {
+            assert!(theme_by_name(theme).is_some(), "{id} -> {theme}");
+            assert_eq!(theme_for_appearance(id), Some(*theme), "{id}");
+        }
+        assert_eq!(theme_for_appearance(" Graphite\n"), Some("Classic Dark"));
+        assert_eq!(theme_for_appearance("oled"), Some("Classic Dark"));
+        assert_eq!(theme_for_appearance("modern-dark"), Some("Modern Dark"));
+        assert_eq!(theme_for_appearance("custom"), None);
+        assert_eq!(theme_for_appearance(""), None);
+    }
+
+    #[test]
+    fn a_missing_or_unknown_saved_appearance_is_platinum() {
+        assert_eq!(theme_for_saved(None), "Platinum");
+        assert_eq!(theme_for_saved(Some("../../etc\n")), "Platinum");
+        assert_eq!(theme_for_saved(Some("modern-hacker\n")), "Modern Hacker");
+    }
+
+    #[test]
+    fn a_saved_change_names_the_theme_to_switch_to_only_when_it_differs() {
+        assert_eq!(
+            pending_appearance_theme("Platinum", Some("graphite\n")),
+            Some("Classic Dark")
+        );
+        assert_eq!(pending_appearance_theme("Classic Dark", Some("oled")), None);
+        assert_eq!(
+            pending_appearance_theme("Modern Dark", None),
+            Some("Platinum")
+        );
+        assert_eq!(pending_appearance_theme("Platinum", Some("garbage")), None);
     }
 
     #[test]

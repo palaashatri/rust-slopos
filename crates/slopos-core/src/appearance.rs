@@ -104,26 +104,14 @@ pub const APPEARANCES: &[Appearance] = &[
 /// The appearance of a session where nothing is saved.
 pub const DEFAULT_ID: &str = "platinum";
 
-/// The ids a person is offered: the Mac OS 9 look, the plainer System 7 one, a
-/// dark one and high contrast. The others stay in [`APPEARANCES`] so that a
-/// choice saved earlier keeps working.
-pub const OFFERED_IDS: [&str; 4] = ["platinum", "classic", "graphite", "classic-high-contrast"];
-
 /// The appearance used when nothing is saved.
 pub fn default_appearance() -> &'static Appearance {
     find(DEFAULT_ID).unwrap_or(&APPEARANCES[0])
 }
 
-/// What an appearance picker lists: the offered choices and, when it is not
-/// one of them, the choice in use, so the list always shows the current state.
-pub fn offered(current: Option<&str>) -> Vec<&'static Appearance> {
-    let mut list: Vec<_> = OFFERED_IDS.iter().filter_map(|id| find(id)).collect();
-    if let Some(current) = current.and_then(find) {
-        if !list.iter().any(|choice| choice.id == current.id) {
-            list.push(current);
-        }
-    }
-    list
+/// What an appearance picker lists: every choice, in table order.
+pub fn offered() -> Vec<&'static Appearance> {
+    APPEARANCES.iter().collect()
 }
 
 /// The choice with this id, compared case-insensitively and ignoring
@@ -182,13 +170,21 @@ mod tests {
     }
 
     #[test]
-    fn pickers_offer_four_choices_and_an_older_saved_one_stays_visible() {
-        let ids = |current| offered(current).iter().map(|a| a.id).collect::<Vec<_>>();
-        assert_eq!(ids(None), OFFERED_IDS);
-        assert_eq!(ids(Some("graphite")), ids(None), "listed once");
-        assert_eq!(ids(Some("oled")).last(), Some(&"oled"));
-        assert_eq!(ids(Some("nonsense")), ids(None));
+    fn pickers_offer_every_appearance_in_table_order() {
+        let ids = offered().iter().map(|a| a.id).collect::<Vec<_>>();
+        let table = APPEARANCES.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids, table);
+        for id in ["graphite", "oled", "modern-dark", "modern-hacker"] {
+            assert!(ids.contains(&id), "{id} is offered");
+        }
         assert_eq!(default_appearance().id, DEFAULT_ID);
+    }
+
+    #[test]
+    fn graphite_and_oled_select_classic_dark_and_modern_dark_is_its_own_theme() {
+        assert_eq!(find("graphite").unwrap().theme, "Classic Dark");
+        assert_eq!(find("oled").unwrap().theme, "Classic Dark");
+        assert_eq!(find("modern-dark").unwrap().theme, "Modern Dark");
     }
 
     #[test]

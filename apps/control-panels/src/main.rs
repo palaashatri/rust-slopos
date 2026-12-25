@@ -431,7 +431,7 @@ const APPEARANCE_ROW: u32 = 24;
 
 /// Fill the picker with the offered appearances and select the one in use.
 fn show_appearances(list: &mut ListView, current: Option<&str>) {
-    let choices = offered(current);
+    let choices = offered();
     list.set_len(choices.len());
     let id = current.unwrap_or(default_appearance().id);
     if let Some(index) = choices.iter().position(|choice| choice.id == id) {
@@ -2299,7 +2299,7 @@ impl ControlPanels {
 
     /// The choices the Appearance page lists, in its order.
     fn appearances(&self) -> Vec<&'static Appearance> {
-        offered(self.appearance.as_deref())
+        offered()
     }
 
     fn open_suspend_confirm(&mut self) {
