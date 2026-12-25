@@ -401,8 +401,9 @@ fn saver_changed(
     held: &Held,
     gone_owner: Option<&str>,
 ) {
-    let waiting: Vec<(OwnedObjectPath, u64)> = {
+    let (waiting, given_back): (Vec<(OwnedObjectPath, u64)>, Vec<Cookie>) = {
         let mut table = lock(held);
+        let mut given_back = Vec::new();
         if let Some(gone_owner) = gone_owner {
             for holding in table.values_mut() {
                 if holding
@@ -410,16 +411,30 @@ fn saver_changed(
                     .as_ref()
                     .is_some_and(|cookie| cookie.owner == gone_owner)
                 {
-                    holding.cookie = None;
+                    given_back.extend(holding.cookie.take());
                 }
             }
         }
-        table
+        let waiting = table
             .iter()
             .filter(|(_, holding)| holding.cookie.is_none() && !holding.asking)
             .map(|(handle, holding)| (handle.clone(), holding.serial))
-            .collect()
+            .collect();
+        (waiting, given_back)
     };
+    // The cookies were issued by the owner that is no longer the name's
+    // owner, but it may still be connected: give each one back to it. Nothing
+    // waits for the answer, and `un_inhibit` bounds the call.
+    for cookie in given_back {
+        let (runner, saver) = (saver.clone(), saver.clone());
+        runner
+            .executor()
+            .spawn(
+                async move { un_inhibit(&saver, &cookie).await },
+                "release of a replaced hold",
+            )
+            .detach();
+    }
     for (handle, serial) in waiting {
         start_asking(connection, saver, held, &handle, serial);
     }
@@ -1187,6 +1202,66 @@ mod tests {
                 .is_err(),
             "nothing more is sent"
         );
+    }
+
+    #[test]
+    fn a_cookie_dropped_for_a_new_owner_is_given_back_to_the_old_one() {
+        let bus = private_bus();
+        let (portal, saver_side) = (
+            connect(&bus).build().unwrap(),
+            connect(&bus).build().unwrap(),
+        );
+        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
+        let (first_calls, first_received) = mpsc::channel();
+        let first = connect(&bus)
+            .serve_at(
+                SAVER_PATH,
+                FakeScreenSaver {
+                    calls: first_calls,
+                    inhibit_gate: Gate::default(),
+                    release_gate: Gate::default(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        first
+            .request_name_with_flags(SAVER, fdo::RequestNameFlags::AllowReplacement.into())
+            .unwrap();
+        let frontend = connect(&bus).build().unwrap();
+        inhibit(&frontend, &portal, IDLE).unwrap();
+        assert!(next(&first_received).starts_with("Inhibit"));
+        // The reply reaches the portal, which keeps the cookie.
+        std::thread::sleep(Duration::from_millis(300));
+
+        // A replacement takes the name while the first instance stays connected.
+        let (second_calls, second_received) = mpsc::channel();
+        let second = connect(&bus)
+            .serve_at(
+                SAVER_PATH,
+                FakeScreenSaver {
+                    calls: second_calls,
+                    inhibit_gate: Gate::default(),
+                    release_gate: Gate::default(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        second
+            .request_name_with_flags(SAVER, fdo::RequestNameFlags::ReplaceExisting.into())
+            .unwrap();
+        let asked = second_received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the replacement is asked for the hold");
+        assert!(asked.starts_with("Inhibit"), "{asked}");
+        let given_back = first_received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the cookie is given back to the instance that issued it");
+        assert_eq!(given_back, "UnInhibit 7");
+
+        close(&frontend, &portal).unwrap();
+        assert_eq!(next(&second_received), "UnInhibit 7");
     }
 
     #[test]
