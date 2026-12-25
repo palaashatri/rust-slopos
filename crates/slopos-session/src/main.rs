@@ -563,6 +563,12 @@ mod tests {
         assert!(lock_is_held(&reader));
 
         drop(writer);
+        // Other tests in this binary start programs. A child between fork and
+        // exec still holds a copy of the descriptor, and with it the lock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while lock_is_held(&reader) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert!(!lock_is_held(&reader));
         let _ = fs::remove_file(&path);
     }
