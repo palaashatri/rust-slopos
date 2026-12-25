@@ -1269,3 +1269,146 @@ fn slider_knob_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+#[test]
+fn checkbox_classic_output_is_unchanged() {
+    use slopos_ui::controls::range::Checkbox;
+    let _turn = lock();
+    let font = Font::system(12.0);
+    let hashes = golden_hashes(120, 40, |surface, _| {
+        let mut check = Checkbox::new(1, "Mute", true).at(10, 10);
+        check.font = font.clone();
+        check.focused = true;
+        check.paint(surface).unwrap();
+    });
+    assert_eq!(hashes, CHECKBOX_GOLDEN, "Classic checkbox output changed");
+}
+const CHECKBOX_GOLDEN: &[u64] = &[
+    13773318437610577756,
+    14482467299464528476,
+    18345845363030019401,
+    7664478945322261161,
+    16551014748868790414,
+    8028960230162728480,
+    13088134703399923506,
+    8137620837787862929,
+];
+
+/// The check box is an outline of its size (12px, at y + 4 in a 20px row):
+/// square in Classic, rounded in a flat style. Checks its top-left corner.
+#[test]
+fn checkbox_box_follows_the_style() {
+    use slopos_ui::controls::range::Checkbox;
+    let _turn = lock();
+    let font = Font::system(12.0);
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.ink == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(120, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let mut check = Checkbox::new(1, "Mute", true).at(10, 10);
+            check.font = font.clone();
+            check.paint(&surface).unwrap();
+            let corner = surface.pixel(10 * factor, 14 * factor).unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.ink),
+                    "{} box corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.ink),
+                    "{} box corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
+
+#[test]
+fn progress_bar_classic_output_is_unchanged() {
+    use slopos_ui::controls::range::ProgressBar;
+    let _turn = lock();
+    let hashes = golden_hashes(160, 40, |surface, _| {
+        let mut bar = ProgressBar::new(1, "Copying");
+        bar.bounds = Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 12,
+        };
+        bar.fraction = Some(0.4);
+        bar.paint(surface).unwrap();
+    });
+    assert_eq!(
+        hashes, PROGRESS_GOLDEN,
+        "Classic progress bar output changed"
+    );
+}
+const PROGRESS_GOLDEN: &[u64] = &[
+    8122620495389041737,
+    7388949680896555461,
+    9843310738452907397,
+    7520933556232106757,
+    17711488057897466917,
+    12950493137901508901,
+    18412284716284583269,
+    4823463396828806853,
+];
+
+/// The progress bar's track is its whole rectangle, outlined in `border`:
+/// square in Classic, a rounded outline in a flat style. Checks the top-left
+/// corner.
+#[test]
+fn progress_bar_track_follows_the_style() {
+    use slopos_ui::controls::range::ProgressBar;
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(160, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let mut bar = ProgressBar::new(1, "Copying");
+            bar.bounds = Rect {
+                x: 10,
+                y: 10,
+                width: 120,
+                height: 12,
+            };
+            bar.fraction = Some(0.4);
+            bar.paint(&surface).unwrap();
+            let corner = surface.pixel(10 * factor, 10 * factor).unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} track corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} track corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
