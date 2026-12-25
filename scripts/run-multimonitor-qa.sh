@@ -63,7 +63,10 @@ done
 
 TOP_BAR_WIN="$(xdotool search --onlyvisible --name "^SLOPOS Top Bar$" | tail -n 1)"
 test -n "$TOP_BAR_WIN"
-! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
+if xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1; then
+  echo "the retired application strip is on screen" >&2
+  exit 1
+fi
 
 # Check Top Bar width spans the multi-monitor display
 TOP_BAR_GEO="$(xdotool getwindowgeometry --shell "$TOP_BAR_WIN")"
