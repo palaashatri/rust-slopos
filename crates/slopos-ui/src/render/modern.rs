@@ -78,6 +78,36 @@ fn rounded_rect_path(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Op
     builder.finish()
 }
 
+/// The outline of a rounded rectangle, `stroke` device pixels wide, as an
+/// outer and an inner contour. Fill it with even-odd so the inner contour is
+/// a hole. A stroke too wide for the rectangle is the solid outer shape.
+fn rounded_ring_path(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    stroke: f32,
+) -> Option<Path> {
+    let outer = rounded_rect_path(x, y, width, height, radius)?;
+    let (inner_width, inner_height) = (width - 2.0 * stroke, height - 2.0 * stroke);
+    if inner_width <= 0.0 || inner_height <= 0.0 {
+        return Some(outer);
+    }
+    let inner_radius = (radius.clamp(0.0, width.min(height) / 2.0) - stroke).max(0.0);
+    let inner = rounded_rect_path(
+        x + stroke,
+        y + stroke,
+        inner_width,
+        inner_height,
+        inner_radius,
+    )?;
+    let mut builder = PathBuilder::new();
+    builder.push_path(&outer);
+    builder.push_path(&inner);
+    builder.finish()
+}
+
 /// `(value + 127) / 255` for `value <= 255 * 255`, the rounded product of two
 /// 8-bit fractions.
 fn div255(value: u32) -> u32 {
@@ -300,6 +330,58 @@ impl RasterSurface {
                 pixel[3] = (source_alpha + div255(u32::from(pixel[3]) * keep)) as u8;
             }
         }
+        Ok(())
+    }
+
+    /// Stroke the outline of a rounded rectangle: a ring `width` logical pixels
+    /// wide just inside `rect`, with anti-aliased corners of `radius` (clamped
+    /// as in [`Self::fill_smooth_rounded_rect`]). Source-over, the colour's
+    /// alpha is the coverage, clipped like every other fill. A zero width or
+    /// an empty rectangle paints nothing.
+    pub fn stroke_smooth_rounded_rect(
+        &self,
+        rect: Rect,
+        radius: u32,
+        width: u32,
+        color: Color,
+    ) -> Result<(), RenderError> {
+        let device = rect
+            .to_device(self.scale())
+            .ok_or(RenderError::GeometryOverflow)?;
+        if let Some(recorder) = &self.recorder {
+            return recorder.record(DrawCommand::SmoothRoundedRing {
+                rect,
+                radius,
+                width,
+                color,
+            });
+        }
+        if device.width == 0 || device.height == 0 || width == 0 || color.alpha == 0 {
+            return Ok(());
+        }
+        let factor = self.scale().factor();
+        let scaled_radius = radius.min(MAX_CORNER_RADIUS).saturating_mul(factor);
+        let Some(path) = rounded_ring_path(
+            device.x as f32,
+            device.y as f32,
+            device.width as f32,
+            device.height as f32,
+            scaled_radius as f32,
+            width.saturating_mul(factor) as f32,
+        ) else {
+            return Ok(());
+        };
+        let mut paint = Paint::default();
+        paint.set_color(to_skia(color));
+        paint.anti_alias = true;
+        let mask = self.clip_mask();
+        self.pixmap.borrow_mut().fill_path(
+            &path,
+            &paint,
+            FillRule::EvenOdd,
+            Transform::identity(),
+            mask.as_ref(),
+        );
         Ok(())
     }
 
@@ -593,6 +675,55 @@ mod tests {
         }
         let list: DrawList = recorded.take_recording().unwrap();
         assert_eq!(list.commands().len(), 2);
+        let replayed = RasterSurface::new(50, 50, scale).unwrap();
+        list.execute(&replayed).unwrap();
+        assert_eq!(&*direct.data(), &*replayed.data());
+    }
+
+    #[test]
+    fn a_ring_is_a_one_pixel_outline_with_a_rounded_corner_and_an_empty_middle() {
+        let canvas = surface(40, 30, 1);
+        canvas.clear(Color::WHITE).unwrap();
+        canvas
+            .stroke_smooth_rounded_rect(rect(4, 4, 30, 20), 8, 1, RED)
+            .unwrap();
+        // The straight top edge is solid, the corner is cut away, the middle is
+        // untouched.
+        assert_eq!(canvas.pixel(19, 4), Some(0xffff_0000));
+        assert_eq!(canvas.pixel(4, 4), Some(0xffff_ffff));
+        assert_eq!(canvas.pixel(19, 14), Some(0xffff_ffff));
+    }
+
+    #[test]
+    fn a_ring_wider_than_its_rect_is_solid_and_a_zero_width_draws_nothing() {
+        let canvas = surface(20, 20, 1);
+        canvas.clear(Color::WHITE).unwrap();
+        canvas
+            .stroke_smooth_rounded_rect(rect(2, 2, 4, 4), 2, 3, RED)
+            .unwrap();
+        assert_eq!(canvas.pixel(4, 4), Some(0xffff_0000));
+        let untouched = surface(20, 20, 1);
+        untouched.clear(Color::WHITE).unwrap();
+        untouched
+            .stroke_smooth_rounded_rect(rect(2, 2, 4, 4), 2, 0, RED)
+            .unwrap();
+        let blank = surface(20, 20, 1);
+        blank.clear(Color::WHITE).unwrap();
+        assert_eq!(&*untouched.data(), &*blank.data());
+    }
+
+    #[test]
+    fn recording_and_replaying_a_ring_matches_direct_drawing() {
+        let scale = Scale::new(2).unwrap();
+        let direct = RasterSurface::new(50, 50, scale).unwrap();
+        let recorded = RasterSurface::recording(50, 50, scale, 4).unwrap();
+        for target in [&direct, &recorded] {
+            target
+                .stroke_smooth_rounded_rect(rect(6, 6, 30, 20), 8, 1, RED)
+                .unwrap();
+        }
+        let list: DrawList = recorded.take_recording().unwrap();
+        assert_eq!(list.commands().len(), 1);
         let replayed = RasterSurface::new(50, 50, scale).unwrap();
         list.execute(&replayed).unwrap();
         assert_eq!(&*direct.data(), &*replayed.data());

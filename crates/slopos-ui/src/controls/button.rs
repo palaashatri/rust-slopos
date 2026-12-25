@@ -228,30 +228,10 @@ pub fn paint_focus_ring_in(
     color: Color,
 ) -> Result<(), RenderError> {
     if crate::style::style().surface == crate::style::Surface::Flat {
-        // A flat style draws a solid 1px outline. Its corners stay square: the
-        // recorded draw list has no stroked rounded rectangle yet.
-        let (right, bottom) = (
-            ring.x + ring.width as i32 - 1,
-            ring.y + ring.height as i32 - 1,
-        );
-        let edges = [
-            Rect { height: 1, ..ring },
-            Rect {
-                y: bottom,
-                height: 1,
-                ..ring
-            },
-            Rect { width: 1, ..ring },
-            Rect {
-                x: right,
-                width: 1,
-                ..ring
-            },
-        ];
-        for edge in edges {
-            surface.fill_rect(edge, color)?;
-        }
-        return Ok(());
+        // A flat style draws a solid 1px outline whose corners follow the
+        // style's corner radius.
+        let radius = crate::style::style().corner_radius;
+        return surface.stroke_smooth_rounded_rect(ring, radius, 1, color);
     }
     let dot = |x: i32, y: i32| {
         surface.fill_rect(

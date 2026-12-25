@@ -93,13 +93,28 @@ fn button_labels_and_lists_and_focus_use_the_theme() {
             .filter(|&(x, y)| surface.pixel(x, y) != Some(plate))
             .count();
         assert!(label_pixels > 10, "{}: the label is invisible", theme.name);
-        // The focus ring is the `focus` role.
-        assert_eq!(
-            surface.pixel(8, 8),
-            Some(opaque(colors.focus)),
-            "{} focus ring",
-            theme.name
-        );
+        // The focus ring is the `focus` role. Classic's ring is square at its
+        // corner; a flat style's corner follows its radius, so its straight
+        // top edge carries the colour instead.
+        if theme.style.surface == slopos_ui::style::Surface::Flat {
+            assert_ne!(
+                surface.pixel(8, 8),
+                Some(opaque(colors.focus)),
+                "{} focus ring corner is rounded",
+                theme.name
+            );
+            let top_edge = (8..190)
+                .filter(|&x| surface.pixel(x, 8) == Some(opaque(colors.focus)))
+                .count();
+            assert!(top_edge > 20, "{} focus ring top edge", theme.name);
+        } else {
+            assert_eq!(
+                surface.pixel(8, 8),
+                Some(opaque(colors.focus)),
+                "{} focus ring",
+                theme.name
+            );
+        }
 
         // A focused list paints its selection in `selection` on `content`.
         let mut list = ListView::new(2, "L", 20);
@@ -884,6 +899,53 @@ fn tab_bar_tabs_follow_the_style() {
                     theme.name
                 );
             }
+        }
+    }
+    assert!(activate("Platinum"));
+}
+
+/// A flat style's focus ring follows the style's corner radius: its corner
+/// pixel is background, while its straight edges stay solid. Checked at 1x
+/// and 2x in every flat theme.
+#[test]
+fn flat_focus_ring_corners_follow_the_style_radius() {
+    use slopos_ui::controls::button::paint_focus_ring;
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if theme.style.surface != slopos_ui::style::Surface::Flat || colors.focus == colors.surface
+        {
+            continue;
+        }
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(60, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            paint_focus_ring(
+                &surface,
+                Rect {
+                    x: 10,
+                    y: 10,
+                    width: 30,
+                    height: 20,
+                },
+            )
+            .unwrap();
+            let f = factor;
+            let corner = surface.pixel(10 * f, 10 * f).unwrap();
+            let straight = surface.pixel(25 * f, 10 * f).unwrap();
+            assert_ne!(
+                corner,
+                opaque(colors.focus),
+                "{} focus ring corner is square at {factor}x",
+                theme.name
+            );
+            assert_eq!(
+                straight,
+                opaque(colors.focus),
+                "{} focus ring top edge is solid at {factor}x",
+                theme.name
+            );
         }
     }
     assert!(activate("Platinum"));

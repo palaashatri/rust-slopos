@@ -81,6 +81,15 @@ pub enum DrawCommand {
         radius: u32,
         color: Color,
     },
+    /// The outline of a rounded `rect`: a ring `width` logical pixels wide
+    /// just inside it, with anti-aliased corners of `radius`. The Modern focus
+    /// ring. The Classic focus ring stays [`DrawCommand::StrokeRect`]-based.
+    SmoothRoundedRing {
+        rect: Rect,
+        radius: u32,
+        width: u32,
+        color: Color,
+    },
     /// A drop shadow of a rounded `rect`, moved by (`offset_x`, `offset_y`)
     /// and blurred by `blur` logical pixels (clamped to
     /// [`crate::render::MAX_SHADOW_BLUR`]). A shadow too large to blur within
@@ -296,6 +305,12 @@ impl DrawList {
                     radius,
                     color,
                 } => surface.fill_smooth_rounded_rect(*rect, *radius, *color)?,
+                DrawCommand::SmoothRoundedRing {
+                    rect,
+                    radius,
+                    width,
+                    color,
+                } => surface.stroke_smooth_rounded_rect(*rect, *radius, *width, *color)?,
                 DrawCommand::Shadow {
                     rect,
                     radius,
