@@ -133,11 +133,15 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
     for event in events {
         match event {
             Event::Wanted(now) => wanted = now,
-            // Forget a cookie whose issuer has left. A cookie from the
+            // The name moved away from the issuer of the cookie. The issuer may
+            // still be connected, so the cookie is given back to it; the hold
+            // is then asked again of the replacement below. A cookie from the
             // replacement, taken before this notice was handled, is kept.
             Event::OwnerChanged(departed) => {
                 if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
-                    hold = None;
+                    if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
+                        release(connection, held);
+                    }
                 }
             }
         }
@@ -156,7 +160,21 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 hold = session.as_ref().and_then(inhibit);
             }
         } else if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
-            // To the issuer, never to whoever owns the name by now.
+            release(connection, held);
+        }
+    }
+}
+
+/// Give `held` back to the instance that issued its cookie, and to no other.
+///
+/// The call runs on its own thread. An instance that stays connected but never
+/// answers must not keep the worker from asking whoever owns the name now. The
+/// worker does not wait for the answer, and a failed release is not retried.
+fn release(connection: &Connection, held: Hold) {
+    let connection = connection.clone();
+    let spawned = thread::Builder::new()
+        .name("media-inhibit-release".into())
+        .spawn(move || {
             let _ = connection.call_method(
                 Some(held.owner.as_str()),
                 PATH,
@@ -164,7 +182,9 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 "UnInhibit",
                 &held.cookie,
             );
-        }
+        });
+    if let Err(error) = spawned {
+        eprintln!("slopos-media: cannot release the idle lock hold: {error}");
     }
 }
 
@@ -173,7 +193,9 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
+    use std::sync::Mutex;
     use std::time::Duration;
+    use zbus::fdo::RequestNameFlags;
 
     struct Bus(Child, String);
 
@@ -303,5 +325,132 @@ mod tests {
                 .expect("asked once the service appears"),
             "Inhibit SLOPOS Media: Playing a video"
         );
+    }
+
+    /// Records its calls. Its `UnInhibit` reports its arrival, then waits at
+    /// the gate, so a test decides when, or whether, the release is answered.
+    struct StuckRelease {
+        calls: mpsc::Sender<String>,
+        gate: Mutex<Receiver<()>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl StuckRelease {
+        fn inhibit(&self, application: String, reason: String) -> u32 {
+            let _ = self.calls.send(format!("Inhibit {application}: {reason}"));
+            7
+        }
+
+        fn un_inhibit(&self, cookie: u32) {
+            let _ = self.calls.send(format!("UnInhibit {cookie}"));
+            let gate = self.gate.lock().unwrap();
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    /// A screen saver on the bus at `address` that takes the name from
+    /// whichever instance has it. The instance it takes it from stays connected.
+    fn replacement(address: &str, calls: mpsc::Sender<String>) -> Connection {
+        let service = connection::Builder::address(address)
+            .unwrap()
+            .serve_at(PATH, FakeScreenSaver(calls))
+            .unwrap()
+            .build()
+            .unwrap();
+        service
+            .request_name_with_flags(NAME, RequestNameFlags::ReplaceExisting.into())
+            .unwrap();
+        service
+    }
+
+    #[test]
+    fn a_release_that_is_never_answered_does_not_keep_the_worker_from_the_new_owner() {
+        let bus = private_bus();
+        let (old_calls, old_received) = mpsc::channel();
+        let (let_go, gate) = mpsc::channel();
+        let old = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .serve_at(
+                PATH,
+                StuckRelease {
+                    calls: old_calls,
+                    gate: Mutex::new(gate),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        old.request_name_with_flags(NAME, RequestNameFlags::AllowReplacement.into())
+            .unwrap();
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert!(old_received
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .starts_with("Inhibit"));
+
+        // Playback stops. The old instance receives the release and never answers.
+        inhibitor.set(false);
+        assert_eq!(
+            old_received
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the release reaches the old instance"),
+            "UnInhibit 7"
+        );
+
+        // The name moves to a new owner and playback starts again: the new
+        // owner must be asked although the release is still unanswered.
+        let (new_calls, new_received) = mpsc::channel();
+        let _new = replacement(&bus.1, new_calls);
+        inhibitor.set(true);
+        assert_eq!(
+            new_received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the worker is not stuck in the unanswered release"),
+            "Inhibit SLOPOS Media: Playing a video"
+        );
+        let_go.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_hold_is_given_back_to_the_instance_that_issued_it_when_the_name_moves() {
+        let bus = private_bus();
+        let (old_calls, old_received) = mpsc::channel();
+        let old = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .serve_at(PATH, FakeScreenSaver(old_calls))
+            .unwrap()
+            .build()
+            .unwrap();
+        old.request_name_with_flags(NAME, RequestNameFlags::AllowReplacement.into())
+            .unwrap();
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert!(old_received
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .starts_with("Inhibit"));
+
+        // The old instance is still connected when the name moves away from it.
+        let (new_calls, new_received) = mpsc::channel();
+        let _new = replacement(&bus.1, new_calls);
+        assert!(new_received
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the replacement is asked for the hold")
+            .starts_with("Inhibit"));
+        assert_eq!(
+            old_received
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the old instance gets its cookie back"),
+            "UnInhibit 7"
+        );
+
+        inhibitor.set(false);
+        assert_eq!(
+            new_received.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "UnInhibit 7",
+            "the replacement's own cookie is released to it"
+        );
+        drop(old);
     }
 }
