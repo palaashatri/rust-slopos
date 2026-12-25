@@ -188,6 +188,27 @@ fn lock_fallbacks() -> bool {
     )
 }
 
+/// How long the top bar waits for a screen saver to answer `GetActive`. A
+/// provider that owns its name but never answers must not keep the bar from
+/// appearing: past this the probe counts as no answer and the other lockers
+/// are considered.
+const SAVER_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether `probe` says yes within `wait`. The probe runs on its own thread,
+/// which is left to finish (or to fail on the bus's own timeout) past the wait.
+fn answers_within(
+    wait: std::time::Duration,
+    probe: impl FnOnce() -> bool + Send + 'static,
+) -> bool {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("screensaver-probe".into())
+        .spawn(move || {
+            let _ = sender.send(probe());
+        });
+    spawned.is_ok() && receiver.recv_timeout(wait) == Ok(true)
+}
+
 /// Determine whether a functional screen locker is actually present and callable.
 /// Does not report true on generic logind presence alone if no locker daemon or binary exists.
 pub fn can_lock_screen() -> bool {
@@ -196,8 +217,10 @@ pub fn can_lock_screen() -> bool {
     }
 
     // Check if session bus has an active ScreenSaver provider
-    let bus = zbus::blocking::Connection::session();
-    if bus.is_ok_and(|bus| has_dbus_screensaver(&bus)) {
+    let saver_answers = answers_within(SAVER_PROBE_WAIT, || {
+        zbus::blocking::Connection::session().is_ok_and(|bus| has_dbus_screensaver(&bus))
+    });
+    if saver_answers {
         return true;
     }
 
@@ -452,6 +475,20 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_screen_saver_that_never_answers_does_not_hold_up_the_bar() {
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let silent = answers_within(Duration::from_millis(100), || {
+            std::thread::sleep(Duration::from_secs(3));
+            true
+        });
+        assert!(!silent, "no answer in time is no locker");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(answers_within(Duration::from_secs(5), || true));
+        assert!(!answers_within(Duration::from_secs(5), || false));
+    }
 
     #[test]
     fn the_locking_steps_run_in_order_and_stop_at_the_first_that_works() {
