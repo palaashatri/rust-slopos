@@ -9,10 +9,11 @@
 #   - with the service installed, the lock covers the screen, keeps covering it
 #     when it grows, a wrong password keeps it locked, and the right one unlocks
 #     it (exit 0);
+#   - an expired password unlocks, and an expired account stays locked;
 #   - neither password appears in the lock's log or output.
 # Not covered: logind Lock/Unlock, idle locking, suspend, and the
 # lockout delay on real hardware. Needs Xvfb, openbox, xdotool, useradd,
-# userdel, chpasswd, setpriv, xwininfo, python3, libXrandr, ImageMagick import.
+# userdel, chpasswd, chage, setpriv, xwininfo, python3, libXrandr, ImageMagick import.
 set -u
 if [ "$#" -lt 1 ]; then echo "usage: lock-runtime.sh BIN_DIR [OUT_DIR]" >&2; exit 2; fi
 BIN_DIR="$(cd "$1" && pwd)"
@@ -21,7 +22,7 @@ OUT="${2:-}"
 BIN="$BIN_DIR/slopos-lock"
 [ -x "$BIN" ] || { echo "lock-runtime: $BIN is not built" >&2; exit 2; }
 if [ "$(id -u)" -ne 0 ]; then echo "lock-runtime: needs root (NOT_RUN)" >&2; exit 2; fi
-for tool in Xvfb openbox xdotool useradd userdel chpasswd setpriv import; do
+for tool in Xvfb openbox xdotool useradd userdel chpasswd chage setpriv pkill pgrep import; do
   command -v "$tool" >/dev/null || { echo "lock-runtime: $tool is required" >&2; exit 2; }
 done
 PAMFILE=/etc/pam.d/slopos-lock
@@ -37,13 +38,21 @@ FAILED=0
 XVFB= OPENBOX= LOCK= CREATED=
 cleanup() {
   [ -n "$LOCK" ] && kill "$LOCK" 2>/dev/null
+  [ -n "$CREATED" ] && pkill -u "$QA_USER" -x slopos-lock 2>/dev/null
   [ -n "$OPENBOX" ] && kill "$OPENBOX" 2>/dev/null
   [ -n "${COMPOSITOR:-}" ] && kill "$COMPOSITOR" 2>/dev/null
   [ -n "$XVFB" ] && kill "$XVFB" 2>/dev/null
   wait 2>/dev/null
   rm -f "$PAMFILE"
   # Only an account this run created is removed, never a pre-existing one.
-  [ -n "$CREATED" ] && userdel -r "$QA_USER" >/dev/null 2>&1
+  # userdel refuses while a process of the user is still exiting.
+  if [ -n "$CREATED" ]; then
+    for _ in $(seq 1 25); do
+      userdel -r "$QA_USER" >/dev/null 2>&1
+      id "$QA_USER" >/dev/null 2>&1 || break
+      sleep 0.2
+    done
+  fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -154,6 +163,38 @@ else
   check "the right password unlocks and the lock exits 0 (status $status)" $?
 fi
 LOCK=
-! grep -qF "$GOOD" "$WORK/lock.out" && ! grep -qF "$BAD" "$WORK/lock.out"
+# 3. A password that is due for a change is still the user's password: PAM
+# says so only after accepting it. An account that has expired is not let in.
+relock_and_type() {
+  as_user "$BIN" >>"$WORK/relock.out" 2>&1 &
+  LOCK=$!
+  sleep 3
+  xdotool type --delay 40 "$GOOD"
+  xdotool key Return
+  for _ in $(seq 1 50); do kill -0 "$LOCK" 2>/dev/null || break; sleep 0.2; done
+}
+# $LOCK is the shell around the lock, so stop the lock itself by name, and wait
+# for it to be gone: the next one cannot grab while it holds on.
+stop_lock() {
+  pkill -u "$UID_QA" -x slopos-lock
+  for _ in $(seq 1 25); do pgrep -u "$UID_QA" -x slopos-lock >/dev/null || break; sleep 0.2; done
+  wait "$LOCK" 2>/dev/null
+  LOCK=
+}
+chage -d 0 "$QA_USER"
+relock_and_type
+if kill -0 "$LOCK" 2>/dev/null; then
+  stop_lock; check "an expired password unlocks" 1
+else
+  wait "$LOCK"; status=$?
+  [ "$status" -eq 0 ]
+  check "an expired password unlocks (status $status)" $?
+fi
+chage -d "$(date +%F)" -E 1 "$QA_USER"
+relock_and_type
+kill -0 "$LOCK" 2>/dev/null
+check "an expired account stays locked" $?
+stop_lock
+! grep -qF "$GOOD" "$WORK/lock.out" "$WORK/relock.out" && ! grep -qF "$BAD" "$WORK/lock.out"
 check "neither password is in the lock's output" $?
 exit "$FAILED"
