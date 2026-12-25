@@ -476,6 +476,8 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
 struct Inbox {
     receiver: Receiver<Message>,
     read_ahead: VecDeque<Message>,
+    /// How many hold reports stand at the front of `read_ahead`.
+    leading: usize,
 }
 
 impl Inbox {
@@ -483,24 +485,22 @@ impl Inbox {
         Self {
             receiver,
             read_ahead: VecDeque::new(),
+            leading: 0,
         }
     }
 
     /// The next message, waiting at most `wait` (for ever when `None`). Messages
-    /// read ahead come first, except that a logind event goes before hold
-    /// reports: session bus callers must not delay the lock before sleep.
+    /// read ahead come first, except that a logind event, and the locker
+    /// showing, go before hold reports: session bus callers must not delay the
+    /// lock before sleep.
     /// `Err` when the channel is closed.
     fn next(&mut self, wait: Option<Duration>) -> Result<Option<Message>, String> {
         self.read_waiting();
-        let behind_reports = self
-            .read_ahead
-            .iter()
-            .position(|message| !matches!(message, Message::Inhibited(_)))
-            .filter(|&at| matches!(self.read_ahead[at], Message::Logind(_)));
-        if let Some(at) = behind_reports {
-            return Ok(self.read_ahead.remove(at));
-        }
-        if let Some(message) = self.read_ahead.pop_front() {
+        let first = match self.read_ahead.get(self.leading) {
+            Some(Message::Logind(_) | Message::LockerReady) => self.leading,
+            _ => 0,
+        };
+        if let Some(message) = self.take(first) {
             return Ok(Some(message));
         }
         match wait {
@@ -517,6 +517,26 @@ impl Inbox {
     fn read_waiting(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             self.read_ahead.push_back(message);
+        }
+        self.count_leading();
+    }
+
+    fn take(&mut self, at: usize) -> Option<Message> {
+        let message = self.read_ahead.remove(at)?;
+        if at < self.leading {
+            self.leading -= 1;
+        }
+        self.count_leading();
+        Some(message)
+    }
+
+    /// Counts on from where it got to, so a long backlog is read once.
+    fn count_leading(&mut self) {
+        while matches!(
+            self.read_ahead.get(self.leading),
+            Some(Message::Inhibited(_))
+        ) {
+            self.leading += 1;
         }
     }
 
@@ -1017,6 +1037,21 @@ mod tests {
                 Ok(Some(Message::Inhibited(held)))
             );
         }
+    }
+
+    #[test]
+    fn the_locker_showing_and_the_logind_event_go_before_hold_reports() {
+        let (watcher, receiver) = watcher_with("/bin/true");
+        let mut inbox = Inbox::new(receiver);
+        let report = Message::Inhibited(true);
+        let lock = Message::Logind(LogindEvent::PrepareForSleep(true));
+        for message in [report, Message::LockerReady, report, lock] {
+            watcher.sender.send(message).unwrap();
+        }
+        for expected in [Message::LockerReady, lock, report, report] {
+            assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(expected)));
+        }
+        assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(None));
     }
 
     #[test]

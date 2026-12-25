@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -76,10 +76,25 @@ struct Holding {
 }
 
 type Table = HashMap<OwnedObjectPath, Holding>;
-type Held = Arc<Mutex<Table>>;
+/// What the portal and its background tasks share.
+#[derive(Default)]
+struct Shared {
+    table: Mutex<Table>,
+    /// `Inhibit` calls the screen saver has not replied to, including those
+    /// nobody waits for any longer.
+    unanswered: AtomicUsize,
+}
+
+type Held = Arc<Shared>;
+
+/// The most `Inhibit` calls left open at once. A screen saver that stays
+/// connected without replying must not collect them without end.
+const MOST_UNANSWERED: usize = 32;
 
 fn lock(held: &Held) -> MutexGuard<'_, Table> {
-    held.lock().unwrap_or_else(|poison| poison.into_inner())
+    held.table
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// Remove the holding at `handle`, but only if it is the one with `serial`.
@@ -256,18 +271,32 @@ fn refusal(error: zbus::Error) -> Refusal {
 
 /// Ask the screen saver for a cookie, waiting at most [`SAVER_WAIT`]. A reply
 /// that comes later is given back at once.
-async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<Cookie, Refusal> {
+async fn ask(
+    saver: &Connection,
+    held: &Held,
+    app_id: &str,
+    reason: &str,
+) -> Result<Cookie, Refusal> {
+    if held.unanswered.fetch_add(1, Ordering::SeqCst) >= MOST_UNANSWERED {
+        held.unanswered.fetch_sub(1, Ordering::SeqCst);
+        return Err(Refusal::Other("the screen saver is not answering".into()));
+    }
     let call = inhibit_call(saver.clone(), app_id.to_owned(), reason.to_owned()).boxed();
     match select(call, async_io::Timer::after(SAVER_WAIT)).await {
-        Either::Left((reply, _)) => reply,
+        Either::Left((reply, _)) => {
+            held.unanswered.fetch_sub(1, Ordering::SeqCst);
+            reply
+        }
         Either::Right((_, late)) => {
             // Nobody is waiting for it any more: give it back if it comes.
-            let connection = saver.clone();
+            let (connection, held) = (saver.clone(), held.clone());
             saver
                 .executor()
                 .spawn(
                     async move {
-                        if let Ok(cookie) = late.await {
+                        let reply = late.await;
+                        held.unanswered.fetch_sub(1, Ordering::SeqCst);
+                        if let Ok(cookie) = reply {
                             un_inhibit(&connection, &cookie).await;
                         }
                     },
@@ -341,7 +370,7 @@ async fn ask_for(
     app_id: &str,
     reason: &str,
 ) {
-    match ask(saver, app_id, reason).await {
+    match ask(saver, held, app_id, reason).await {
         Ok(cookie) => {
             let kept = match lock(held).get_mut(handle) {
                 Some(holding) if holding.serial == serial => {
@@ -1215,6 +1244,42 @@ mod tests {
                 .is_err(),
             "nothing more is sent"
         );
+    }
+
+    /// Never answers `Inhibit`.
+    struct SilentScreenSaver(mpsc::Sender<()>);
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl SilentScreenSaver {
+        async fn inhibit(&self, _application: String, _reason: String) -> u32 {
+            let _ = self.0.send(());
+            std::future::pending().await
+        }
+    }
+
+    #[test]
+    fn a_silent_screen_saver_is_left_only_so_many_questions() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let _saver = connect(&bus)
+            .serve_at(SAVER_PATH, SilentScreenSaver(calls))
+            .unwrap()
+            .name(SAVER)
+            .unwrap()
+            .build()
+            .unwrap();
+        let portal = connect(&bus).build().unwrap();
+        let saver_side = connect(&bus).build().unwrap();
+        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
+        let frontend = connect(&bus).build().unwrap();
+        for number in 0..MOST_UNANSWERED + 3 {
+            let handle = format!("{HANDLE}{number}");
+            inhibit_at(&frontend, &portal, &handle, IDLE).unwrap();
+        }
+        for _ in 0..MOST_UNANSWERED {
+            received.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        assert!(received.recv_timeout(Duration::from_millis(500)).is_err());
     }
 
     #[test]
