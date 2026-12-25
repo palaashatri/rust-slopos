@@ -228,31 +228,49 @@ pub fn can_lock_screen() -> bool {
     resolve_first_command(CONCRETE_LOCKER_COMMANDS).is_some()
 }
 
-fn has_dbus_screensaver(connection: &zbus::blocking::Connection) -> bool {
-    let dbus_proxy = match zbus::blocking::fdo::DBusProxy::new(connection) {
-        Ok(proxy) => proxy,
-        Err(_) => return false,
-    };
+/// The screen saver bus names that can lock, with their object paths.
+const SAVER_SERVICES: [(&str, &str); 2] = [
+    (
+        "org.freedesktop.ScreenSaver",
+        "/org/freedesktop/ScreenSaver",
+    ),
+    ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+];
 
-    // Owning the name is not enough: the idle watcher owns it to let videos
-    // hold off the lock, and cannot lock. A screen saver answers `GetActive`.
-    [
-        (
-            "org.freedesktop.ScreenSaver",
-            "/org/freedesktop/ScreenSaver",
-        ),
-        ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
-    ]
-    .into_iter()
-    .any(|(name, path)| {
-        let owned = name
-            .try_into()
-            .is_ok_and(|name| dbus_proxy.name_has_owner(name).unwrap_or(false));
-        owned
-            && zbus::blocking::Proxy::new(connection, name, path, name)
-                .and_then(|proxy| proxy.call::<_, _, bool>("GetActive", &()))
-                .is_ok()
-    })
+/// Whether any screen saver on the bus answers. Each name is asked on a thread
+/// of its own, so one that never answers does not hold back the other; the
+/// first yes is enough, and the rest finish on their own.
+fn has_dbus_screensaver(connection: &zbus::blocking::Connection) -> bool {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut asked = 0;
+    for (name, path) in SAVER_SERVICES {
+        let connection = connection.clone();
+        let sender = sender.clone();
+        let spawned = std::thread::Builder::new()
+            .name("screensaver-check".into())
+            .spawn(move || {
+                let _ = sender.send(screensaver_answers(&connection, name, path));
+            });
+        asked += usize::from(spawned.is_ok());
+    }
+    drop(sender);
+    (0..asked).any(|_| receiver.recv() == Ok(true))
+}
+
+/// Whether `name` is owned on the bus and answers `GetActive` at `path`.
+/// Owning the name is not enough: the idle watcher owns it to let videos hold
+/// off the lock, and cannot lock. A screen saver answers `GetActive`.
+fn screensaver_answers(connection: &zbus::blocking::Connection, name: &str, path: &str) -> bool {
+    let Ok(dbus_proxy) = zbus::blocking::fdo::DBusProxy::new(connection) else {
+        return false;
+    };
+    let owned = name
+        .try_into()
+        .is_ok_and(|name| dbus_proxy.name_has_owner(name).unwrap_or(false));
+    owned
+        && zbus::blocking::Proxy::new(connection, name, path, name)
+            .and_then(|proxy| proxy.call::<_, _, bool>("GetActive", &()))
+            .is_ok()
 }
 
 fn lock_via_dbus(service: &str, path: &str, interface: &str, method: &str) -> bool {
@@ -606,6 +624,69 @@ mod tests {
                 .unwrap(),
         );
         assert!(has_dbus_screensaver(&bar));
+        let _ = daemon.kill();
+        let _ = daemon.wait();
+    }
+
+    #[test]
+    fn a_silent_freedesktop_saver_does_not_keep_gnome_from_being_asked() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        /// Owns the freedesktop name but answers only after a long pause.
+        struct SilentFreedesktop;
+
+        #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+        impl SilentFreedesktop {
+            fn get_active(&self) -> bool {
+                std::thread::sleep(Duration::from_secs(4));
+                false
+            }
+        }
+
+        struct GnomeScreenSaver;
+
+        #[zbus::interface(name = "org.gnome.ScreenSaver")]
+        impl GnomeScreenSaver {
+            fn get_active(&self) -> bool {
+                false
+            }
+        }
+
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon is installed");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.as_mut().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let connect = || zbus::blocking::connection::Builder::address(address.trim()).unwrap();
+        let bar = connect().build().unwrap();
+        let _silent = connect()
+            .serve_at("/org/freedesktop/ScreenSaver", SilentFreedesktop)
+            .unwrap()
+            .name("org.freedesktop.ScreenSaver")
+            .unwrap()
+            .build()
+            .unwrap();
+        let _gnome = connect()
+            .serve_at("/org/gnome/ScreenSaver", GnomeScreenSaver)
+            .unwrap()
+            .name("org.gnome.ScreenSaver")
+            .unwrap()
+            .build()
+            .unwrap();
+
+        let started = Instant::now();
+        assert!(has_dbus_screensaver(&bar));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "GNOME answers at once; the silent freedesktop owner must not delay it"
+        );
         let _ = daemon.kill();
         let _ = daemon.wait();
     }
