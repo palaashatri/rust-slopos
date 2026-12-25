@@ -162,8 +162,8 @@ fn ask_for_hold(connection: &Connection, owner: &str, number: u64, notify: Sende
 /// How long a question stands in the way of another one.
 const INHIBIT_WAIT: Duration = Duration::from_secs(2);
 
-/// The most questions left waiting for a reply at once.
-const MOST_UNANSWERED: u32 = 4;
+/// The most questions left waiting for a reply from one owner at once.
+const MOST_UNANSWERED: usize = 4;
 
 /// An `Inhibit` that the worker is waiting on, on a thread of its own.
 struct Question {
@@ -178,7 +178,8 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
     let mut hold: Option<Hold> = None;
     let mut asking: Option<Question> = None;
     let mut questions = 0;
-    let mut unanswered = 0;
+    // The questions without a reply yet, and who was asked.
+    let mut unanswered: Vec<(u64, String)> = Vec::new();
     // Playback resumed while asking: a refusal may be out of date.
     let mut resumed = false;
     // A release finished while asking: a refusal may be out of date.
@@ -218,7 +219,7 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 }
             }
             Event::Answered(number, answer) => {
-                unanswered -= 1;
+                unanswered.retain(|(asked, _)| *asked != number);
                 let awaited = asking.as_ref().is_some_and(|q| q.number == number);
                 if awaited {
                     asking = None;
@@ -246,7 +247,7 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
             }
         }
         if wanted {
-            if hold.is_none() && asking.is_none() && ask && unanswered < MOST_UNANSWERED {
+            if hold.is_none() && asking.is_none() && ask {
                 if session.is_none() {
                     session = connect(address).ok();
                     if let Some(connection) = &session {
@@ -260,13 +261,19 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 if let Some(connection) = &session {
                     questions += 1;
                     asking = owner(connection)
+                        .filter(|owner| {
+                            let left = unanswered.iter().filter(|(_, asked)| asked == owner);
+                            left.count() < MOST_UNANSWERED
+                        })
                         .filter(|owner| ask_for_hold(connection, owner, questions, notify.clone()))
                         .map(|owner| Question {
                             owner,
                             number: questions,
                             at: Instant::now(),
                         });
-                    unanswered += u32::from(asking.is_some());
+                    if let Some(question) = &asking {
+                        unanswered.push((question.number, question.owner.clone()));
+                    }
                     released = false;
                     resumed = false;
                 }
@@ -738,6 +745,27 @@ mod tests {
         }
     }
 
+    struct NeverAnswers(mpsc::Sender<String>);
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl NeverAnswers {
+        async fn inhibit(&self, _application: String, _reason: String) -> u32 {
+            let _ = self.0.send("asked".into());
+            std::future::pending().await
+        }
+    }
+
+    fn never_answers(address: &str, calls: mpsc::Sender<String>) -> Connection {
+        connection::Builder::address(address)
+            .unwrap()
+            .serve_at(PATH, NeverAnswers(calls))
+            .unwrap()
+            .name(NAME)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
     fn first_fails(address: &str, calls: mpsc::Sender<String>, first_wait: Duration) -> Connection {
         connection::Builder::address(address)
             .unwrap()
@@ -782,6 +810,31 @@ mod tests {
             Duration::from_secs(600),
             RELEASE_WAIT + Duration::from_secs(1),
         );
+    }
+
+    #[test]
+    fn questions_left_with_one_owner_do_not_stop_its_successor_being_asked() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let silent = never_answers(&bus.1, calls);
+        let next = || received.recv_timeout(Duration::from_secs(10));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert_eq!(next().unwrap(), "asked");
+        for _ in 1..MOST_UNANSWERED {
+            std::thread::sleep(INHIBIT_WAIT + Duration::from_millis(100));
+            inhibitor.set(false);
+            inhibitor.set(true);
+            assert_eq!(next().unwrap(), "asked");
+        }
+        // The silent one gives up the name but stays connected.
+        silent.release_name(NAME).unwrap();
+        let (later_calls, later) = mpsc::channel();
+        let _next_owner = successor(&bus.1, later_calls);
+        assert!(later
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the successor is asked")
+            .starts_with("Inhibit"));
     }
 
     #[test]
