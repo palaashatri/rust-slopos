@@ -11,7 +11,8 @@
 //! The pure parts (listing, file-name validation, save-target classification)
 //! are plain functions so they can be tested without a window.
 
-use crate::style::style;
+use crate::primitives::surface::paint_flat_frame;
+use crate::style::{style, Surface};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -975,16 +976,27 @@ impl FileChooser {
             colors.scrim,
         )?;
         let bounds = self.bounds;
-        surface.fill_rect(
-            Rect {
-                x: bounds.x + 3,
-                y: bounds.y + 3,
-                ..bounds
-            },
-            colors.bevel_shadow,
-        )?;
-        surface.fill_rect(bounds, colors.surface)?;
-        surface.stroke_rect(bounds, colors.border)?;
+        let metrics = style();
+        if metrics.surface == Surface::Flat {
+            paint_flat_frame(
+                surface,
+                bounds,
+                metrics,
+                colors.border,
+                Some(colors.surface),
+            )?;
+        } else {
+            surface.fill_rect(
+                Rect {
+                    x: bounds.x + 3,
+                    y: bounds.y + 3,
+                    ..bounds
+                },
+                colors.bevel_shadow,
+            )?;
+            surface.fill_rect(bounds, colors.surface)?;
+            surface.stroke_rect(bounds, colors.border)?;
+        }
         surface.draw_text(
             &self.title,
             bounds.x + 12,
