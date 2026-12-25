@@ -67,12 +67,12 @@ packaged_value() {
   local section="$1" key="$2" file="$3"
   [[ -r "$file" ]] || return 0
   awk -v section="[$section]" -v key="$key" '
-    name == "" && $0 ~ ("^[[:space:]]*" substr(section, 2, length(section) - 2) "[[:space:]]*[.=]") {
+    name == "" && $0 ~ ("^[[:space:]]*[\"\047]?" substr(section, 2, length(section) - 2) "[\"\047]?[[:space:]]*[.=]") {
       print "?"
       exit
     }
-    /^[[:space:]]*\[/ { name = $0; sub(/#.*/, "", name); gsub(/[[:space:]]/, "", name); next }
-    name == section && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+    /^[[:space:]]*\[/ { name = $0; sub(/#.*/, "", name); gsub(/[[:space:]"\047]/, "", name); next }
+    name == section && $0 ~ ("^[[:space:]]*[\"\047]?" key "[\"\047]?[[:space:]]*=") {
       sub(/^[^=]*=[[:space:]]*/, "")
       if ($0 ~ /^"""/ || $0 ~ /^\047\047\047/) print "?"
       else if (match($0, /^"([^"\\]|\\.)*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))

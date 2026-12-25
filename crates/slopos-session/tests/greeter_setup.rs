@@ -434,3 +434,19 @@ fn a_greeter_config_that_greetd_would_not_read_is_refused() {
         assert_eq!(machine.calls(), "");
     }
 }
+
+#[test]
+fn quoted_keys_and_section_names_are_the_same_keys() {
+    let machine = Machine::new();
+    fs::write(
+        machine.path("etc/greetd/config.toml"),
+        "[\"terminal\"]\n'vt' = 3\n\n['default_session']\n\"user\" = \"alice\"\n",
+    )
+    .unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let config = machine.config();
+    assert!(config.contains("[terminal]\nvt = 3\n"), "{config}");
+    assert!(config.contains("user = \"alice\"\n"), "{config}");
+}
