@@ -358,3 +358,140 @@ fn button_accessibility_and_2x_paint_are_the_same_across_styles() {
     }
     assert!(activate("Platinum"));
 }
+
+/// The Classic themes whose output is pinned by golden hashes.
+const GOLDEN_THEMES: [&str; 4] = [
+    "Platinum",
+    "Classic Light",
+    "Classic Dark",
+    "Classic High Contrast",
+];
+
+/// Hashes of one control's paint in every golden theme at 1x and 2x, in the
+/// order theme, then scale. `paint` gets the surface and its scale factor and
+/// draws the control at the same logical place each time.
+fn golden_hashes(width: u32, height: u32, mut paint: impl FnMut(&RasterSurface, u32)) -> Vec<u64> {
+    let mut hashes = Vec::new();
+    for name in GOLDEN_THEMES {
+        assert!(activate(name), "{name} is a built-in theme");
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(width, height, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(palette().surface).unwrap();
+            paint(&surface, factor);
+            hashes.push(fnv1a(&surface, width * factor, height * factor));
+        }
+    }
+    assert!(activate("Platinum"));
+    hashes
+}
+
+/// A control in a flat (Modern) style draws its outline rounded with a soft
+/// shadow below; a Classic control draws its square bevel and no shadow. Checks
+/// the top-left corner pixel and the pixel below the bottom edge, at 1x and 2x,
+/// in every theme. `outline` picks the control's outline colour from a palette.
+fn assert_frame_follows_style(
+    width: u32,
+    height: u32,
+    bounds: (i32, i32, u32, u32),
+    mut paint: impl FnMut(&RasterSurface, u32),
+    outline: fn(&slopos_ui::theme::Palette) -> Color,
+) {
+    let (x0, y0, w, h) = bounds;
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(width, height, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            paint(&surface, factor);
+            let f = factor as i32;
+            let corner = surface.pixel((x0 * f) as u32, (y0 * f) as u32).unwrap();
+            let below = surface
+                .pixel(
+                    ((x0 + w as i32 / 2) * f) as u32,
+                    ((y0 + h as i32 + 1) * f) as u32,
+                )
+                .unwrap();
+            let outline = opaque(outline(colors));
+            if flat {
+                assert_ne!(
+                    corner, outline,
+                    "{} corner is rounded at {factor}x",
+                    theme.name
+                );
+                assert_ne!(
+                    below,
+                    opaque(colors.surface),
+                    "{} casts a shadow at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner, outline,
+                    "{} corner is the square bevel at {factor}x",
+                    theme.name
+                );
+                assert_eq!(
+                    below,
+                    opaque(colors.surface),
+                    "{} casts no shadow at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
+
+#[test]
+fn text_field_classic_output_is_unchanged() {
+    use slopos_ui::controls::text_field::TextField;
+    let _turn = lock();
+    let hashes = golden_hashes(120, 40, |surface, _| {
+        let mut field = TextField::new(1, "Name").with_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 20,
+        });
+        field.set_text("Hello");
+        field.focused = true;
+        field.paint(surface).unwrap();
+    });
+    assert_eq!(
+        hashes, TEXT_FIELD_GOLDEN,
+        "Classic text field output changed"
+    );
+}
+const TEXT_FIELD_GOLDEN: &[u64] = &[
+    15166605859669459909,
+    12271561282827889757,
+    11455838187758082093,
+    2956652712743388045,
+    7699617517895527480,
+    12430691176559332150,
+    10548169228676817253,
+    10273152221592363069,
+];
+
+#[test]
+fn text_field_frame_follows_the_style() {
+    use slopos_ui::controls::text_field::TextField;
+    assert_frame_follows_style(
+        120,
+        40,
+        (10, 10, 100, 20),
+        |surface, _| {
+            let mut field = TextField::new(1, "Name").with_bounds(Rect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 20,
+            });
+            field.paint(surface).unwrap();
+        },
+        |colors| colors.bevel_shadow,
+    );
+}
