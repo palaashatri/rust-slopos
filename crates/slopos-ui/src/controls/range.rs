@@ -117,6 +117,11 @@ impl Slider {
         }
     }
 
+    /// The knob's rectangle, where it is painted now.
+    pub fn knob_rect(&self) -> Rect {
+        self.knob()
+    }
+
     fn knob(&self) -> Rect {
         let track = self.track();
         if self.vertical {
