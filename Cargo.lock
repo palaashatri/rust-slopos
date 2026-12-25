@@ -3585,6 +3585,7 @@ version = "0.1.0"
 dependencies = [
  "accesskit",
  "env_logger",
+ "slopos-fileops",
  "slopos-ui",
  "tempfile",
 ]
