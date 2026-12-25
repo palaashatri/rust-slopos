@@ -13,7 +13,6 @@
 //! wants the hold, asked again of the new owner. The same happens when
 //! playback starts before any service is on the bus.
 
-use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -168,8 +167,6 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
     let mut asking: Option<String> = None;
     // A release finished while asking: a refusal may be out of date.
     let mut released = false;
-    // Instances that no longer own the name. Unique names are not reused.
-    let mut departed_owners = HashSet::new();
     for event in events {
         let mut ask = true;
         match event {
@@ -185,9 +182,6 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 if asking.is_some() && asking == departed {
                     asking = None;
                 }
-                if let Some(departed) = &departed {
-                    departed_owners.insert(departed.clone());
-                }
                 if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
                     if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
                         let _ = release(connection, held, notify.clone());
@@ -201,7 +195,10 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 ask = released;
                 match answer {
                     Some(answer)
-                        if wanted && hold.is_none() && !departed_owners.contains(&answer.owner) =>
+                        if wanted
+                            && hold.is_none()
+                            && session.as_ref().and_then(owner).as_deref()
+                                == Some(answer.owner.as_str()) =>
                     {
                         hold = Some(answer)
                     }
@@ -623,6 +620,41 @@ mod tests {
         assert_eq!(
             first.recv_timeout(Duration::from_secs(5)).unwrap(),
             "UnInhibit 7"
+        );
+    }
+
+    #[test]
+    fn an_instance_that_regains_the_name_keeps_its_new_hold() {
+        let bus = private_bus();
+        let (first_calls, first) = mpsc::channel();
+        let original = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .serve_at(PATH, FakeScreenSaver(first_calls))
+            .unwrap()
+            .build()
+            .unwrap();
+        original
+            .request_name_with_flags(NAME, RequestNameFlags::AllowReplacement.into())
+            .unwrap();
+        let next = || first.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert!(next().starts_with("Inhibit"));
+
+        let (second_calls, second) = mpsc::channel();
+        let replacing = successor(&bus.1, second_calls);
+        assert!(second
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .starts_with("Inhibit"));
+        assert_eq!(next(), "UnInhibit 7");
+
+        // The replacement leaves and the name goes back to the original.
+        drop(replacing);
+        assert!(next().starts_with("Inhibit"));
+        assert!(
+            first.recv_timeout(Duration::from_secs(1)).is_err(),
+            "the new hold is kept, not given back and asked again"
         );
     }
 
