@@ -7,8 +7,9 @@
 
 use crate::event::{Event, PointerButton};
 use crate::foundation::geometry::Rect;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
-use crate::style::style;
+use crate::style::{style, Surface};
 use crate::theme::palette;
 
 /// Scrollbar width in logical pixels.
@@ -202,11 +203,19 @@ impl ScrollState {
     pub fn paint(&self, surface: &RasterSurface) -> Result<(), RenderError> {
         let colors = palette();
         let bar = self.bar();
+        let metrics = style();
+        let flat = metrics.surface == Surface::Flat;
         surface.fill_rect(bar, colors.track)?;
-        surface.fill_rect(Rect { width: 1, ..bar }, colors.bevel_shadow)?;
+        if !flat {
+            surface.fill_rect(Rect { width: 1, ..bar }, colors.bevel_shadow)?;
+        }
         if let Some(thumb) = self.thumb() {
-            surface.fill_rect(thumb, colors.thumb)?;
-            surface.stroke_rect(thumb, colors.border)?;
+            if flat {
+                paint_flat_frame(surface, thumb, metrics, colors.border, Some(colors.thumb))?;
+            } else {
+                surface.fill_rect(thumb, colors.thumb)?;
+                surface.stroke_rect(thumb, colors.border)?;
+            }
             // Three grip lines in the middle of the thumb.
             let middle = thumb.y + thumb.height as i32 / 2;
             for offset in [-3, 0, 3] {
