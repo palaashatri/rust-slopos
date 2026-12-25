@@ -1,0 +1,224 @@
+//! `install.sh --with-greeter` changes how the machine logs in, so these run the
+//! real scripts against a throwaway `/etc`, with stubs for the package manager
+//! and systemctl that record what they were asked to do.
+
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+struct Machine {
+    dir: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for sub in ["bin", "etc/greetd", "systemd", "home"] {
+            fs::create_dir_all(dir.path().join(sub)).unwrap();
+        }
+        let machine = Machine { dir };
+        for name in ["apt-get", "pacman", "systemctl"] {
+            machine.stub(name, 0);
+        }
+        machine
+    }
+
+    fn path(&self, relative: &str) -> PathBuf {
+        self.dir.path().join(relative)
+    }
+
+    /// A program that records its arguments and exits with `status`.
+    fn stub(&self, name: &str, status: i32) {
+        let log = self.path("calls");
+        let path = self.path("bin").join(name);
+        fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\necho \"{name} $*\" >>'{}'\nexit {status}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn calls(&self) -> String {
+        fs::read_to_string(self.path("calls")).unwrap_or_default()
+    }
+
+    fn enable_display_manager(&self, unit: &str) {
+        symlink(
+            format!("/usr/lib/systemd/system/{unit}"),
+            self.path("systemd/display-manager.service"),
+        )
+        .unwrap();
+    }
+
+    fn run(&self, script: &str, args: &[&str]) -> Output {
+        Command::new("bash")
+            .arg(root().join(script))
+            .args(args)
+            .current_dir(root())
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.path("bin").display()),
+            )
+            .env("HOME", self.path("home"))
+            .env("SYSCONFDIR", self.path("etc"))
+            .env("SYSTEMD_ETC", self.path("systemd"))
+            .env("PREFIX", self.path("prefix"))
+            .env("XSESSION_DIR", self.path("xsessions"))
+            .env("CARGO_TARGET_DIR", self.path("target"))
+            .output()
+            .unwrap()
+    }
+
+    fn greeter(&self, args: &[&str]) -> Output {
+        self.run("scripts/setup-greeter.sh", args)
+    }
+
+    fn config(&self) -> String {
+        fs::read_to_string(self.path("etc/greetd/config.toml")).unwrap()
+    }
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// What Debian's greetd package installs, shortened.
+const PACKAGED: &str = "[terminal]\nvt = 7\n\n[default_session]\n\
+command = \"/usr/sbin/agreety --cmd /bin/sh\"\nuser = \"_greetd\"\n";
+
+#[test]
+fn another_enabled_display_manager_stops_the_installer_before_it_changes_anything() {
+    let machine = Machine::new();
+    machine.enable_display_manager("gdm.service");
+
+    let output = machine.run(
+        "install.sh",
+        &["--with-greeter", "--no-build", "--distro", "ubuntu"],
+    );
+
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("gdm.service"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(machine.calls(), "", "nothing may be installed or enabled");
+}
+
+#[test]
+fn no_display_manager_or_greetd_itself_is_fine() {
+    let machine = Machine::new();
+    assert!(machine.greeter(&["check"]).status.success());
+    machine.enable_display_manager("greetd.service");
+    assert!(machine.greeter(&["check"]).status.success());
+}
+
+#[test]
+fn every_program_the_greeter_command_needs_is_installed() {
+    for (distro, expected) in [
+        (
+            "ubuntu",
+            "apt-get install -y greetd tuigreet xinit xserver-xorg\n",
+        ),
+        (
+            "arch",
+            "pacman -S --needed --noconfirm greetd greetd-tuigreet xorg-server xorg-xinit\n",
+        ),
+    ] {
+        let machine = Machine::new();
+        let output = machine.greeter(&["packages", distro]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(machine.calls(), expected);
+    }
+}
+
+#[test]
+fn a_release_without_the_greeter_package_is_reported() {
+    let machine = Machine::new();
+    machine.stub("apt-get", 100);
+    let output = machine.greeter(&["packages", "ubuntu"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("tuigreet"), "{}", stderr(&output));
+}
+
+#[test]
+fn the_old_config_is_kept_and_the_new_one_starts_an_x_server() {
+    let machine = Machine::new();
+    fs::write(machine.path("etc/greetd/config.toml"), PACKAGED).unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/opt/slopos"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let config = machine.config();
+    // greetd refuses a file without a terminal, and the session needs X.
+    assert!(config.contains("[terminal]\nvt = 7\n"), "{config}");
+    assert!(
+        config.contains(
+            "command = \"tuigreet --time --cmd 'startx /opt/slopos/bin/start-slopos-i'\""
+        ),
+        "{config}"
+    );
+    assert!(config.contains("user = \"_greetd\""), "{config}");
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos")).unwrap(),
+        PACKAGED
+    );
+    assert_eq!(machine.calls(), "systemctl enable greetd\n");
+
+    // Running it again must not replace the user's original with our own file.
+    assert!(machine
+        .greeter(&["configure", "ubuntu", "/opt/slopos"])
+        .status
+        .success());
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos")).unwrap(),
+        PACKAGED
+    );
+}
+
+#[test]
+fn a_missing_config_gets_the_distribution_defaults() {
+    for (distro, vt, user) in [("arch", "1", "greeter"), ("ubuntu", "7", "_greetd")] {
+        let machine = Machine::new();
+        let output = machine.greeter(&["configure", distro, "/usr/local"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let config = machine.config();
+        assert!(config.contains(&format!("vt = {vt}\n")), "{config}");
+        assert!(config.contains(&format!("user = \"{user}\"")), "{config}");
+    }
+}
+
+#[test]
+fn configure_leaves_another_display_managers_machine_alone() {
+    let machine = Machine::new();
+    machine.enable_display_manager("sddm.service");
+    fs::write(machine.path("etc/greetd/config.toml"), PACKAGED).unwrap();
+
+    assert!(!machine
+        .greeter(&["configure", "ubuntu", "/usr/local"])
+        .status
+        .success());
+    assert_eq!(machine.config(), PACKAGED);
+    assert_eq!(machine.calls(), "");
+}
+
+#[test]
+fn a_prefix_that_would_split_the_command_is_refused() {
+    let machine = Machine::new();
+    let output = machine.greeter(&["configure", "ubuntu", "/opt/my slopos"]);
+    assert!(!output.status.success());
+    assert!(!machine.path("etc/greetd/config.toml").exists());
+}
