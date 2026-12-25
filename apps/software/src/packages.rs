@@ -45,8 +45,9 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
 /// Tools an install needs besides the tab's own search tool.
 pub fn extra_tools(source: Source) -> &'static [&'static str] {
     match source {
-        Source::Native | Source::Snap => &["pkexec"],
-        Source::Flatpak | Source::Aur | Source::Slopos | Source::Sources => &[],
+        // The AUR helper runs as the user and calls pkexec for pacman.
+        Source::Native | Source::Snap | Source::Aur => &["pkexec"],
+        Source::Flatpak | Source::Slopos | Source::Sources => &[],
     }
 }
 
@@ -81,7 +82,24 @@ pub fn install_argv(
         Source::Flatpak => vec!["flatpak", "install", "--noninteractive", "-y", name],
         Source::Snap => vec!["pkexec", "snap", "install", name],
         Source::Aur => match program {
-            "yay" | "paru" => vec![program, "-S", "--needed", "--noconfirm", name],
+            // There is no terminal for sudo to ask in, so the helper elevates
+            // with pkexec and the session's password dialog answers. A "sudo
+            // loop" turned on in the user's settings would run `pkexec -v`
+            // forever, so it is turned off for this run.
+            "yay" | "paru" => vec![
+                program,
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--sudo",
+                "pkexec",
+                if program == "yay" {
+                    "--sudoloop=false"
+                } else {
+                    "--nosudoloop"
+                },
+                name,
+            ],
             other => return Err(format!("unavailable: {other} is not an AUR helper")),
         },
         Source::Slopos => return Err("the SLOPOS catalogue installs its own signed entries".into()),
@@ -491,14 +509,32 @@ mod tests {
     }
 
     #[test]
-    fn aur_uses_whichever_helper_is_present_and_never_pkexec() {
+    fn aur_helpers_run_as_the_user_and_elevate_with_pkexec() {
         assert_eq!(
             argv(Source::Aur, None, "yay", "zen-browser-bin"),
-            words(&["yay", "-S", "--needed", "--noconfirm", "zen-browser-bin"])
+            words(&[
+                "yay",
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--sudo",
+                "pkexec",
+                "--sudoloop=false",
+                "zen-browser-bin"
+            ])
         );
         assert_eq!(
             argv(Source::Aur, None, "paru", "librewolf-bin"),
-            words(&["paru", "-S", "--needed", "--noconfirm", "librewolf-bin"])
+            words(&[
+                "paru",
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--sudo",
+                "pkexec",
+                "--nosudoloop",
+                "librewolf-bin"
+            ])
         );
         assert_eq!(
             install_argv(Source::Aur, None, "sudo", "x").unwrap_err(),
@@ -542,11 +578,13 @@ mod tests {
     }
 
     #[test]
-    fn only_native_and_snap_need_pkexec() {
+    fn native_snap_and_aur_need_pkexec() {
         assert_eq!(extra_tools(Source::Native), &["pkexec"]);
         assert_eq!(extra_tools(Source::Snap), &["pkexec"]);
         assert!(extra_tools(Source::Flatpak).is_empty());
-        assert!(extra_tools(Source::Aur).is_empty());
+        // The AUR helper elevates through pkexec, so without it an install
+        // could only fail at the password.
+        assert_eq!(extra_tools(Source::Aur), &["pkexec"]);
     }
 
     #[test]
