@@ -848,8 +848,15 @@ mod tests {
         close_at(frontend, portal, HANDLE)
     }
 
+    /// The tests that look at who holds [`OBJECTS`] take turns, or one of them
+    /// would see the other's hold and pass for the wrong reason.
+    static LOCK_TESTS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_second_cleanup_cannot_take_down_the_request_that_followed() {
+        let _turn = LOCK_TESTS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let bus = private_bus();
         let connection = connect(&bus).build().unwrap();
         let handle = OwnedObjectPath::try_from(HANDLE).unwrap();
@@ -1048,6 +1055,9 @@ mod tests {
 
     #[test]
     fn nothing_is_exported_between_the_check_and_the_removal() {
+        let _turn = LOCK_TESTS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let bus = private_bus();
         let connection = connect(&bus).build().unwrap();
         let handle = OwnedObjectPath::try_from(HANDLE).unwrap();
