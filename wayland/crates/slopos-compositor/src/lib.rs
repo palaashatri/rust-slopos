@@ -83,6 +83,7 @@ pub use workspace_focus::{
 #[cfg(target_os = "linux")]
 pub mod session_drm;
 pub mod session_lock_policy;
+pub mod session_lock_refusal;
 
 /// Real DRM/KMS property access: HDR metadata blobs, Colorspace, max bpc, VRR.
 #[cfg(target_os = "linux")]
