@@ -273,32 +273,6 @@ fn a_release_without_tuigreet_fails_before_anything_is_built() {
 }
 
 #[test]
-fn the_user_and_terminal_come_from_their_own_sections_as_written() {
-    for vt in ["\"next\"", "\"current\"", "7"] {
-        let machine = Machine::new();
-        fs::write(
-            machine.path("etc/greetd/config.toml"),
-            format!(
-                "[initial_session]\ncommand = \"sway\"\nuser = \"alice\"\nvt = 2\n\n\
-                 [terminal]\nvt = {vt} # comment\n\n\
-                 [default_session]\nuser = \"svc.greeter\"\n"
-            ),
-        )
-        .unwrap();
-
-        let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
-        assert!(output.status.success(), "{}", stderr(&output));
-        let config = machine.config();
-        assert!(
-            config.contains(&format!("[terminal]\nvt = {vt}\n")),
-            "{config}"
-        );
-        assert!(config.contains("user = \"svc.greeter\""), "{config}");
-        assert!(!config.contains("alice"), "{config}");
-    }
-}
-
-#[test]
 fn a_config_that_no_backup_holds_is_kept_too() {
     // A first backup cut short, or an older one: the file about to be
     // replaced still has to survive.
@@ -331,71 +305,6 @@ fn another_runs_staging_file_is_left_alone() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o644, "greetd's user must be able to read it");
-}
-
-#[test]
-fn a_quoted_value_with_an_escaped_quote_is_kept_whole() {
-    let machine = Machine::new();
-    fs::write(
-        machine.path("etc/greetd/config.toml"),
-        "[default_session]\nuser = \"svc\\\"greeter\\\\\" # comment\n",
-    )
-    .unwrap();
-
-    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    let config = machine.config();
-    assert!(
-        config.contains("user = \"svc\\\"greeter\\\\\"\n"),
-        "{config}"
-    );
-}
-
-#[test]
-fn a_value_that_cannot_be_written_back_leaves_the_config_alone() {
-    for config in [
-        "[default_session]\nuser = \"\"\"_greetd\"\"\"\n",
-        "[default_session]\nuser = '''_greetd'''\n",
-        "[default_session]\nuser = \"\"\"\n_greetd\"\"\"\n",
-        "default_session.user = \"alice\"\n",
-        "default_session = { user = \"alice\" }\n",
-    ] {
-        let machine = Machine::new();
-        fs::write(machine.path("etc/greetd/config.toml"), config).unwrap();
-        let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
-        assert!(!output.status.success(), "{config}");
-        assert_eq!(machine.config(), config);
-        assert_eq!(machine.calls(), "");
-    }
-}
-
-#[test]
-fn a_backup_name_taken_meanwhile_is_not_overwritten() {
-    let machine = Machine::new();
-    fs::write(machine.path("etc/greetd/config.toml"), PACKAGED).unwrap();
-    // Another run takes the free name while this one is copying: the second
-    // copy configure makes is the backup.
-    let competitor = machine.path("etc/greetd/config.toml.before-slopos");
-    let cp = machine.path("bin/cp");
-    fs::write(
-        &cp,
-        format!(
-            "#!/bin/sh\n/bin/cp \"$@\" || exit\necho x >>'{log}'\n\
-             [ \"$(wc -l <'{log}')\" -eq 2 ] && echo theirs >'{taken}'\nexit 0\n",
-            log = machine.path("copies").display(),
-            taken = competitor.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&cp, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
-    assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(fs::read_to_string(&competitor).unwrap(), "theirs\n");
-    assert_eq!(
-        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos.1")).unwrap(),
-        PACKAGED
-    );
 }
 
 #[test]
@@ -436,17 +345,113 @@ fn a_greeter_config_that_greetd_would_not_read_is_refused() {
 }
 
 #[test]
-fn quoted_keys_and_section_names_are_the_same_keys() {
+fn the_greeter_runs_as_the_distributions_account_and_the_old_config_is_kept() {
+    // Carrying values over would mean reading TOML in shell. The old file is
+    // kept whole instead, and the user is told where.
+    let custom = "[terminal]\nvt = 1_2\n\n[\"default_ session\"]\nuser = \"x\"\n\n\
+                  [default_session]\nuser = \"alice\"\n";
     let machine = Machine::new();
-    fs::write(
-        machine.path("etc/greetd/config.toml"),
-        "[\"terminal\"]\n'vt' = 3\n\n['default_session']\n\"user\" = \"alice\"\n",
-    )
-    .unwrap();
+    fs::write(machine.path("etc/greetd/config.toml"), custom).unwrap();
 
     let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let config = machine.config();
-    assert!(config.contains("[terminal]\nvt = 3\n"), "{config}");
-    assert!(config.contains("user = \"alice\"\n"), "{config}");
+    assert!(config.contains("[terminal]\nvt = 7\n"), "{config}");
+    assert!(config.contains("user = \"_greetd\""), "{config}");
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos")).unwrap(),
+        custom
+    );
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(said.contains("config.toml.before-slopos"), "{said}");
+}
+
+#[test]
+fn a_backup_name_taken_meanwhile_is_not_overwritten() {
+    let machine = Machine::new();
+    fs::write(machine.path("etc/greetd/config.toml"), PACKAGED).unwrap();
+    // Another run takes the free name just before this one claims it.
+    let competitor = machine.path("etc/greetd/config.toml.before-slopos");
+    let ln = machine.path("bin/ln");
+    fs::write(
+        &ln,
+        format!(
+            "#!/bin/sh\n[ -e '{taken}' ] || echo theirs >'{taken}'\nexec /bin/ln \"$@\"\n",
+            taken = competitor.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ln, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&competitor).unwrap(), "theirs\n");
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos.1")).unwrap(),
+        PACKAGED
+    );
+}
+
+#[test]
+fn the_backup_is_the_old_file_itself_so_a_late_write_to_it_is_kept() {
+    let machine = Machine::new();
+    let config = machine.path("etc/greetd/config.toml");
+    fs::write(&config, PACKAGED).unwrap();
+    let held_open = fs::OpenOptions::new().append(true).open(&config).unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    std::io::Write::write_all(&mut &held_open, b"# late edit\n").unwrap();
+    assert!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos"))
+            .unwrap()
+            .ends_with("# late edit\n")
+    );
+}
+
+#[test]
+fn a_symlinked_config_is_left_to_whatever_manages_it() {
+    let machine = Machine::new();
+    let target = machine.path("managed.toml");
+    fs::write(&target, PACKAGED).unwrap();
+    symlink(&target, machine.path("etc/greetd/config.toml")).unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("symbolic link"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(fs::symlink_metadata(machine.path("etc/greetd/config.toml"))
+        .unwrap()
+        .is_symlink());
+    assert_eq!(fs::read_to_string(target).unwrap(), PACKAGED);
+    assert_eq!(machine.calls(), "");
+}
+
+#[test]
+fn a_second_run_waits_for_the_first() {
+    let machine = Machine::new();
+    // Stands in for a run that is between reading and replacing the config.
+    let dir = fs::File::open(machine.path("etc/greetd")).unwrap();
+    dir.lock().unwrap();
+    let mut command = Command::new("bash");
+    command
+        .arg(root().join("scripts/setup-greeter.sh"))
+        .args(["configure", "ubuntu", "/usr/local"])
+        .env_clear()
+        .env(
+            "PATH",
+            format!("{}:/usr/bin:/bin", machine.path("bin").display()),
+        )
+        .env("SYSCONFDIR", machine.path("etc"))
+        .env("SYSTEMD_ETC", machine.path("systemd"));
+    let mut child = command.spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    assert!(!machine.path("etc/greetd/config.toml").exists());
+    drop(dir);
+    assert!(child.wait().unwrap().success());
+    assert!(machine.config().contains("startx"));
 }

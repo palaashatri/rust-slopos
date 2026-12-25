@@ -59,47 +59,20 @@ the login setup is unchanged. Rerun without --with-greeter."
   esac
 }
 
-# The value of `key` in the `[section]` of a config, as written there: a string
-# keeps its quotes, so that it stays a string. Prints `?` for a value that is
-# there in a form this cannot write back: a string over several lines, or a
-# section written as dotted or inline keys.
-packaged_value() {
-  local section="$1" key="$2" file="$3"
-  [[ -r "$file" ]] || return 0
-  awk -v section="[$section]" -v key="$key" '
-    name == "" && $0 ~ ("^[[:space:]]*[\"\047]?" substr(section, 2, length(section) - 2) "[\"\047]?[[:space:]]*[.=]") {
-      print "?"
-      exit
-    }
-    /^[[:space:]]*\[/ { name = $0; sub(/#.*/, "", name); gsub(/[[:space:]"\047]/, "", name); next }
-    name == section && $0 ~ ("^[[:space:]]*[\"\047]?" key "[\"\047]?[[:space:]]*=") {
-      sub(/^[^=]*=[[:space:]]*/, "")
-      if ($0 ~ /^"""/ || $0 ~ /^\047\047\047/) print "?"
-      else if (match($0, /^"([^"\\]|\\.)*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))
-        print substr($0, 1, RLENGTH)
-      else print "?"
-      exit
-    }' "$file"
-}
-
-# Copies `file` to the first free .before-slopos name, unless one of them
-# already holds these bytes. A copy cut short never takes such a name.
+# Keeps the config about to be replaced under the first free .before-slopos
+# name, unless one of them already holds these bytes. It is linked, not copied:
+# the backup is the old file itself, so nothing is cut short and a write to it
+# that is still under way ends up there too. ln never replaces a name.
 keep() {
-  local file="$1" copy="$1.before-slopos" n=0 tmp
-  tmp="$(mktemp "$file.XXXXXX")"
-  cp -p "$file" "$tmp" || { rm -f "$tmp"; fail "could not back up $file"; }
-  # ln, unlike mv, never replaces a name another run has just taken.
-  until [[ ! -e "$copy" ]] && ln "$tmp" "$copy" 2>/dev/null; do
-    if cmp -s "$tmp" "$copy"; then
-      rm -f "$tmp"
-      return 0
-    fi
-    [[ -e "$copy" ]] || { rm -f "$tmp"; fail "could not back up $file"; }
+  local file="$1" copy="$1.before-slopos" n=0
+  until [[ ! -e "$copy" ]] && ln "$file" "$copy" 2>/dev/null; do
+    cmp -s "$file" "$copy" && return 0
+    [[ -e "$copy" ]] || fail "could not back up $file"
     n=$((n + 1))
     copy="$file.before-slopos.$n"
   done
-  rm -f "$tmp"
-  echo "The previous greeter configuration is in $copy"
+  echo "The previous greeter configuration is in $copy
+Any other settings you made there have to be copied over by hand."
 }
 
 configure() {
@@ -107,21 +80,23 @@ configure() {
   local config="$SYSCONFDIR/greetd/config.toml" vt user tmp
   check "$prefix"
 
-  # The terminal and user must match the packaged service and account.
-  vt="$(packaged_value terminal vt "$config")"
-  user="$(packaged_value default_session user "$config")"
-  [[ "$vt" != "?" && "$user" != "?" ]] ||
-    fail "cannot read the terminal or user in $config, so it is left as it is.
-Write them as plain 'vt = 7' and 'user = \"name\"' under [terminal] and [default_session]."
+  # The terminal and account the distribution's greetd package sets up. They
+  # are not carried over from an old config: that would mean reading TOML here.
   case "$distro" in
-    arch) vt="${vt:-1}"; user="${user:-\"greeter\"}" ;;
-    ubuntu) vt="${vt:-7}"; user="${user:-\"_greetd\"}" ;;
+    arch) vt=1; user=greeter ;;
+    ubuntu) vt=7; user=_greetd ;;
     *) fail "unknown distribution: $distro" ;;
   esac
+  [[ ! -L "$config" ]] ||
+    fail "$config is a symbolic link, so whatever manages it keeps it. Point its
+greeter at 'startx $prefix/bin/start-slopos-i' there."
 
   mkdir -p "$SYSCONFDIR/greetd"
+  # One run at a time, from the backup to the rename.
+  exec 9<"$SYSCONFDIR/greetd"
+  flock 9
   # Written under a name of its own and renamed over the old file, so that an
-  # interrupted or concurrent run cannot leave greetd half a configuration.
+  # interrupted run cannot leave greetd half a configuration.
   tmp="$(mktemp "$config.XXXXXX")"
   trap "rm -f '$tmp'" EXIT
   if [[ -e "$config" ]]; then
@@ -136,7 +111,7 @@ vt = $vt
 
 [default_session]
 command = "tuigreet --time --cmd 'startx $prefix/bin/start-slopos-i'"
-user = $user
+user = "$user"
 EOF
   if [[ -e "$config" ]] && ! cmp -s "$config" "$tmp"; then
     keep "$config"
