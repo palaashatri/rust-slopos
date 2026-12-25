@@ -138,6 +138,24 @@ async fn bus_has_owner(connection: &Connection, name: &str) -> bool {
     .unwrap_or(false)
 }
 
+/// Whether the screen saver name has moved away from `issuer`. An unanswered
+/// question says nothing, so it counts as no.
+async fn replaced(connection: &Connection, issuer: &str) -> bool {
+    let connection = connection.clone();
+    let current = within_deadline(BUS_WAIT, async move {
+        let bus = fdo::DBusProxy::new(&connection).await.ok()?;
+        let name = BusName::try_from(SAVER).ok()?;
+        match bus.get_name_owner(name).await {
+            Ok(owner) => Some(Some(owner.to_string())),
+            Err(fdo::Error::NameHasNoOwner(_)) => Some(None),
+            Err(_) => None,
+        }
+    })
+    .await
+    .flatten();
+    current.is_some_and(|owner| owner.as_deref() != Some(issuer))
+}
+
 /// Take the Request object at `handle` down, but only if it is the one that
 /// `serial` made. A successor exported at the same handle is left alone.
 async fn unexport(connection: &Connection, handle: &OwnedObjectPath, serial: u64) {
@@ -300,6 +318,23 @@ async fn ask_for(
             };
             if !kept {
                 un_inhibit(saver, &cookie).await;
+            } else if replaced(saver, &cookie.owner).await {
+                // The screen saver changed while it was being asked, and the
+                // notice skipped this request. Any later change is seen by
+                // `saver_changed`, now that the cookie is recorded.
+                let stale = match lock(held).get_mut(handle) {
+                    Some(holding)
+                        if holding.serial == serial && holding.cookie.as_ref() == Some(&cookie) =>
+                    {
+                        holding.cookie = None;
+                        true
+                    }
+                    _ => false,
+                };
+                if stale {
+                    un_inhibit(saver, &cookie).await;
+                    start_asking(connection, saver, held, handle, serial);
+                }
             }
         }
         Err(Refusal::Absent) => {
@@ -309,6 +344,10 @@ async fn ask_for(
                 }
             }
             log::info!("idle lock hold waits for a screen saver to appear");
+            // One may have appeared while this question was in flight.
+            if bus_has_owner(saver, SAVER).await {
+                start_asking(connection, saver, held, handle, serial);
+            }
         }
         Err(Refusal::Other(error)) => {
             log::warn!("cannot hold off the idle lock: {error}");
@@ -966,6 +1005,67 @@ mod tests {
             "Close does not wait for a release that is never answered"
         );
         open.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_reply_from_a_replaced_screen_saver_is_not_kept() {
+        let bus = private_bus();
+        let (portal, saver_side) = (
+            connect(&bus).build().unwrap(),
+            connect(&bus).build().unwrap(),
+        );
+        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
+        let (open, gate) = mpsc::channel();
+        let (first_calls, first_received) = mpsc::channel();
+        let first = connect(&bus)
+            .serve_at(
+                SAVER_PATH,
+                FakeScreenSaver {
+                    calls: first_calls,
+                    inhibit_gate: Arc::new(Mutex::new(Some(gate))),
+                    release_gate: Gate::default(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        first
+            .request_name_with_flags(SAVER, fdo::RequestNameFlags::AllowReplacement.into())
+            .unwrap();
+        let frontend = connect(&bus).build().unwrap();
+        inhibit(&frontend, &portal, IDLE).unwrap();
+        assert!(next(&first_received).starts_with("Inhibit"));
+
+        // Another screen saver takes the name while the first still has not
+        // answered.
+        let (second_calls, second_received) = mpsc::channel();
+        let second = connect(&bus)
+            .serve_at(
+                SAVER_PATH,
+                FakeScreenSaver {
+                    calls: second_calls,
+                    inhibit_gate: Gate::default(),
+                    release_gate: Gate::default(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        second
+            .request_name_with_flags(SAVER, fdo::RequestNameFlags::ReplaceExisting.into())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        open.send(()).unwrap();
+
+        assert!(next(&second_received).starts_with("Inhibit"));
+        assert_eq!(
+            next(&first_received),
+            "UnInhibit 7",
+            "the old hold is given back"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+        close(&frontend, &portal).unwrap();
+        assert_eq!(next(&second_received), "UnInhibit 7");
     }
 
     #[test]
