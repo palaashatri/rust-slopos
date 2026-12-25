@@ -41,6 +41,7 @@ pub mod recent_items;
 pub mod screencast_pw;
 pub mod session_actions;
 pub mod session_clients;
+pub mod session_locker;
 pub mod session_manager;
 pub mod session_packaging;
 pub mod session_recovery;
@@ -543,16 +544,12 @@ struct ShellDesktop {
     /// The bounded list is persisted under the user's XDG data directory.
     recent_items: Vec<String>,
     recent_items_path: PathBuf,
-    /// Whether the screen is currently locked.
-    locked: bool,
-    /// Lock screen overlay widget, shown when `locked` is true.
-    lock_screen_widget: Window,
-    /// Password field for the lock screen.
-    lock_password_field: TextField,
-    /// Error message to display on lock screen (e.g., "Incorrect password").
-    lock_error_message: Option<String>,
-    /// The expected lock password (from env or config).
-    expected_lock_password: Option<String>,
+    /// The running `slopos-lock` client, if a lock was requested. The shell
+    /// has no lock screen of its own (issue #216).
+    session_locker: Option<session_clients::ExternalClient>,
+    /// Set when the locker could not start or ended without locking. Idle
+    /// auto-lock then waits for an explicit lock request.
+    locker_unavailable: bool,
     /// Independent first-party app processes (compositor/labwc clients).
     session_clients: SessionClientRegistry,
     /// Protocol-backed session chrome (layer-shell menu bar / dock roles).
@@ -824,10 +821,6 @@ impl ShellDesktop {
         }
 
         let menus = menu_server.read().menus.clone();
-        let lock_screen_widget = build_lock_screen_window();
-        let expected_lock_password = get_lock_password();
-        let mut lock_password_field = TextField::new().with_placeholder("Enter password");
-        lock_password_field.is_password = true;
         let recent_items_path = recent_items::default_path();
         let recent_items = recent_items::load(&recent_items_path);
         let mut shell = Self {
@@ -850,11 +843,8 @@ impl ShellDesktop {
             last_error: None,
             recent_items,
             recent_items_path,
-            locked: false,
-            lock_screen_widget,
-            lock_password_field,
-            lock_error_message: None,
-            expected_lock_password,
+            session_locker: None,
+            locker_unavailable: false,
             session_clients: SessionClientRegistry::new(),
             // Protocol chrome: kit-matched menu bar (19) + dock (64).
             chrome: ChromeSession::bootstrap_default(
@@ -2917,6 +2907,54 @@ impl ShellDesktop {
     }
 
     /// Execute a session power/logout action via a typed plan and checked side effect.
+    /// Start `slopos-lock`. Does nothing while a locker is already running.
+    fn start_session_locker(&mut self) {
+        if self.session_locker.is_some() {
+            return;
+        }
+        match session_clients::spawn_session_locker() {
+            Ok(client) => self.session_locker = Some(client),
+            Err(message) => {
+                self.locker_unavailable = true;
+                self.notification_center.write().post(
+                    "com.slopos.shell",
+                    "Screen Lock",
+                    &message,
+                    NotificationPriority::High,
+                );
+            }
+        }
+    }
+
+    /// Forget a locker that has exited. A locker that ended without unlocking
+    /// is reported, and idle auto-lock then waits for an explicit request.
+    fn reap_session_locker(&mut self) {
+        let Some(client) = self.session_locker.as_mut() else {
+            return;
+        };
+        let Some(child) = client.child.as_mut() else {
+            self.session_locker = None;
+            return;
+        };
+        match child.try_wait() {
+            Ok(None) => {}
+            Ok(Some(status)) => {
+                self.session_locker = None;
+                if let Some(message) = session_locker::exit_notice(status.success(), status.code())
+                {
+                    self.locker_unavailable = true;
+                    self.notification_center.write().post(
+                        "com.slopos.shell",
+                        "Screen Lock",
+                        &message,
+                        NotificationPriority::High,
+                    );
+                }
+            }
+            Err(_) => self.session_locker = None,
+        }
+    }
+
     fn handle_session_action(&mut self, action: session_actions::SessionAction) {
         use session_actions::{
             confirm_prompt, describe_plan, plan_requires_privileges, plan_session_action,
@@ -2995,24 +3033,9 @@ impl ShellDesktop {
 
         let delta = shell_delta_for_plan(&plan);
         if delta.lock {
-            if self.expected_lock_password.is_some() {
-                self.session_manager.write().lock_screen();
-                self.locked = true;
-                self.lock_password_field.set_text("");
-                // `TextField` now gates keyboard input on focus (see
-                // AGENTS.md P2/P5); the lock screen has no other
-                // widget to hand focus to, so it is always the one focused
-                // widget while locked.
-                self.lock_password_field.widget_state_mut().focused = true;
-                self.lock_error_message = None;
-            } else {
-                self.notification_center.write().post(
-                    "com.slopos.shell",
-                    "Lock Password Not Set",
-                    "Configure SLOPOS_LOCK_PASSWORD env var or lock_password in ~/.config/slopos-i/settings.conf",
-                    NotificationPriority::High,
-                );
-            }
+            // The shell never locks by itself: slopos-lock takes the session lock.
+            self.locker_unavailable = false;
+            self.start_session_locker();
             return;
         }
 
@@ -3739,48 +3762,8 @@ fn apply_display_config_from_settings() {
     }
 }
 
-fn get_lock_password() -> Option<String> {
-    // First, check environment variable
-    if let Ok(password) = std::env::var("SLOPOS_LOCK_PASSWORD") {
-        let password = password.trim();
-        if !password.is_empty() {
-            return Some(password.to_string());
-        }
-    }
-
-    // Then, check config file
-    if let Ok(contents) = fs::read_to_string(settings_conf_path()) {
-        for line in contents.lines() {
-            if let Some(value) = line.strip_prefix("lock_password=") {
-                let value = value.trim();
-                if !value.is_empty() {
-                    return Some(value.to_string());
-                }
-            }
-        }
-    }
-
-    None
-}
-
-/// Pure password check used by the lock screen (and unit tests).
-/// Empty entered password never unlocks. Unlock only on exact match.
-pub fn verify_lock_password(entered: &str, expected: &str) -> bool {
-    !entered.is_empty() && entered == expected
-}
-
 fn shell_locale_prefs() -> LocalePrefs {
     LocalePrefs::parse_from_env_lang(std::env::var("LANG").ok().as_deref())
-}
-
-fn build_lock_screen_window() -> Window {
-    let locale = shell_locale_prefs();
-    let mut layout = Layout::vertical(24.0);
-    layout.add(Box::new(Label::new("SLOPOS-I")));
-    layout.add(Box::new(Label::new(tr("lock.prompt", &locale.locale))));
-    let mut window = Window::new(tr("menu.lock_screen", &locale.locale));
-    window.set_content(Box::new(LayoutView::new(layout)));
-    window
 }
 
 fn build_message_window(title: &str, lines: impl IntoIterator<Item = String>) -> Window {
@@ -4002,21 +3985,6 @@ impl Widget for ShellDesktop {
             size.height,
         ));
 
-        // Always keep the lock screen widget sized to fill the desktop
-        self.lock_screen_widget.set_rect(Rect::new(
-            self.rect().x,
-            self.rect().y,
-            size.width,
-            size.height,
-        ));
-        let _ = self
-            .lock_screen_widget
-            .layout(LayoutConstraint::tight(Size::new(size.width, size.height)));
-
-        if self.locked {
-            return size;
-        }
-
         self.menu_bar.set_rect(Rect::new(
             self.rect().x,
             self.rect().y,
@@ -4082,10 +4050,6 @@ impl Widget for ShellDesktop {
             ShellPaintFilter::Background | ShellPaintFilter::All => {}
         }
 
-        if self.locked {
-            self.lock_screen_widget.draw(theme);
-            return;
-        }
         self.desktop.draw(theme);
         if self.compositor_owns_ordinary_windows() {
             // The compositor paints every ordinary XDG toplevel above this
@@ -4141,56 +4105,6 @@ impl Widget for ShellDesktop {
                 self.last_input_at = std::time::Instant::now();
             }
             _ => {}
-        }
-
-        // When locked, handle password entry
-        if self.locked {
-            match event {
-                Event::KeyDown {
-                    key: slopos_kit::event::KeyCode::Escape,
-                    ..
-                } => {
-                    // Escape key: clear the field and error
-                    self.lock_password_field.set_text("");
-                    self.lock_error_message = None;
-                    return EventResult::Handled;
-                }
-                Event::KeyDown {
-                    key: slopos_kit::event::KeyCode::Enter,
-                    ..
-                } => {
-                    // Enter key: attempt to unlock (never unlock on empty / wrong / non-Enter keys)
-                    let entered_password = self.lock_password_field.text().to_string();
-                    if let Some(ref expected) = self.expected_lock_password {
-                        if verify_lock_password(&entered_password, expected) {
-                            self.session_manager.write().unlock();
-                            self.locked = false;
-                            self.lock_password_field.set_text("");
-                            self.lock_error_message = None;
-                            return EventResult::Handled;
-                        } else {
-                            self.lock_error_message = Some("Incorrect password".to_string());
-                            self.lock_password_field.set_text("");
-                            return EventResult::Handled;
-                        }
-                    }
-                    return EventResult::Handled;
-                }
-                Event::Char { .. }
-                | Event::KeyDown {
-                    key: slopos_kit::event::KeyCode::Backspace,
-                    ..
-                } => {
-                    // Pass character/backspace events to the password field
-                    self.lock_password_field.handle_event(event);
-                    self.lock_error_message = None;
-                    return EventResult::Handled;
-                }
-                _ => {
-                    // Swallow all other events while locked
-                    return EventResult::Handled;
-                }
-            }
         }
 
         // Spotlight overlay (Super+Space) — modal layer that intercepts before menu bar.
@@ -4530,13 +4444,7 @@ impl Widget for ShellDesktop {
             }
         }
 
-        // Sync lock state from SessionManager
-        if self.session_manager.read().state == session_manager::SessionState::Locked
-            && !self.locked
-        {
-            self.locked = true;
-            self.lock_password_field.widget_state_mut().focused = true;
-        }
+        self.reap_session_locker();
 
         // AT-SPI DoAction queue → real shell handlers (lock / log out / chrome.*).
         self.drain_a11y_pending_actions();
@@ -4544,15 +4452,15 @@ impl Widget for ShellDesktop {
         // Idle auto-lock: pure policy → shell lock when password configured.
         // Merge process-wide portal Inhibit cookies (Idle/Suspend flags) without
         // permanently mutating shell-local idle_inhibit (so UnInhibit clears).
-        if !self.locked {
+        if self.session_locker.is_none() {
             let idle_secs = self.last_input_at.elapsed().as_secs();
             let mut inhibit = self.idle_inhibit.clone();
             for reason in portal_extra::active_idle_inhibit_state().reasons() {
                 inhibit.add(*reason);
             }
-            let phase = idle_phase(&self.idle_config, idle_secs, self.locked, &inhibit);
-            if recommended_action(phase, self.locked) == IdleRecommendedAction::Lock
-                && self.expected_lock_password.is_some()
+            let phase = idle_phase(&self.idle_config, idle_secs, false, &inhibit);
+            if recommended_action(phase, false) == IdleRecommendedAction::Lock
+                && !self.locker_unavailable
             {
                 tracing::info!(idle_secs, "idle policy: auto-lock");
                 self.handle_session_action(session_actions::SessionAction::Lock);
@@ -4568,33 +4476,6 @@ impl Widget for ShellDesktop {
         }
 
         self.maybe_sync_foreign_app_menu();
-
-        // Update lock screen widget with current password field state (i18n strings).
-        if self.locked {
-            let locale = shell_locale_prefs();
-            let mut layout = Layout::vertical(12.0);
-            layout.add(Box::new(Label::new("SLOPOS-I")));
-            layout.add(Box::new(Label::new("")));
-            layout.add(Box::new(Label::new(tr("lock.prompt", &locale.locale))));
-
-            // Add a copy of the password field for display
-            let mut field = TextField::new().with_placeholder(tr("lock.prompt", &locale.locale));
-            field.is_password = true;
-            field.set_text(self.lock_password_field.text());
-            layout.add(Box::new(field));
-
-            if let Some(ref error) = self.lock_error_message {
-                let msg = if error.contains("Incorrect") {
-                    tr("lock.error", &locale.locale)
-                } else {
-                    error.clone()
-                };
-                layout.add(Box::new(Label::new(msg)));
-            }
-
-            self.lock_screen_widget
-                .set_content(Box::new(LayoutView::new(layout)));
-        }
 
         self.menu_bar.menus = self.menu_server.read().menus.clone();
 
@@ -4667,9 +4548,6 @@ impl Widget for ShellDesktop {
     }
 
     fn children(&self) -> Vec<&dyn Widget> {
-        if self.locked {
-            return vec![&self.lock_screen_widget as &dyn Widget];
-        }
         // During layer-shell input dispatch, use the surface that received the
         // event as the routing scope. The paint filter remains unchanged so a
         // menu/dock widget is never accidentally drawn into the background
@@ -4738,9 +4616,6 @@ impl Widget for ShellDesktop {
     }
 
     fn children_mut(&mut self) -> Vec<&mut dyn Widget> {
-        if self.locked {
-            return vec![&mut self.lock_screen_widget as &mut dyn Widget];
-        }
         let active_filter = self.input_filter.unwrap_or(self.paint_filter);
         match active_filter {
             ShellPaintFilter::MenuBar | ShellPaintFilter::MenuPopup => {
@@ -4820,7 +4695,6 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static MENU_MANIFEST_ENV_LOCK: Mutex<()> = Mutex::new(());
-    static LOCK_PASSWORD_ENV_LOCK: Mutex<()> = Mutex::new(());
     static SESSION_RUNTIME_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     struct MenuManifestEnvGuard {
@@ -6906,33 +6780,21 @@ mod tests {
             .any(|item| item.action_id == "shell.toggle_fullscreen"));
     }
 
+    /// Issue #216: the shell has no password of its own. Locking starts the
+    /// `slopos-lock` client, which checks the password with PAM. The literals
+    /// are split so this test does not match itself.
     #[test]
-    fn lock_accepts_correct_password() {
-        // Drive the shipped verify_lock_password used by Enter-to-unlock.
-        assert!(verify_lock_password("test_password", "test_password"));
-        assert!(verify_lock_password("s3cret!", "s3cret!"));
-    }
-
-    #[test]
-    fn lock_rejects_wrong_password() {
-        assert!(!verify_lock_password("wrong", "correct_password"));
-        assert!(!verify_lock_password("", "correct_password"));
-        assert!(!verify_lock_password("correct_password", ""));
-        assert!(!verify_lock_password(
-            "Correct_password",
-            "correct_password"
-        ));
-    }
-
-    #[test]
-    fn lock_password_env_is_source_for_expected_secret() {
-        let _lock = LOCK_PASSWORD_ENV_LOCK.lock().unwrap();
-        std::env::remove_var("SLOPOS_LOCK_PASSWORD");
-        std::env::set_var("SLOPOS_LOCK_PASSWORD", "env_secret");
-        let expected = get_lock_password().expect("env secret");
-        assert!(verify_lock_password("env_secret", &expected));
-        assert!(!verify_lock_password("other", &expected));
-        std::env::remove_var("SLOPOS_LOCK_PASSWORD");
+    fn the_shell_has_no_in_process_lock_screen_or_password_source() {
+        let source = include_str!("lib.rs");
+        let env_name = concat!("SLOPOS_LOCK", "_PASSWORD");
+        let setting = concat!("lock", "_password=");
+        assert!(!source.contains(env_name), "shell still reads {env_name}");
+        assert!(
+            !source.contains(setting),
+            "shell still reads the plaintext setting"
+        );
+        assert!(!source.contains(concat!("fn verify", "_lock_password")));
+        assert!(!source.contains(concat!("fn build", "_lock_screen_window")));
     }
 
     #[test]
@@ -6950,41 +6812,6 @@ mod tests {
             .windows
             .iter()
             .any(|w| w.window.title() == "Force Quit"));
-
-        desktop.expected_lock_password = Some("secret".into());
-        desktop.dispatch_a11y_invoke("shell.lock");
-        assert!(desktop.locked);
-    }
-
-    #[test]
-    fn lock_screen_typed_password_unlocks_and_wrong_one_does_not() {
-        let (mut desktop, _) = test_desktop();
-        desktop.expected_lock_password = Some("secret".into());
-        desktop.dispatch_a11y_invoke("shell.lock");
-        assert!(desktop.locked, "lock did not engage");
-
-        // Wrong password: characters must accumulate, Enter must reject.
-        for ch in "wrong".chars() {
-            desktop.handle_event(&Event::Char { character: ch });
-        }
-        assert_eq!(desktop.lock_password_field.text(), "wrong");
-        desktop.handle_event(&Event::KeyDown {
-            key: slopos_kit::event::KeyCode::Enter,
-            modifiers: slopos_kit::event::Modifiers::NONE,
-        });
-        assert!(desktop.locked, "wrong password unlocked the screen");
-        assert_eq!(desktop.lock_password_field.text(), "");
-
-        // Correct password must unlock.
-        for ch in "secret".chars() {
-            desktop.handle_event(&Event::Char { character: ch });
-        }
-        assert_eq!(desktop.lock_password_field.text(), "secret");
-        desktop.handle_event(&Event::KeyDown {
-            key: slopos_kit::event::KeyCode::Enter,
-            modifiers: slopos_kit::event::Modifiers::NONE,
-        });
-        assert!(!desktop.locked, "correct password did not unlock");
     }
 
     #[test]
