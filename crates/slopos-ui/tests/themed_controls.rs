@@ -1111,3 +1111,81 @@ fn dialog_frame_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+fn sample_scroll(area: Rect) -> slopos_ui::controls::scroll::ScrollState {
+    use slopos_ui::controls::scroll::ScrollState;
+    let mut scroll = ScrollState::new(area);
+    scroll.set_content(400);
+    scroll
+}
+
+#[test]
+fn scroll_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(120, 80, |surface, _| {
+        let scroll = sample_scroll(Rect {
+            x: 10,
+            y: 10,
+            width: 60,
+            height: 60,
+        });
+        scroll.paint(surface).unwrap();
+    });
+    assert_eq!(hashes, SCROLL_GOLDEN, "Classic scroll bar output changed");
+}
+const SCROLL_GOLDEN: &[u64] = &[
+    566210165653552681,
+    11225989752155800549,
+    8184255362114967901,
+    14023240039156236285,
+    16557508891125056611,
+    5612898047030612085,
+    16168689510272948773,
+    4634320159026925029,
+];
+
+/// The scroll thumb is a box with an outline: square in Classic, rounded in a
+/// flat style. Checks the thumb's top-left corner pixel.
+#[test]
+fn scroll_thumb_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.thumb {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(120, 80, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let scroll = sample_scroll(Rect {
+                x: 10,
+                y: 10,
+                width: 60,
+                height: 60,
+            });
+            let thumb = scroll.thumb().unwrap();
+            scroll.paint(&surface).unwrap();
+            let corner = surface
+                .pixel((thumb.x as u32) * factor, (thumb.y as u32) * factor)
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} thumb corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} thumb corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
