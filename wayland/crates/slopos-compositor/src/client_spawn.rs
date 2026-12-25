@@ -176,13 +176,9 @@ pub fn spawn_client(wayland_socket_name: &str, bin: &str) {
         }
     }
 
-    if bin == "slopos-lock" {
-        if let Ok(password) = std::env::var("SLOPOS_LOCK_PASSWORD") {
-            cmd.env("SLOPOS_LOCK_PASSWORD", password);
-        }
-    } else {
-        cmd.env_remove("SLOPOS_LOCK_PASSWORD");
-    }
+    // The lock password is never taken from the environment (issue #216), so
+    // no client inherits a stale variable of that name either.
+    cmd.env_remove("SLOPOS_LOCK_PASSWORD");
 
     match cmd.spawn() {
         Ok(child) => {
