@@ -78,7 +78,7 @@ jobs:
       - name: Shell scripts parse
         run: |
           set -euo pipefail
-          for script in scripts/*.sh scripts/start-slopos-i scripts/slopos-appearance \
+          for script in scripts/*.sh scripts/qa/*.sh scripts/start-slopos-i scripts/slopos-appearance \
                         scripts/slopos-wallpaper install.sh packaging/iso/*.sh packaging/vm/*.sh; do
             bash -n "$script"
           done

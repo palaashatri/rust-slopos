@@ -101,6 +101,38 @@ The scripts in `scripts/run-*-qa.sh` drive heavier X11, AT-SPI, multi-monitor, r
 
 The ISO, installed-VM, recovery and hardware-contract workflows run weekly and on demand.
 
+### Journeys in `scripts/qa`
+
+CI syntax-checks all of them on every PR. "Nightly" is the native-journeys job of `.github/workflows/qa.yml`, "every PR" is `.github/workflows/ci.yml`.
+
+| Script | Run by |
+| --- | --- |
+| `control-panels-journey.sh` | nightly |
+| `launcher-search.sh` | nightly |
+| `dock-autohide.sh` | every PR (smoke test) and nightly |
+| `dock-keyboard.sh` | nightly |
+| `dock-previews.sh` | nightly |
+| `panels-dock.sh` | every PR (smoke test) and nightly |
+| `desktop-ops.sh` | nightly |
+| `desktop-dnd.sh` | nightly |
+| `files-large-network.sh` | nightly |
+| `files-signin.sh` | nightly |
+| `image-viewer.sh` | nightly |
+| `media-player.sh` | nightly |
+| `portal-runtime.sh` | nightly |
+| `screenshot-runtime.sh` | nightly |
+| `workspaces.sh` | nightly |
+| `text-editor-journey.sh` | nightly |
+| `supervisor-wakeups.sh` | nightly |
+| `ui-scale.sh` | nightly |
+| `topbar-shell.sh` | nightly |
+| `topbar-mixer.sh` | every PR (smoke test) and nightly |
+| `volume-mixer.sh` | every PR (smoke test) and nightly |
+| `lock-runtime.sh` | every PR (root) |
+| `polkit-runtime.sh` | every PR (root, in a login session) |
+| `app-runtime.sh` | by hand: `app-runtime.sh BIN_DIR OUT_DIR APP` checks that one app starts, draws and closes |
+| `vm-review.sh` | by hand: boots a live ISO in QEMU for a review (see [vm-review.md](vm-review.md)) |
+
 ## Packages and releases
 
 - `nightly.yml` builds packages on pushes to `main`, its daily schedule, and manual dispatch. Runs whose ref is `main` publish them, with SHA256SUMS, to the rolling [`nightly`](https://github.com/palaashatri/rust-slopos/releases/tag/nightly) pre-release.
