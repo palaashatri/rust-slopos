@@ -296,6 +296,31 @@ pub fn spawn_app_client(bundle_id: &str) -> Result<ExternalClient, String> {
     Ok(external_client_from_child(bundle_id, binary, child))
 }
 
+/// Start the screen locker (`slopos-lock`). The caller keeps the child so it
+/// can be reaped when the locker exits.
+pub fn spawn_session_locker() -> Result<ExternalClient, String> {
+    let candidates = binary_candidates(crate::session_locker::LOCKER_BINARY);
+    let path = crate::session_locker::first_existing(&candidates, |p| p.exists())
+        .or_else(|| {
+            which_exists(crate::session_locker::LOCKER_BINARY)
+                .then(|| std::path::PathBuf::from(crate::session_locker::LOCKER_BINARY))
+        })
+        .ok_or_else(|| {
+            format!(
+                "Screen lock is unavailable: {} is not installed",
+                crate::session_locker::LOCKER_BINARY
+            )
+        })?;
+    let child = build_app_command(&path)
+        .spawn()
+        .map_err(|err| format!("Failed to start the screen lock: {err}"))?;
+    Ok(external_client_from_child(
+        "com.slopos.lock",
+        crate::session_locker::LOCKER_BINARY.to_string(),
+        child,
+    ))
+}
+
 /// Spawn a handler process for a MIME [`crate::mime_open::OpenPlan`].
 ///
 /// Uses pure [`crate::mime_open::spawn_argv`] for the argument vector. First-party
