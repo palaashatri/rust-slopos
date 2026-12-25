@@ -5017,6 +5017,39 @@ mod tests {
     }
 
     #[test]
+    fn the_appearance_picker_chooses_from_the_keyboard_and_the_pointer() {
+        use slopos_ui::event::PointerButton;
+        let mut app = ControlPanels::new(None);
+        app.window = (680, 420);
+        app.layout();
+        app.show_panel(panel_index(Panel::Appearance));
+        let mut control = Control::default();
+        // Focus the list and start from a known row, so the test does not
+        // depend on the appearance saved in the tester's configuration.
+        app.appearance_list.select_only(0);
+        app.focus.focus(APPEARANCE_LIST_ID);
+        app.sync_focus();
+        assert!(!app.apply.enabled || app.appearance_list.cursor() == Some(0));
+        app.event(&key(Key::Down), &mut control);
+        assert_eq!(app.appearance_list.cursor(), Some(1));
+        assert!(app.apply.enabled, "Apply is enabled for a chosen row");
+        // A press on the fourth row chooses it, without activating Apply.
+        let list = app.appearance_list.bounds();
+        let row_y = list.y + 3 * APPEARANCE_ROW as i32 + APPEARANCE_ROW as i32 / 2;
+        app.event(
+            &Event::PointerPressed {
+                x: list.x + 10,
+                y: row_y,
+                button: PointerButton::Primary,
+            },
+            &mut control,
+        );
+        assert_eq!(app.appearance_list.cursor(), Some(3));
+        assert_ne!(app.appearances()[3].id, "platinum");
+        assert!(app.apply.enabled);
+    }
+
+    #[test]
     fn a_two_line_status_footer_leaves_the_controls_and_list_clear() {
         for (w, h) in [(680u32, 420u32), (900, 640)] {
             let mut app = ControlPanels::new(None);
