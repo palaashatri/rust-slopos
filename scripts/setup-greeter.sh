@@ -68,7 +68,7 @@ packaged_value() {
     /^[[:space:]]*\[/ { name = $0; sub(/#.*/, "", name); gsub(/[[:space:]]/, "", name); next }
     name == section && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
       sub(/^[^=]*=[[:space:]]*/, "")
-      if (match($0, /^"[^"]*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))
+      if (match($0, /^"([^"\\]|\\.)*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))
         print substr($0, 1, RLENGTH)
       exit
     }' "$file"

@@ -355,3 +355,21 @@ fn another_runs_staging_file_is_left_alone() {
         .mode();
     assert_eq!(mode & 0o777, 0o644, "greetd's user must be able to read it");
 }
+
+#[test]
+fn a_quoted_value_with_an_escaped_quote_is_kept_whole() {
+    let machine = Machine::new();
+    fs::write(
+        machine.path("etc/greetd/config.toml"),
+        "[default_session]\nuser = \"svc\\\"greeter\\\\\" # comment\n",
+    )
+    .unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let config = machine.config();
+    assert!(
+        config.contains("user = \"svc\\\"greeter\\\\\"\n"),
+        "{config}"
+    );
+}
