@@ -9,8 +9,9 @@
 
 use crate::event::{Event, Key, PointerButton};
 use crate::foundation::geometry::Rect;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
-use crate::style::style;
+use crate::style::{style, Surface};
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
@@ -318,16 +319,27 @@ impl Menu {
         }
         let colors = palette();
         let bounds = self.bounds;
-        surface.fill_rect(
-            Rect {
-                x: bounds.x + style().menu_shadow as i32,
-                y: bounds.y + style().menu_shadow as i32,
-                ..bounds
-            },
-            colors.bevel_shadow,
-        )?;
-        surface.fill_rect(bounds, colors.content)?;
-        surface.stroke_rect(bounds, colors.border)?;
+        let metrics = style();
+        if metrics.surface == Surface::Flat {
+            paint_flat_frame(
+                surface,
+                bounds,
+                metrics,
+                colors.border,
+                Some(colors.content),
+            )?;
+        } else {
+            surface.fill_rect(
+                Rect {
+                    x: bounds.x + metrics.menu_shadow as i32,
+                    y: bounds.y + metrics.menu_shadow as i32,
+                    ..bounds
+                },
+                colors.bevel_shadow,
+            )?;
+            surface.fill_rect(bounds, colors.content)?;
+            surface.stroke_rect(bounds, colors.border)?;
+        }
         let line_height = measure("Ag", &self.font).height as i32;
         for (index, (item, rect)) in self.items.iter().zip(self.item_rects()).enumerate() {
             if item.separator {
@@ -668,7 +680,15 @@ impl MenuBar {
                 ..rect
             };
             if active {
-                surface.fill_rect(title_rect, colors.menu_highlight)?;
+                if style().surface == Surface::Flat {
+                    surface.fill_smooth_rounded_rect(
+                        title_rect,
+                        style().corner_radius,
+                        colors.menu_highlight,
+                    )?;
+                } else {
+                    surface.fill_rect(title_rect, colors.menu_highlight)?;
+                }
             }
             let ink = if active {
                 colors.menu_highlight_ink
