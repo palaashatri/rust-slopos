@@ -415,6 +415,11 @@ fn assert_frame_follows_style(
                 )
                 .unwrap();
             let outline = opaque(outline(colors));
+            // A theme whose outline is the surface colour (Modern Hacker's
+            // black on black) shows no frame, so there is nothing to check.
+            if outline == opaque(colors.surface) {
+                continue;
+            }
             if flat {
                 assert_ne!(
                     corner, outline,
