@@ -156,6 +156,6 @@ xorriso -as mkisofs \
   -o "$OUT_DIR/slopos-i-ubuntu-live-amd64.iso" binary/ || true
 
 if [[ -f "$OUT_DIR/slopos-i-ubuntu-live-amd64.iso" ]]; then
-  sha256sum "$OUT_DIR/slopos-i-ubuntu-live-amd64.iso" > "$OUT_DIR/slopos-i-ubuntu-live-amd64.iso.sha256"
+  (cd "$OUT_DIR" && sha256sum "slopos-i-ubuntu-live-amd64.iso" >"slopos-i-ubuntu-live-amd64.iso.sha256")
   echo "Ubuntu live ISO build complete: $OUT_DIR/slopos-i-ubuntu-live-amd64.iso"
 fi

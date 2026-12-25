@@ -97,7 +97,7 @@ jobs:
           sudo chown -R "$USER:$USER" artifacts/iso
           test -s artifacts/iso/slopos-i-debian-live-amd64.iso
           test -s artifacts/iso/slopos-i-debian-live-amd64.iso.sha256
-          sha256sum --check artifacts/iso/slopos-i-debian-live-amd64.iso.sha256
+          (cd artifacts/iso && sha256sum --check slopos-i-debian-live-amd64.iso.sha256)
           printf '%s\n' "$GITHUB_SHA" > artifacts/iso/debian-source-commit
 
       - name: Upload Debian ISO artifact
