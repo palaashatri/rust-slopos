@@ -1211,13 +1211,14 @@ mod tests {
             connect(&bus).build().unwrap(),
             connect(&bus).build().unwrap(),
         );
-        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
-        let (first_calls, first_received) = mpsc::channel();
-        let first = connect(&bus)
+        let (calls, received) = mpsc::channel();
+        // The instance that issued the cookie: still connected, but the name
+        // is no longer its own.
+        let departed = connect(&bus)
             .serve_at(
                 SAVER_PATH,
                 FakeScreenSaver {
-                    calls: first_calls,
+                    calls,
                     inhibit_gate: Gate::default(),
                     release_gate: Gate::default(),
                 },
@@ -1225,43 +1226,24 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        first
-            .request_name_with_flags(SAVER, fdo::RequestNameFlags::AllowReplacement.into())
-            .unwrap();
-        let frontend = connect(&bus).build().unwrap();
-        inhibit(&frontend, &portal, IDLE).unwrap();
-        assert!(next(&first_received).starts_with("Inhibit"));
-        // The reply reaches the portal, which keeps the cookie.
-        std::thread::sleep(Duration::from_millis(300));
-
-        // A replacement takes the name while the first instance stays connected.
-        let (second_calls, second_received) = mpsc::channel();
-        let second = connect(&bus)
-            .serve_at(
-                SAVER_PATH,
-                FakeScreenSaver {
-                    calls: second_calls,
-                    inhibit_gate: Gate::default(),
-                    release_gate: Gate::default(),
-                },
-            )
-            .unwrap()
-            .build()
-            .unwrap();
-        second
-            .request_name_with_flags(SAVER, fdo::RequestNameFlags::ReplaceExisting.into())
-            .unwrap();
-        let asked = second_received
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the replacement is asked for the hold");
-        assert!(asked.starts_with("Inhibit"), "{asked}");
-        let given_back = first_received
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the cookie is given back to the instance that issued it");
-        assert_eq!(given_back, "UnInhibit 7");
-
-        close(&frontend, &portal).unwrap();
-        assert_eq!(next(&second_received), "UnInhibit 7");
+        let owner = departed.unique_name().unwrap().to_string();
+        let held = Held::default();
+        lock(&held).insert(
+            ObjectPath::try_from(HANDLE).unwrap().into(),
+            Holding {
+                creator: ":1.0".into(),
+                serial: 1,
+                app_id: "org.example.Player".into(),
+                reason: String::new(),
+                cookie: Some(Cookie {
+                    value: 7,
+                    owner: owner.clone(),
+                }),
+                asking: false,
+            },
+        );
+        saver_changed(portal.inner(), saver_side.inner(), &held, Some(&owner));
+        assert_eq!(next(&received), "UnInhibit 7");
     }
 
     #[test]

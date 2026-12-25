@@ -15,6 +15,7 @@
 
 use std::pin::pin;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -27,6 +28,8 @@ const NAME: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/org/freedesktop/ScreenSaver";
 
 enum Event {
+    /// A release has been answered, or given up on.
+    Released,
     /// Whether playback wants the idle lock held off.
     Wanted(bool),
     /// The owner of the screen saver name changed. Carries the owner that
@@ -142,10 +145,12 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
             // still be connected, so the cookie is given back to it; the hold
             // is then asked again of the replacement below. A cookie from the
             // replacement, taken before this notice was handled, is kept.
+            // Only the check below is needed: ask again if a hold is wanted.
+            Event::Released => {}
             Event::OwnerChanged(departed) => {
                 if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
                     if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
-                        let _ = release(connection, held);
+                        let _ = release(connection, held, notify.clone());
                     }
                 }
             }
@@ -165,7 +170,7 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 hold = session.as_ref().and_then(inhibit);
             }
         } else if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
-            let _ = release(connection, held);
+            let _ = release(connection, held, notify.clone());
         }
     }
 }
@@ -178,23 +183,50 @@ const RELEASE_WAIT: Duration = Duration::from_secs(2);
 /// The call runs on its own thread. An instance that stays connected but never
 /// answers must not keep the worker from asking whoever owns the name now. The
 /// worker does not wait; the thread gives up after [`RELEASE_WAIT`], and a
-/// failed release is not retried.
-fn release(connection: &Connection, held: Hold) -> Option<thread::JoinHandle<()>> {
-    let connection = connection.clone();
-    thread::Builder::new()
-        .name("media-inhibit-release".into())
-        .spawn(move || {
-            let call = connection.inner().call_method(
-                Some(held.owner.as_str()),
-                PATH,
-                Some(NAME),
-                "UnInhibit",
-                &held.cookie,
-            );
-            zbus::block_on(select(pin!(call), Timer::after(RELEASE_WAIT)));
-        })
-        .map_err(|error| eprintln!("slopos-media: cannot release the idle lock hold: {error}"))
-        .ok()
+/// failed release is not retried. The worker is told when the release is over,
+/// so a hold refused while the old one was still counted is asked again.
+fn release(
+    connection: &Connection,
+    held: Hold,
+    notify: Sender<Event>,
+) -> Option<thread::JoinHandle<()>> {
+    release_with(connection, held, notify, |job| {
+        thread::Builder::new()
+            .name("media-inhibit-release".into())
+            .spawn(job)
+    })
+}
+
+fn release_with(
+    connection: &Connection,
+    held: Hold,
+    notify: Sender<Event>,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<thread::JoinHandle<()>>,
+) -> Option<thread::JoinHandle<()>> {
+    let release = Arc::new((connection.clone(), held));
+    let job = Arc::clone(&release);
+    spawn(Box::new(move || {
+        give_back(&job.0, &job.1);
+        let _ = notify.send(Event::Released);
+    }))
+    .map_err(|error| {
+        eprintln!("slopos-media: releasing the idle lock hold without a thread: {error}");
+        // Sent from here, late at worst by RELEASE_WAIT: the cookie is already
+        // forgotten, so nothing else would give it back.
+        give_back(&release.0, &release.1);
+    })
+    .ok()
+}
+
+fn give_back(connection: &Connection, held: &Hold) {
+    let call = connection.inner().call_method(
+        Some(held.owner.as_str()),
+        PATH,
+        Some(NAME),
+        "UnInhibit",
+        &held.cookie,
+    );
+    zbus::block_on(select(pin!(call), Timer::after(RELEASE_WAIT)));
 }
 
 #[cfg(test)]
@@ -372,6 +404,85 @@ mod tests {
     }
 
     #[test]
+    fn a_release_is_sent_even_when_no_thread_can_be_started() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let _service = replacement(&bus.1, calls);
+        let client = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let held = inhibit(&client).expect("a hold");
+        assert!(received.recv().unwrap().starts_with("Inhibit"));
+        release_with(&client, held, mpsc::channel().0, |_| {
+            Err(std::io::Error::other("no more threads"))
+        });
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the release is still sent"),
+            "UnInhibit 7"
+        );
+    }
+
+    /// Allows one hold at a time, and takes a moment to release it.
+    struct OneHold {
+        calls: mpsc::Sender<String>,
+        held: std::sync::atomic::AtomicBool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl OneHold {
+        fn inhibit(&self, _application: String, _reason: String) -> zbus::fdo::Result<u32> {
+            if self.held.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let _ = self.calls.send("refused".into());
+                return Err(zbus::fdo::Error::LimitsExceeded("one hold".into()));
+            }
+            let _ = self.calls.send("held".into());
+            Ok(7)
+        }
+
+        async fn un_inhibit(&self, _cookie: u32) {
+            Timer::after(Duration::from_millis(500)).await;
+            self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.calls.send("released".into());
+        }
+    }
+
+    #[test]
+    fn playback_holds_again_once_the_old_release_has_gone_through() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let _service = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .name(NAME)
+            .unwrap()
+            .serve_at(
+                PATH,
+                OneHold {
+                    calls,
+                    held: false.into(),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let next = || received.recv_timeout(Duration::from_secs(5));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert_eq!(next().unwrap(), "held");
+        inhibitor.set(false);
+        inhibitor.set(true);
+        // The new request may arrive while the old hold is still counted.
+        loop {
+            if next().expect("a hold after the release") == "released" {
+                break;
+            }
+        }
+        assert_eq!(next().expect("playback is held again"), "held");
+    }
+
+    #[test]
     fn a_release_that_is_never_answered_is_given_up() {
         let bus = private_bus();
         let (calls, received) = mpsc::channel();
@@ -395,7 +506,7 @@ mod tests {
             .build()
             .unwrap();
         let held = inhibit(&client).expect("a hold");
-        let releasing = release(&client, held).expect("a release thread");
+        let releasing = release(&client, held, mpsc::channel().0).expect("a release thread");
         let started = std::time::Instant::now();
         while !releasing.is_finished() && started.elapsed() < Duration::from_secs(5) {
             thread::sleep(Duration::from_millis(20));

@@ -195,6 +195,10 @@ impl KeepAwake {
                 return;
             }
         }
+        // ~/.cache may not be there yet.
+        if let Some(parent) = self.record.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
         // The record comes first: a crash after the change must leave it.
         // A new file only: a link planted under the name is not followed.
         if let Err(error) = fs::OpenOptions::new()
@@ -227,17 +231,27 @@ impl KeepAwake {
 }
 
 /// Where the obligation to restore display sleep is recorded: the session's
-/// runtime directory, which belongs to the login and goes with it. One record
+/// runtime directory, which belongs to the login and goes with it, or else
+/// under the user's home. One record
 /// per X display, because sessions on different displays of one user share
 /// that directory and must not restore each other's display.
 pub fn display_sleep_record() -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let path = |name| std::env::var_os(name).map(PathBuf::from);
+    let dir = record_dir(path("XDG_RUNTIME_DIR"), path("HOME"));
     // SAFETY: getuid(2) takes no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
     let display = std::env::var("DISPLAY").unwrap_or_default();
     display_sleep_record_in(&dir, uid, &display)
+}
+
+/// The directory for the record: `runtime`, or else a directory under `home`.
+/// Never a shared one, where another account could plant a record.
+fn record_dir(runtime: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    runtime
+        .or_else(|| home.map(|home| home.join(".cache")))
+        // Nowhere private: nothing can be recorded, so display sleep is left
+        // alone.
+        .unwrap_or_else(|| PathBuf::from("/nonexistent"))
 }
 
 /// The record file for `display` of user `uid`, inside `dir`.
@@ -289,7 +303,16 @@ pub fn display_key(display: &str) -> String {
 /// to the X server, which can be slow, and the watcher loop must stay free to
 /// start the locker when logind asks for it. The returned sender takes
 /// whether something holds the lock off.
-fn spawn_display_power(record: PathBuf) -> Sender<bool> {
+/// Settle what a watcher that died left behind, but only as the watcher that
+/// owns the screen saver name. Without it, the record may be that of a running
+/// watcher whose hold is still on.
+fn settle_left_over(owns_name: bool, keep_awake: &KeepAwake, display: &dyn DisplayPower) {
+    if owns_name {
+        keep_awake.recover(display);
+    }
+}
+
+fn spawn_display_power(record: PathBuf, owns_name: bool) -> Sender<bool> {
     let (sender, receiver) = mpsc::channel::<bool>();
     let spawned = thread::Builder::new()
         .name("display-power".into())
@@ -299,7 +322,7 @@ fn spawn_display_power(record: PathBuf) -> Sender<bool> {
             // which is logged and otherwise harmless.
             match XDisplayPower::connect() {
                 Ok(display) => {
-                    keep_awake.recover(&display);
+                    settle_left_over(owns_name, &keep_awake, &display);
                     for awake in receiver {
                         keep_awake.set(awake, &display);
                     }
@@ -381,14 +404,14 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
     };
     // Players and browsers hold the idle lock off through this. It is left to
     // another screen saver that already owns the name.
-    let _screen_saver = match inhibit::serve(None, sender) {
+    let screen_saver = match inhibit::serve(None, sender) {
         Ok(service) => Some(service),
         Err(error) => {
             log::warn!("videos cannot hold off the idle lock: {error}");
             None
         }
     };
-    let display_power = spawn_display_power(display_sleep_record());
+    let display_power = spawn_display_power(display_sleep_record(), screen_saver.is_some());
     let mut inbox = Inbox::new(receiver);
     loop {
         let wait = if watcher.locker_running {
@@ -1086,6 +1109,36 @@ mod tests {
         awake.set(false, &display);
         assert!(display.sleeps.get());
         assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn a_watcher_without_thescreen_saver_name_leaves_the_record_alone() {
+        let record = Record::new("not-owner");
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        // The running watcher holds display sleep off.
+        KeepAwake::new(record.0.clone()).set(true, &display);
+        settle_left_over(false, &KeepAwake::new(record.0.clone()), &display);
+        assert!(!display.sleeps.get(), "its hold is still on");
+        assert!(record.0.exists());
+        settle_left_over(true, &KeepAwake::new(record.0.clone()), &display);
+        assert!(display.sleeps.get());
+        assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn the_record_is_never_kept_in_a_shared_directory() {
+        let runtime = PathBuf::from("/run/user/1000");
+        let home = PathBuf::from("/home/u");
+        assert_eq!(
+            record_dir(Some(runtime.clone()), Some(home.clone())),
+            runtime
+        );
+        assert_eq!(
+            record_dir(None, Some(home)),
+            PathBuf::from("/home/u/.cache")
+        );
+        assert!(!record_dir(None, None).starts_with(std::env::temp_dir()));
     }
 
     #[test]
