@@ -15,7 +15,7 @@ use document::{find, Document, DocumentError, Overwrite, Seen};
 use slopos_ui::accessibility::{text_label, window_tree};
 use slopos_ui::controls::dialog::{Dialog, DialogOutcome};
 use slopos_ui::controls::file_chooser::{ChooserOutcome, FileChooser};
-use slopos_ui::controls::menu::{MenuBar, MenuBarOutcome, MenuItem, MENU_BAR_HEIGHT};
+use slopos_ui::controls::menu::{menu_bar_height, MenuBar, MenuBarOutcome, MenuItem};
 use slopos_ui::controls::text_area::{TextArea, TextAreaOutcome, TextEdit};
 use slopos_ui::event::{Event, Key, Modifiers};
 use slopos_ui::foundation::geometry::{Rect, Scale};
@@ -188,7 +188,7 @@ impl TextEditorApp {
             x: 0,
             y: 0,
             width,
-            height: MENU_BAR_HEIGHT,
+            height: menu_bar_height(),
         };
         // The menu's height is 0 while the desktop's global menu bar shows
         // the menus, so the document then starts at the top of the window.

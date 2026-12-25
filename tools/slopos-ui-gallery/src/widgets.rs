@@ -9,7 +9,7 @@ use slopos_ui::controls::dialog::{Dialog, DialogOutcome};
 use slopos_ui::controls::file_chooser::{ChooserOutcome, FileChooser};
 use slopos_ui::controls::focus::FocusChain;
 use slopos_ui::controls::list::{ListOutcome, ListView};
-use slopos_ui::controls::menu::{MenuBar, MenuBarOutcome, MenuItem, MENU_BAR_HEIGHT};
+use slopos_ui::controls::menu::{menu_bar_height, MenuBar, MenuBarOutcome, MenuItem};
 use slopos_ui::controls::range::{Checkbox, ProgressBar, Slider, ToggleOutcome, ValueOutcome};
 use slopos_ui::event::{Event, Key};
 use slopos_ui::foundation::geometry::Rect;
@@ -94,9 +94,9 @@ impl Widgets {
             x: 0,
             y: 0,
             width,
-            height: MENU_BAR_HEIGHT,
+            height: menu_bar_height(),
         };
-        let top = MENU_BAR_HEIGHT as i32 + 12;
+        let top = menu_bar_height() as i32 + 12;
         self.list.set_bounds(Rect {
             x: 12,
             y: top,

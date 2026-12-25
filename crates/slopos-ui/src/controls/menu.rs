@@ -455,10 +455,11 @@ pub struct MenuBar {
     global: bool,
 }
 
-/// The height of a [`MenuBar`].
-/// The Classic value, kept for callers that need a constant; controls read
-/// [`crate::style::style`] so a different style changes them.
-pub const MENU_BAR_HEIGHT: u32 = crate::style::CLASSIC.menu_bar_height;
+/// The height of a [`MenuBar`] in the active theme's style. Apps lay their
+/// window out with this, so it must be read at layout time, not fixed.
+pub fn menu_bar_height() -> u32 {
+    style().menu_bar_height
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuBarOutcome {

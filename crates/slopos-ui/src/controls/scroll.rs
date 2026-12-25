@@ -12,10 +12,6 @@ use crate::render::{RasterSurface, RenderError};
 use crate::style::{style, Surface};
 use crate::theme::palette;
 
-/// Scrollbar width in logical pixels.
-/// The Classic value, kept for callers that need a constant; controls read
-/// [`crate::style::style`] so a different style changes them.
-pub const SCROLLBAR_WIDTH: u32 = crate::style::CLASSIC.scrollbar_width;
 /// Pixels moved per wheel step.
 pub const WHEEL_STEP: i64 = 48;
 

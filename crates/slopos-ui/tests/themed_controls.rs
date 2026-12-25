@@ -1782,3 +1782,25 @@ fn plate_sizes_follow_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+/// The menu bar height an app lays its window out with must follow the active
+/// style: a Modern theme draws a taller bar, and an app that kept the Classic
+/// height would leave the bar and its document overlapping or gapped (#158,
+/// no per-app overrides).
+#[test]
+fn menu_bar_height_follows_the_active_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        assert_eq!(
+            slopos_ui::controls::menu::menu_bar_height(),
+            theme.style.menu_bar_height,
+            "{} menu bar height",
+            theme.name
+        );
+    }
+    assert!(activate("Modern Dark"));
+    assert_eq!(slopos_ui::controls::menu::menu_bar_height(), 28);
+    assert!(activate("Platinum"));
+    assert_eq!(slopos_ui::controls::menu::menu_bar_height(), 20);
+}
