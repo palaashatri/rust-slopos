@@ -735,8 +735,7 @@ impl App for MediaApp {
         }
         // A video keeps the screen unlocked while it plays; sound alone does
         // not need the screen.
-        self.idle
-            .set(self.session.state == PlaybackState::Playing && self.session.info.has_video);
+        self.idle.set(self.session.holds_idle_lock());
         let title = self
             .path
             .as_deref()

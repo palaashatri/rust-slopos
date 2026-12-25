@@ -6,18 +6,31 @@
 //! window. The thread blocks until there is something to say. The bus
 //! connection is the inhibition's owner: when this process ends, however it
 //! ends, the service releases it.
+//!
+//! The service can be replaced while a video plays (the lock watcher restarts
+//! on its own). Its cookies belong to the instance that issued them, so when
+//! the owner of the name changes the cookie is forgotten and, while playback
+//! still wants the hold, asked again of the new owner. The same happens when
+//! playback starts before any service is on the bus.
 
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use zbus::blocking::{connection, Connection};
+use zbus::blocking::{connection, fdo::DBusProxy, Connection};
 
 const NAME: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/org/freedesktop/ScreenSaver";
 
+enum Event {
+    /// Whether playback wants the idle lock held off.
+    Wanted(bool),
+    /// The owner of the screen saver name changed: earlier cookies are void.
+    OwnerChanged,
+}
+
 pub struct IdleInhibitor {
     wanted: bool,
-    changes: mpsc::Sender<bool>,
+    changes: Sender<Event>,
 }
 
 impl IdleInhibitor {
@@ -29,9 +42,10 @@ impl IdleInhibitor {
     /// On the bus at `address`, or the session bus.
     fn at(address: Option<String>) -> Self {
         let (changes, received) = mpsc::channel();
+        let notify = changes.clone();
         if let Err(error) = thread::Builder::new()
             .name("media-inhibit".into())
-            .spawn(move || run(address.as_deref(), &received))
+            .spawn(move || run(address.as_deref(), &received, &notify))
         {
             eprintln!("slopos-media: cannot hold off the screen lock: {error}");
         }
@@ -45,7 +59,7 @@ impl IdleInhibitor {
     pub fn set(&mut self, wanted: bool) {
         if wanted != self.wanted {
             self.wanted = wanted;
-            let _ = self.changes.send(wanted);
+            let _ = self.changes.send(Event::Wanted(wanted));
         }
     }
 
@@ -62,33 +76,70 @@ fn connect(address: Option<&str>) -> zbus::Result<Connection> {
     }
 }
 
-fn run(address: Option<&str>, changes: &mpsc::Receiver<bool>) {
-    let mut connection = None;
+/// Report to `notify` each time the owner of the screen saver name changes.
+/// The subscription is made here, before the caller asks for anything, so an
+/// owner that appears afterwards is not missed.
+fn watch_owner(connection: &Connection, notify: Sender<Event>) -> zbus::Result<()> {
+    let changes = DBusProxy::new(connection)?.receive_name_owner_changed()?;
+    thread::Builder::new()
+        .name("media-inhibit-owner".into())
+        .spawn(move || {
+            for change in changes {
+                let Ok(args) = change.args() else {
+                    continue;
+                };
+                if args.name().as_str() == NAME && notify.send(Event::OwnerChanged).is_err() {
+                    break;
+                }
+            }
+        })
+        .map(drop)
+        .map_err(zbus::Error::from)
+}
+
+fn inhibit(connection: &Connection) -> Option<u32> {
+    connection
+        .call_method(
+            Some(NAME),
+            PATH,
+            Some(NAME),
+            "Inhibit",
+            &("SLOPOS Media", "Playing a video"),
+        )
+        .ok()?
+        .body()
+        .deserialize()
+        .ok()
+}
+
+fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) {
+    let mut session: Option<Connection> = None;
+    let mut wanted = false;
     let mut cookie: Option<u32> = None;
-    for wanted in changes {
-        if wanted && cookie.is_none() {
-            if connection.is_none() {
-                connection = connect(address).ok();
+    for event in events {
+        match event {
+            Event::Wanted(now) => wanted = now,
+            // The cookie was issued by the instance that has just gone or
+            // been replaced. Forget it rather than release it: a release
+            // would go to whichever instance answers the name now.
+            Event::OwnerChanged => cookie = None,
+        }
+        if wanted {
+            if cookie.is_none() {
+                if session.is_none() {
+                    session = connect(address).ok();
+                    if let Some(connection) = &session {
+                        if watch_owner(connection, notify.clone()).is_err() {
+                            session = None;
+                        }
+                    }
+                }
+                // No screen saver to ask: there is nothing that would lock.
+                // Asked again when the owner of the name changes.
+                cookie = session.as_ref().and_then(inhibit);
             }
-            // No screen saver to ask: there is nothing that would lock.
-            cookie = connection.as_ref().and_then(|connection| {
-                connection
-                    .call_method(
-                        Some(NAME),
-                        PATH,
-                        Some(NAME),
-                        "Inhibit",
-                        &("SLOPOS Media", "Playing a video"),
-                    )
-                    .ok()?
-                    .body()
-                    .deserialize()
-                    .ok()
-            });
-        } else if !wanted {
-            if let (Some(held), Some(connection)) = (cookie.take(), connection.as_ref()) {
-                let _ = connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &held);
-            }
+        } else if let (Some(held), Some(connection)) = (cookie.take(), session.as_ref()) {
+            let _ = connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &held);
         }
     }
 }
@@ -100,13 +151,27 @@ mod tests {
     use std::process::{Child, Command, Stdio};
     use std::time::Duration;
 
-    struct Bus(Child);
+    struct Bus(Child, String);
 
     impl Drop for Bus {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    fn private_bus() -> Bus {
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon is installed");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.as_mut().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        Bus(daemon, address.trim().to_owned())
     }
 
     struct FakeScreenSaver(mpsc::Sender<String>);
@@ -123,36 +188,76 @@ mod tests {
         }
     }
 
-    #[test]
-    fn it_inhibits_while_wanted_and_releases_with_the_same_cookie() {
-        let mut daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("dbus-daemon is installed");
-        let mut address = String::new();
-        BufReader::new(daemon.stdout.as_mut().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        let _bus = Bus(daemon);
-        let address = address.trim().to_owned();
-        let (calls, received) = mpsc::channel();
-        let _service = connection::Builder::address(address.as_str())
+    /// A screen saver on the bus at `address`, under the well-known name.
+    fn screen_saver(address: &str, calls: mpsc::Sender<String>) -> Connection {
+        connection::Builder::address(address)
             .unwrap()
             .serve_at(PATH, FakeScreenSaver(calls))
             .unwrap()
             .name(NAME)
             .unwrap()
             .build()
-            .unwrap();
+            .unwrap()
+    }
+
+    #[test]
+    fn it_inhibits_while_wanted_and_releases_with_the_same_cookie() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let _service = screen_saver(&bus.1, calls);
         let next = || received.recv_timeout(Duration::from_secs(10)).unwrap();
 
-        let mut inhibitor = IdleInhibitor::at(Some(address));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
         inhibitor.set(true);
         inhibitor.set(true);
         assert_eq!(next(), "Inhibit SLOPOS Media: Playing a video");
         inhibitor.set(false);
         assert_eq!(next(), "UnInhibit 7");
+    }
+
+    #[test]
+    fn playback_that_goes_on_is_held_again_by_a_replacement_service() {
+        let bus = private_bus();
+        let (first, first_calls) = mpsc::channel();
+        let service = screen_saver(&bus.1, first);
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert!(first_calls
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap()
+            .starts_with("Inhibit"));
+
+        // The watcher goes away and comes back; playback continues meanwhile
+        // and never asks again.
+        drop(service);
+        let (second, second_calls) = mpsc::channel();
+        let _replacement = screen_saver(&bus.1, second);
+        let next = second_calls
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the replacement is asked for the hold");
+        assert_eq!(next, "Inhibit SLOPOS Media: Playing a video");
+
+        inhibitor.set(false);
+        assert_eq!(
+            second_calls.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "UnInhibit 7",
+            "released from the replacement, which issued the cookie"
+        );
+    }
+
+    #[test]
+    fn playback_that_starts_before_any_service_is_held_once_one_appears() {
+        let bus = private_bus();
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        std::thread::sleep(Duration::from_millis(300));
+        let (calls, received) = mpsc::channel();
+        let _service = screen_saver(&bus.1, calls);
+        assert_eq!(
+            received
+                .recv_timeout(Duration::from_secs(10))
+                .expect("asked once the service appears"),
+            "Inhibit SLOPOS Media: Playing a video"
+        );
     }
 }
