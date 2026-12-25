@@ -1033,6 +1033,17 @@ mod tests {
                 theme.name
             );
         }
+        // The toolkit keeps its own id-to-theme table so a running program can
+        // follow the saved appearance; it must match the core table exactly.
+        assert_eq!(slopos_ui::theme::APPEARANCE_THEMES.len(), APPEARANCES.len());
+        for choice in APPEARANCES {
+            assert_eq!(
+                slopos_ui::theme::theme_for_appearance(choice.id),
+                Some(choice.theme),
+                "{}",
+                choice.id
+            );
+        }
     }
 
     #[test]

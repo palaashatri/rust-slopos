@@ -94,9 +94,8 @@ impl MenuSpec {
     }
 }
 
-/// The System menu behind the SLOPOS mark. `appearance` is the id of the choice
-/// in use, which is listed even when it is no longer offered.
-pub fn system_menu(can: &Capabilities, appearance: Option<&str>) -> MenuSpec {
+/// The System menu behind the SLOPOS mark. It lists every appearance.
+pub fn system_menu(can: &Capabilities) -> MenuSpec {
     let mut menu = MenuSpec::new("")
         .item("About SLOPOS-I…", Command::About, true)
         .separator()
@@ -113,7 +112,7 @@ pub fn system_menu(can: &Capabilities, appearance: Option<&str>) -> MenuSpec {
             can.control_panels,
         )
         .separator();
-    for choice in slopos_core::appearance::offered(appearance) {
+    for choice in slopos_core::appearance::offered() {
         menu = menu.item(
             &format!("Appearance: {}", choice.label),
             Command::Appearance(choice.id),
@@ -252,7 +251,7 @@ mod tests {
     #[test]
     fn unavailable_actions_are_disabled_not_hidden() {
         let none = Capabilities::default();
-        let system = system_menu(&none, None);
+        let system = system_menu(&none);
         let find = |label: &str| {
             system
                 .items
@@ -271,7 +270,7 @@ mod tests {
             restart: true,
             ..Capabilities::default()
         };
-        let system = system_menu(&all, Some("oled"));
+        let system = system_menu(&all);
         assert!(system
             .items
             .iter()
@@ -282,8 +281,11 @@ mod tests {
                 .filter(|(_, c)| matches!(c, Some(Command::Appearance(_))))
                 .count()
         };
-        assert_eq!(appearances(&system), 5, "the older choice in use is kept");
-        assert_eq!(appearances(&system_menu(&all, Some("graphite"))), 4);
+        assert_eq!(
+            appearances(&system),
+            slopos_core::appearance::APPEARANCES.len(),
+            "every appearance is listed"
+        );
         assert!(system.items.iter().any(|(item, c)| {
             item.label == "Volume Mixer…" && item.enabled && *c == Some(Command::VolumeMixer)
         }));
