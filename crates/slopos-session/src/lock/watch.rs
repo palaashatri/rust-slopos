@@ -172,6 +172,17 @@ impl KeepAwake {
 
     fn hold(&self, display: &dyn DisplayPower) {
         if self.record.exists() {
+            // Already owed. If the display still sleeps, an earlier disable
+            // did not reach the server, so it is sent again.
+            match display.sleeps() {
+                Ok(true) => {
+                    if let Err(error) = display.set_sleeps(false) {
+                        log::warn!("cannot turn display sleep off: {error}");
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => log::warn!("cannot read display sleep: {error}"),
+            }
             return;
         }
         match display.sleeps() {
@@ -193,9 +204,12 @@ impl KeepAwake {
             log::warn!("cannot record display sleep for recovery: {error}");
             return;
         }
+        // A failed change may still have reached the server before the
+        // connection broke, so the record stays: the restore is owed either
+        // way. A later hold sends the change again if the display still reads
+        // as sleeping; a restore that finds it already on does no harm.
         if let Err(error) = display.set_sleeps(false) {
-            log::warn!("cannot turn display sleep off: {error}");
-            let _ = fs::remove_file(&self.record);
+            log::warn!("cannot turn display sleep off, will retry on the next hold: {error}");
         }
     }
 
@@ -817,6 +831,10 @@ mod tests {
     struct FakeDisplay {
         sleeps: std::cell::Cell<bool>,
         refuse_on: std::cell::Cell<bool>,
+        /// Turning sleep off fails with a connection error.
+        refuse_off: std::cell::Cell<bool>,
+        /// The failing change reached the server anyway.
+        applied_before_error: std::cell::Cell<bool>,
     }
 
     impl DisplayPower for FakeDisplay {
@@ -826,6 +844,12 @@ mod tests {
         fn set_sleeps(&self, on: bool) -> Result<(), String> {
             if on && self.refuse_on.get() {
                 return Err("the X server refused".into());
+            }
+            if !on && self.refuse_off.get() {
+                if self.applied_before_error.get() {
+                    self.sleeps.set(false);
+                }
+                return Err("the connection to the X server broke".into());
             }
             self.sleeps.set(on);
             Ok(())
@@ -837,7 +861,10 @@ mod tests {
 
     impl Record {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("slopos-{}-{name}", std::process::id()));
+            Self::at(std::env::temp_dir().join(format!("slopos-{}-{name}", std::process::id())))
+        }
+
+        fn at(path: PathBuf) -> Self {
             let _ = fs::remove_file(&path);
             Self(path)
         }
@@ -864,6 +891,46 @@ mod tests {
             assert_eq!(display.sleeps.get(), was_on);
             assert!(!record.0.exists(), "nothing is owed once restored");
         }
+    }
+
+    #[test]
+    fn a_failed_disable_that_reached_the_server_keeps_the_restore_owed() {
+        let record = Record::new("off-applied");
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        display.refuse_off.set(true);
+        display.applied_before_error.set(true);
+        let awake = KeepAwake::new(record.0.clone());
+        awake.set(true, &display);
+        assert!(!display.sleeps.get(), "the server did turn it off");
+        assert!(
+            record.0.exists(),
+            "the change may have happened: the restore stays owed"
+        );
+        // Held again: it already reads as off, and the restore still runs.
+        awake.set(true, &display);
+        awake.set(false, &display);
+        assert!(display.sleeps.get());
+        assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn a_failed_disable_that_did_not_reach_the_server_is_tried_on_the_next_hold() {
+        let record = Record::new("off-missed");
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        display.refuse_off.set(true);
+        let awake = KeepAwake::new(record.0.clone());
+        awake.set(true, &display);
+        assert!(display.sleeps.get(), "still on: the change did not happen");
+        assert!(record.0.exists(), "the record is kept after a failed disable");
+        // The next hold finds the display still sleeping and turns it off.
+        display.refuse_off.set(false);
+        awake.set(true, &display);
+        assert!(!display.sleeps.get(), "the retry turned display sleep off");
+        awake.set(false, &display);
+        assert!(display.sleeps.get());
+        assert!(!record.0.exists());
     }
 
     #[test]
