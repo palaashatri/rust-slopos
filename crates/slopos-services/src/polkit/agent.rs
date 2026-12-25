@@ -19,6 +19,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use futures::{
+    executor::block_on,
+    future::{select, Either},
+};
 use tokio::sync::oneshot;
 use zbus::{
     zvariant::{OwnedValue, Value},
@@ -225,6 +229,9 @@ fn current_uid() -> u32 {
 struct ActiveRequest {
     request: Mutex<AuthRequest>,
     cancel: Arc<CancelToken>,
+    /// Dropped by a cancel, which ends a wait for the UI. The prompt may be
+    /// queued behind another dialog, so the UI cannot be relied on to answer.
+    interrupt: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 /// State shared by the D-Bus object and the request threads.
@@ -274,6 +281,7 @@ fn begin(
     let active = Arc::new(ActiveRequest {
         request: Mutex::new(request),
         cancel: Arc::default(),
+        interrupt: Mutex::default(),
     });
     lock(&shared.active).insert(cookie.clone(), Arc::clone(&active));
     let worker = Arc::clone(shared);
@@ -301,6 +309,7 @@ fn cancel(shared: &Shared, cookie: &str) {
     };
     let _ = lock(&active.request).cancel();
     active.cancel.cancel();
+    lock(&active.interrupt).take();
     shared.sink.send(UiCommand::Cancel {
         cookie: cookie.to_owned(),
     });
@@ -371,6 +380,10 @@ struct UiConversation<'a> {
 
 impl Conversation for UiConversation<'_> {
     fn secret(&mut self, _prompt: &str) -> Option<Zeroizing<String>> {
+        let (interrupt, interrupted) = oneshot::channel();
+        *lock(&self.active.interrupt) = Some(interrupt);
+        // Looked at after the sender is in place: a cancel before this is seen
+        // here, and a later one drops the sender.
         if self.active.cancel.is_cancelled() {
             return None;
         }
@@ -388,12 +401,12 @@ impl Conversation for UiConversation<'_> {
         if !sent {
             return None;
         }
-        match answer.blocking_recv() {
-            Ok(PromptReply::Password(password)) => {
+        match block_on(select(answer, interrupted)) {
+            Either::Left((Ok(PromptReply::Password(password)), _)) => {
                 lock(&self.active.request).submit().ok()?;
                 Some(password)
             }
-            Ok(PromptReply::Cancel) | Err(_) => None,
+            Either::Left((Ok(PromptReply::Cancel) | Err(_), _)) | Either::Right(_) => None,
         }
     }
 
@@ -881,6 +894,22 @@ mod bus_tests {
             refusal(call).await,
             "org.freedesktop.PolicyKit1.Error.Cancelled"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn polkit_cancelling_ends_the_call_while_the_ui_still_holds_the_prompt() {
+        let harness = Harness::start().await;
+        let call = harness.begin("cookie-queued");
+        // As when it is queued behind another dialog: nothing answers it and
+        // nothing drops it.
+        let request = harness.next_prompt();
+        harness.cancel("cookie-queued").await;
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), refusal(call));
+        assert_eq!(
+            ended.await.expect("the call ends without the UI"),
+            "org.freedesktop.PolicyKit1.Error.Cancelled"
+        );
+        drop(request);
     }
 
     /// Stands in for logind's manager and one session.
