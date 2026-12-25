@@ -82,6 +82,7 @@ pub use workspace_focus::{
 /// DRM/KMS + libseat session path (Linux only). Nested X11 lives in the binary.
 #[cfg(target_os = "linux")]
 pub mod session_drm;
+pub mod session_lock_policy;
 
 /// Real DRM/KMS property access: HDR metadata blobs, Colorspace, max bpc, VRR.
 #[cfg(target_os = "linux")]

@@ -114,11 +114,13 @@ fn ensure_private_directory(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-/// Spawn `bin` as a Wayland client on `wayland_socket_name`.
-pub fn spawn_client(wayland_socket_name: &str, bin: &str) {
+/// Spawn `bin` as a Wayland client on `wayland_socket_name`. Returns the child
+/// pid, which the compositor needs to trust a lock client; `None` when nothing
+/// was started.
+pub fn spawn_client(wayland_socket_name: &str, bin: &str) -> Option<i32> {
     if !is_valid_client_binary_name(bin) {
         tracing::warn!(bin, "refusing invalid first-party client binary name");
-        return;
+        return None;
     }
     if !wayland_socket_name.starts_with("wayland-")
         || wayland_socket_name["wayland-".len()..].is_empty()
@@ -131,7 +133,7 @@ pub fn spawn_client(wayland_socket_name: &str, bin: &str) {
             bin,
             "refusing invalid private Wayland socket name"
         );
-        return;
+        return None;
     }
 
     let Some(path) = resolve_client_bin_checked(bin) else {
@@ -139,7 +141,7 @@ pub fn spawn_client(wayland_socket_name: &str, bin: &str) {
             bin,
             "first-party client executable was not found or is not executable"
         );
-        return;
+        return None;
     };
 
     let mut cmd = std::process::Command::new(&path);
@@ -183,9 +185,11 @@ pub fn spawn_client(wayland_socket_name: &str, bin: &str) {
     match cmd.spawn() {
         Ok(child) => {
             tracing::info!(bin, pid = child.id(), path = %path.display(), "spawned client");
+            i32::try_from(child.id()).ok()
         }
         Err(error) => {
             tracing::warn!(error = %error, bin, path = %path.display(), "spawn_client failed");
+            None
         }
     }
 }
