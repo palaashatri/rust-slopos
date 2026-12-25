@@ -922,3 +922,32 @@ fn no_check_is_a_bare_negated_command_that_set_e_ignores() {
         dead.join("\n")
     );
 }
+
+/// A checksum file that holds the builder's absolute path verifies nowhere
+/// else: not on the CI host after a container build, and not after a download.
+#[test]
+fn iso_checksum_files_name_the_image_without_a_directory() {
+    let mut written = 0;
+    for entry in fs::read_dir(root().join("packaging/iso")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "sh") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        for line in text.lines() {
+            let Some((command, _)) = line.split_once(".sha256\"") else {
+                continue;
+            };
+            if command.contains("sha256sum ") && command.contains('>') {
+                written += 1;
+                assert!(
+                    !command.split('>').next().unwrap().contains('/'),
+                    "{} checksums a path: {}",
+                    path.display(),
+                    line.trim()
+                );
+            }
+        }
+    }
+    assert!(written >= 3, "found only {written} checksum writers");
+}
