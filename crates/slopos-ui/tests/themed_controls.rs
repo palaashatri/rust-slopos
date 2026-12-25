@@ -326,3 +326,35 @@ fn plates_draw_the_style_shadow_of_their_theme() {
     }
     assert!(activate("Platinum"));
 }
+
+/// A button's accessibility semantics do not depend on the style: role and
+/// name are the same in every theme, and the plate still paints at 2x with
+/// its label and focus ring.
+#[test]
+fn button_accessibility_and_2x_paint_are_the_same_across_styles() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    let mut reference = None;
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let mut button = Button::new(1, "OK", ButtonPlateVariant::Default).at(4, 4);
+        button.focused = true;
+        let node = button.accessibility_node();
+        let semantics = (node.role(), node.label().map(str::to_owned));
+        match &reference {
+            None => reference = Some(semantics),
+            Some(expected) => assert_eq!(&semantics, expected, "{}", theme.name),
+        }
+        let surface = RasterSurface::new(240, 120, Scale::new(2).unwrap()).unwrap();
+        surface.clear(palette().surface).unwrap();
+        let blank = fnv1a(&surface, 240, 120);
+        button.paint(&surface, &font).unwrap();
+        assert_ne!(
+            fnv1a(&surface, 240, 120),
+            blank,
+            "{} paints at 2x",
+            theme.name
+        );
+    }
+    assert!(activate("Platinum"));
+}
