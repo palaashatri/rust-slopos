@@ -544,12 +544,10 @@ struct ShellDesktop {
     /// The bounded list is persisted under the user's XDG data directory.
     recent_items: Vec<String>,
     recent_items_path: PathBuf,
-    /// The running `slopos-lock` client, if a lock was requested. The shell
-    /// has no lock screen of its own (issue #216).
-    session_locker: Option<session_clients::ExternalClient>,
-    /// Set when the locker could not start or ended without locking. Idle
-    /// auto-lock then waits for an explicit lock request.
-    locker_unavailable: bool,
+    /// Set once idle auto-lock has asked the compositor to lock for the
+    /// current idle period. Cleared by user input, so idle auto-lock sends at
+    /// most one request per idle period.
+    idle_lock_requested: bool,
     /// Independent first-party app processes (compositor/labwc clients).
     session_clients: SessionClientRegistry,
     /// Protocol-backed session chrome (layer-shell menu bar / dock roles).
@@ -843,8 +841,7 @@ impl ShellDesktop {
             last_error: None,
             recent_items,
             recent_items_path,
-            session_locker: None,
-            locker_unavailable: false,
+            idle_lock_requested: false,
             session_clients: SessionClientRegistry::new(),
             // Protocol chrome: kit-matched menu bar (19) + dock (64).
             chrome: ChromeSession::bootstrap_default(
@@ -2907,51 +2904,19 @@ impl ShellDesktop {
     }
 
     /// Execute a session power/logout action via a typed plan and checked side effect.
-    /// Start `slopos-lock`. Does nothing while a locker is already running.
-    fn start_session_locker(&mut self) {
-        if self.session_locker.is_some() {
-            return;
-        }
-        match session_clients::spawn_session_locker() {
-            Ok(client) => self.session_locker = Some(client),
-            Err(message) => {
-                self.locker_unavailable = true;
-                self.notification_center.write().post(
-                    "com.slopos.shell",
-                    "Screen Lock",
-                    &message,
-                    NotificationPriority::High,
-                );
-            }
-        }
-    }
-
-    /// Forget a locker that has exited. A locker that ended without unlocking
-    /// is reported, and idle auto-lock then waits for an explicit request.
-    fn reap_session_locker(&mut self) {
-        let Some(client) = self.session_locker.as_mut() else {
-            return;
-        };
-        let Some(child) = client.child.as_mut() else {
-            self.session_locker = None;
-            return;
-        };
-        match child.try_wait() {
-            Ok(None) => {}
-            Ok(Some(status)) => {
-                self.session_locker = None;
-                if let Some(message) = session_locker::exit_notice(status.success(), status.code())
-                {
-                    self.locker_unavailable = true;
-                    self.notification_center.write().post(
-                        "com.slopos.shell",
-                        "Screen Lock",
-                        &message,
-                        NotificationPriority::High,
-                    );
-                }
-            }
-            Err(_) => self.session_locker = None,
+    /// Ask the compositor to lock the session. The compositor starts the
+    /// trusted `slopos-lock` client itself, because only it can admit that
+    /// client to the session lock (issue #233). If the request cannot be sent,
+    /// the person is told.
+    fn request_session_lock(&mut self) {
+        if let Err(error) = send_session_control(&SessionControlRequest::LockSession) {
+            tracing::warn!(%error, "session lock request was not delivered");
+            self.notification_center.write().post(
+                "com.slopos.shell",
+                "Screen Lock",
+                &format!("The screen could not be locked: {error}"),
+                NotificationPriority::High,
+            );
         }
     }
 
@@ -3033,9 +2998,8 @@ impl ShellDesktop {
 
         let delta = shell_delta_for_plan(&plan);
         if delta.lock {
-            // The shell never locks by itself: slopos-lock takes the session lock.
-            self.locker_unavailable = false;
-            self.start_session_locker();
+            // The shell never locks by itself: the compositor starts slopos-lock.
+            self.request_session_lock();
             return;
         }
 
@@ -4103,6 +4067,7 @@ impl Widget for ShellDesktop {
             | Event::MouseMove { .. }
             | Event::Scroll { .. } => {
                 self.last_input_at = std::time::Instant::now();
+                self.idle_lock_requested = false;
             }
             _ => {}
         }
@@ -4444,27 +4409,23 @@ impl Widget for ShellDesktop {
             }
         }
 
-        self.reap_session_locker();
-
         // AT-SPI DoAction queue → real shell handlers (lock / log out / chrome.*).
         self.drain_a11y_pending_actions();
 
         // Idle auto-lock: pure policy → shell lock when password configured.
         // Merge process-wide portal Inhibit cookies (Idle/Suspend flags) without
         // permanently mutating shell-local idle_inhibit (so UnInhibit clears).
-        if self.session_locker.is_none() {
-            let idle_secs = self.last_input_at.elapsed().as_secs();
-            let mut inhibit = self.idle_inhibit.clone();
-            for reason in portal_extra::active_idle_inhibit_state().reasons() {
-                inhibit.add(*reason);
-            }
-            let phase = idle_phase(&self.idle_config, idle_secs, false, &inhibit);
-            if recommended_action(phase, false) == IdleRecommendedAction::Lock
-                && !self.locker_unavailable
-            {
-                tracing::info!(idle_secs, "idle policy: auto-lock");
-                self.handle_session_action(session_actions::SessionAction::Lock);
-            }
+        let idle_secs = self.last_input_at.elapsed().as_secs();
+        let mut inhibit = self.idle_inhibit.clone();
+        for reason in portal_extra::active_idle_inhibit_state().reasons() {
+            inhibit.add(*reason);
+        }
+        let phase = idle_phase(&self.idle_config, idle_secs, false, &inhibit);
+        let lock_recommended = recommended_action(phase, false) == IdleRecommendedAction::Lock;
+        if session_locker::idle_lock_due(lock_recommended, self.idle_lock_requested) {
+            self.idle_lock_requested = true;
+            tracing::info!(idle_secs, "idle policy: auto-lock");
+            self.handle_session_action(session_actions::SessionAction::Lock);
         }
 
         // Battery / volume / network menu status: refresh on idle update (throttled).
@@ -6783,6 +6744,16 @@ mod tests {
     /// Issue #216: the shell has no password of its own. Locking starts the
     /// `slopos-lock` client, which checks the password with PAM. The literals
     /// are split so this test does not match itself.
+    /// Issue #233: the shell asks the compositor to lock; only the compositor
+    /// starts the trusted locker. The shell must not spawn it itself.
+    #[test]
+    fn the_shell_asks_the_compositor_for_the_lock_instead_of_spawning_it() {
+        let source = include_str!("lib.rs");
+        assert!(source.contains("send_session_control(&SessionControlRequest::LockSession)"));
+        assert!(!source.contains(concat!("spawn_session", "_locker")));
+        assert!(!source.contains(concat!("reap_session", "_locker")));
+    }
+
     #[test]
     fn the_shell_has_no_in_process_lock_screen_or_password_source() {
         let source = include_str!("lib.rs");
