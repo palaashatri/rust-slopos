@@ -1042,3 +1042,72 @@ fn popup_frame_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+fn sample_dialog() -> slopos_ui::controls::dialog::Dialog {
+    use slopos_ui::controls::dialog::Dialog;
+    let mut dialog = Dialog::new(1, "Save", "Save the changes?", &["Cancel", "Save"]);
+    dialog.layout((320, 200));
+    dialog
+}
+
+#[test]
+fn dialog_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(320, 200, |surface, _| {
+        let mut dialog = sample_dialog();
+        dialog.paint(surface).unwrap();
+    });
+    assert_eq!(hashes, DIALOG_GOLDEN, "Classic dialog output changed");
+}
+const DIALOG_GOLDEN: &[u64] = &[
+    5771090690871038975,
+    18152051424673661754,
+    17533655502415080674,
+    7843918366768054677,
+    4083154784315618420,
+    12245995616756975481,
+    2422733699526175433,
+    582954208138983239,
+];
+
+/// A dialog's Classic frame is a square border with a hard 3px shadow and an
+/// inner bevel ring; a flat style draws one rounded frame with a soft shadow.
+/// Checks the top-left corner of the dialog body.
+#[test]
+fn dialog_frame_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(320, 200, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let mut dialog = sample_dialog();
+            let bounds = dialog.bounds();
+            dialog.paint(&surface).unwrap();
+            let corner = surface
+                .pixel((bounds.x as u32) * factor, (bounds.y as u32) * factor)
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} dialog corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} dialog corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
