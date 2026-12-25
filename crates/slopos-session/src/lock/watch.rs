@@ -298,7 +298,19 @@ pub fn display_key(display: &str) -> String {
     } else {
         format!("host-{}-{}", safe(host), safe(number))
     };
-    key.chars().take(128).collect()
+    bounded(key)
+}
+
+/// Keep a key within a file name's room. One cut short ends in a hash of the
+/// whole, so that the display number at its end still counts. The key is ASCII.
+fn bounded(key: String) -> String {
+    if key.len() <= 128 {
+        return key;
+    }
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{}-{hash:016x}", &key[..111])
 }
 
 /// Settle what a watcher that died left behind, but only as the watcher that
@@ -1315,6 +1327,16 @@ mod tests {
         }
         drop(sender);
         assert_eq!(changes.collect::<Vec<_>>(), [false]);
+    }
+
+    #[test]
+    fn a_very_long_host_name_keeps_its_displays_apart() {
+        let host = "h".repeat(200);
+        let zero = display_key(&format!("{host}:0"));
+        let one = display_key(&format!("{host}:1"));
+        assert_ne!(zero, one);
+        assert!(zero.len() <= 128 && one.len() <= 128);
+        assert_eq!(zero, display_key(&format!("{host}:0.1")));
     }
 
     #[test]
