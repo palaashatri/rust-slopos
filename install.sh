@@ -8,7 +8,6 @@ export CARGO_TARGET_DIR
 
 PREFIX="${PREFIX:-/usr/local}"
 SYSCONFDIR="${SYSCONFDIR:-/etc}"
-SYSCONFDIR_GIVEN=0
 XSESSION_DIR="${XSESSION_DIR:-/usr/share/xsessions}"
 NO_DEPS=0
 NO_BUILD=0
@@ -18,7 +17,7 @@ DISTRO="auto"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) PREFIX="$2"; shift 2 ;;
-    --sysconfdir) SYSCONFDIR="$2"; SYSCONFDIR_GIVEN=1; shift 2 ;;
+    --sysconfdir) SYSCONFDIR="$2"; shift 2 ;;
     --no-deps) NO_DEPS=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --with-greeter) WITH_GREETER=1; shift ;;
@@ -76,9 +75,14 @@ done
 
 # Refuse before anything is installed or changed.
 if [[ $WITH_GREETER -eq 1 ]]; then
-  if [[ $SYSCONFDIR_GIVEN -eq 1 && "$SYSCONFDIR" != /etc ]]; then
-    echo "ERROR: greetd reads only /etc/greetd, so --with-greeter cannot be used with --sysconfdir $SYSCONFDIR" >&2
-    exit 2
+  # The tests write to a throwaway directory; an install has to write where
+  # greetd and systemd read.
+  if [[ "${SLOPOS_GREETER_TEST:-0}" != 1 ]]; then
+    unset SYSTEMD_ETC
+    if [[ "$SYSCONFDIR" != /etc ]]; then
+      echo "ERROR: greetd reads only /etc/greetd, so --with-greeter cannot write under $SYSCONFDIR" >&2
+      exit 2
+    fi
   fi
   SYSCONFDIR="$SYSCONFDIR" bash scripts/setup-greeter.sh check "$PREFIX"
 fi

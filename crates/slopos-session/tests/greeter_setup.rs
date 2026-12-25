@@ -75,6 +75,7 @@ impl Machine {
             .env("HOME", self.path("home"))
             .env("SYSCONFDIR", self.path("etc"))
             .env("SYSTEMD_ETC", self.path("systemd"))
+            .env("SLOPOS_GREETER_TEST", "1")
             .env("PREFIX", self.path("prefix"))
             .env("XSESSION_DIR", self.path("xsessions"))
             .env("CARGO_TARGET_DIR", self.path("target"))
@@ -272,30 +273,6 @@ fn a_release_without_tuigreet_fails_before_anything_is_built() {
 }
 
 #[test]
-fn a_greeter_config_that_greetd_would_not_read_is_refused() {
-    let machine = Machine::new();
-    let elsewhere = machine.path("other-etc").display().to_string();
-    let output = machine.run(
-        "install.sh",
-        &[
-            "--with-greeter",
-            "--no-build",
-            "--distro",
-            "ubuntu",
-            "--sysconfdir",
-            &elsewhere,
-        ],
-    );
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("--sysconfdir"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(machine.calls(), "");
-}
-
-#[test]
 fn the_user_and_terminal_come_from_their_own_sections_as_written() {
     for vt in ["\"next\"", "\"current\"", "7"] {
         let machine = Machine::new();
@@ -372,4 +349,88 @@ fn a_quoted_value_with_an_escaped_quote_is_kept_whole() {
         config.contains("user = \"svc\\\"greeter\\\\\"\n"),
         "{config}"
     );
+}
+
+#[test]
+fn a_value_that_cannot_be_written_back_leaves_the_config_alone() {
+    for config in [
+        "[default_session]\nuser = \"\"\"_greetd\"\"\"\n",
+        "[default_session]\nuser = '''_greetd'''\n",
+        "[default_session]\nuser = \"\"\"\n_greetd\"\"\"\n",
+        "default_session.user = \"alice\"\n",
+        "default_session = { user = \"alice\" }\n",
+    ] {
+        let machine = Machine::new();
+        fs::write(machine.path("etc/greetd/config.toml"), config).unwrap();
+        let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+        assert!(!output.status.success(), "{config}");
+        assert_eq!(machine.config(), config);
+        assert_eq!(machine.calls(), "");
+    }
+}
+
+#[test]
+fn a_backup_name_taken_meanwhile_is_not_overwritten() {
+    let machine = Machine::new();
+    fs::write(machine.path("etc/greetd/config.toml"), PACKAGED).unwrap();
+    // Another run takes the free name while this one is copying: the second
+    // copy configure makes is the backup.
+    let competitor = machine.path("etc/greetd/config.toml.before-slopos");
+    let cp = machine.path("bin/cp");
+    fs::write(
+        &cp,
+        format!(
+            "#!/bin/sh\n/bin/cp \"$@\" || exit\necho x >>'{log}'\n\
+             [ \"$(wc -l <'{log}')\" -eq 2 ] && echo theirs >'{taken}'\nexit 0\n",
+            log = machine.path("copies").display(),
+            taken = competitor.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cp, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(&competitor).unwrap(), "theirs\n");
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos.1")).unwrap(),
+        PACKAGED
+    );
+}
+
+#[test]
+fn a_greeter_config_that_greetd_would_not_read_is_refused() {
+    // Without the tests' own switch, neither the option nor the environment may
+    // move the greeter's config away from /etc.
+    for by_option in [true, false] {
+        let machine = Machine::new();
+        let elsewhere = machine.path("etc").display().to_string();
+        let mut command = Command::new("bash");
+        command
+            .arg(root().join("install.sh"))
+            .args(["--with-greeter", "--no-build", "--distro", "ubuntu"])
+            .current_dir(root())
+            .env_clear()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", machine.path("bin").display()),
+            )
+            .env("HOME", machine.path("home"))
+            .env("PREFIX", machine.path("prefix"))
+            .env("XSESSION_DIR", machine.path("xsessions"))
+            .env("CARGO_TARGET_DIR", machine.path("target"));
+        if by_option {
+            command.args(["--sysconfdir", &elsewhere]);
+        } else {
+            command.env("SYSCONFDIR", &elsewhere);
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            stderr(&output).contains("/etc/greetd"),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(machine.calls(), "");
+    }
 }

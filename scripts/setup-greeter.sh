@@ -60,16 +60,24 @@ the login setup is unchanged. Rerun without --with-greeter."
 }
 
 # The value of `key` in the `[section]` of a config, as written there: a string
-# keeps its quotes, so that it stays a string.
+# keeps its quotes, so that it stays a string. Prints `?` for a value that is
+# there in a form this cannot write back: a string over several lines, or a
+# section written as dotted or inline keys.
 packaged_value() {
   local section="$1" key="$2" file="$3"
   [[ -r "$file" ]] || return 0
   awk -v section="[$section]" -v key="$key" '
+    name == "" && $0 ~ ("^[[:space:]]*" substr(section, 2, length(section) - 2) "[[:space:]]*[.=]") {
+      print "?"
+      exit
+    }
     /^[[:space:]]*\[/ { name = $0; sub(/#.*/, "", name); gsub(/[[:space:]]/, "", name); next }
     name == section && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
       sub(/^[^=]*=[[:space:]]*/, "")
-      if (match($0, /^"([^"\\]|\\.)*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))
+      if ($0 ~ /^"""/ || $0 ~ /^\047\047\047/) print "?"
+      else if (match($0, /^"([^"\\]|\\.)*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))
         print substr($0, 1, RLENGTH)
+      else print "?"
       exit
     }' "$file"
 }
@@ -78,14 +86,19 @@ packaged_value() {
 # already holds these bytes. A copy cut short never takes such a name.
 keep() {
   local file="$1" copy="$1.before-slopos" n=0 tmp
-  while [[ -e "$copy" ]]; do
-    cmp -s "$file" "$copy" && return 0
+  tmp="$(mktemp "$file.XXXXXX")"
+  cp -p "$file" "$tmp" || { rm -f "$tmp"; fail "could not back up $file"; }
+  # ln, unlike mv, never replaces a name another run has just taken.
+  until [[ ! -e "$copy" ]] && ln "$tmp" "$copy" 2>/dev/null; do
+    if cmp -s "$tmp" "$copy"; then
+      rm -f "$tmp"
+      return 0
+    fi
+    [[ -e "$copy" ]] || { rm -f "$tmp"; fail "could not back up $file"; }
     n=$((n + 1))
     copy="$file.before-slopos.$n"
   done
-  tmp="$(mktemp "$file.XXXXXX")"
-  cp -p "$file" "$tmp" || { rm -f "$tmp"; fail "could not back up $file"; }
-  mv "$tmp" "$copy"
+  rm -f "$tmp"
   echo "The previous greeter configuration is in $copy"
 }
 
@@ -97,6 +110,9 @@ configure() {
   # The terminal and user must match the packaged service and account.
   vt="$(packaged_value terminal vt "$config")"
   user="$(packaged_value default_session user "$config")"
+  [[ "$vt" != "?" && "$user" != "?" ]] ||
+    fail "cannot read the terminal or user in $config, so it is left as it is.
+Write them as plain 'vt = 7' and 'user = \"name\"' under [terminal] and [default_session]."
   case "$distro" in
     arch) vt="${vt:-1}"; user="${user:-\"greeter\"}" ;;
     ubuntu) vt="${vt:-7}"; user="${user:-\"_greetd\"}" ;;
