@@ -46,13 +46,6 @@ fn resolve_client_bin_from(
         return None;
     }
 
-    if let Some(home) = home {
-        let candidate = home.join("slopos-i/target/release").join(bin);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-
     if let Some(path_value) = path_value {
         for dir in std::env::split_paths(path_value) {
             if dir.as_os_str().is_empty() {
@@ -68,11 +61,23 @@ fn resolve_client_bin_from(
     }
 
     let system = system_bin_dir.join(bin);
-    is_executable_file(&system).then_some(system)
+    if is_executable_file(&system) {
+        return Some(system);
+    }
+
+    // A developer build is the last resort, so an old ~/slopos-i build cannot
+    // shadow the installed binary (#233).
+    if let Some(home) = home {
+        let candidate = home.join("slopos-i/target/release").join(bin);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
-/// Resolve a first-party binary from `~/slopos-i/target/release`, `PATH`, or
-/// `/usr/local/bin`.
+/// Resolve a first-party binary from `PATH`, `/usr/local/bin`, or, last, the
+/// developer build in `~/slopos-i/target/release`.
 ///
 /// This compatibility wrapper preserves the historical return type. New launch
 /// code should use [`resolve_client_bin_checked`] so a missing binary cannot be
@@ -114,10 +119,24 @@ fn ensure_private_directory(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// Called once with the exit status (`None` when killed by a signal) after the
+/// child has been reaped.
+pub type ExitCallback = Box<dyn FnOnce(Option<i32>) + Send>;
+
 /// Spawn `bin` as a Wayland client on `wayland_socket_name`. Returns the child
 /// pid, which the compositor needs to trust a lock client; `None` when nothing
 /// was started.
 pub fn spawn_client(wayland_socket_name: &str, bin: &str) -> Option<i32> {
+    spawn_client_with_exit(wayland_socket_name, bin, None)
+}
+
+/// As [`spawn_client`]; `on_exit` runs after the child has exited and been
+/// reaped by a background thread, so no zombie is left behind.
+pub fn spawn_client_with_exit(
+    wayland_socket_name: &str,
+    bin: &str,
+    on_exit: Option<ExitCallback>,
+) -> Option<i32> {
     if !is_valid_client_binary_name(bin) {
         tracing::warn!(bin, "refusing invalid first-party client binary name");
         return None;
@@ -143,8 +162,18 @@ pub fn spawn_client(wayland_socket_name: &str, bin: &str) -> Option<i32> {
         );
         return None;
     };
+    spawn_resolved(&path, wayland_socket_name, bin, on_exit)
+}
 
-    let mut cmd = std::process::Command::new(&path);
+/// Start the already resolved executable `path` as a client of
+/// `wayland_socket_name`.
+fn spawn_resolved(
+    path: &Path,
+    wayland_socket_name: &str,
+    bin: &str,
+    on_exit: Option<ExitCallback>,
+) -> Option<i32> {
+    let mut cmd = std::process::Command::new(path);
     cmd.env("WAYLAND_DISPLAY", wayland_socket_name)
         .env("SLOPOS_CLIENT_WAYLAND_DISPLAY", wayland_socket_name)
         .env("WINIT_UNIX_BACKEND", "wayland")
@@ -183,9 +212,21 @@ pub fn spawn_client(wayland_socket_name: &str, bin: &str) -> Option<i32> {
     cmd.env_remove("SLOPOS_LOCK_PASSWORD");
 
     match cmd.spawn() {
-        Ok(child) => {
-            tracing::info!(bin, pid = child.id(), path = %path.display(), "spawned client");
-            i32::try_from(child.id()).ok()
+        Ok(mut child) => {
+            let pid = child.id();
+            tracing::info!(bin, pid, path = %path.display(), "spawned client");
+            let reaper = std::thread::Builder::new()
+                .name(format!("slopos-reap-{pid}"))
+                .spawn(move || {
+                    let status = child.wait().ok().and_then(|status| status.code());
+                    if let Some(on_exit) = on_exit {
+                        on_exit(status);
+                    }
+                });
+            if let Err(error) = reaper {
+                tracing::warn!(error = %error, bin, "could not start the reaper thread");
+            }
+            i32::try_from(pid).ok()
         }
         Err(error) => {
             tracing::warn!(error = %error, bin, path = %path.display(), "spawn_client failed");
@@ -259,8 +300,10 @@ mod tests {
         }
     }
 
+    /// A binary on PATH wins over a developer build in the home directory,
+    /// so a stale ~/slopos-i build cannot shadow the installed one (#233).
     #[test]
-    fn resolver_prefers_executable_release_binary() {
+    fn resolver_prefers_path_over_the_home_release_build() {
         let tree = TempTree::new("home");
         let home_binary = tree
             .path()
@@ -275,9 +318,50 @@ mod tests {
             Some(tree.path().join("path").as_os_str()),
             &tree.path().join("system"),
         );
+        assert_eq!(resolved.as_deref(), Some(path_binary.as_path()));
+    }
+
+    /// The home build is used only when nothing is on PATH or in the system
+    /// bin directory.
+    #[test]
+    fn resolver_falls_back_to_the_home_release_build_last() {
+        let tree = TempTree::new("home-last");
+        let home_binary = tree
+            .path()
+            .join("home/slopos-i/target/release/slopos-shell");
+        make_candidate(&home_binary, true);
+
+        let resolved = resolve_client_bin_from(
+            "slopos-shell",
+            Some(&tree.path().join("home")),
+            Some(tree.path().join("empty").as_os_str()),
+            &tree.path().join("system"),
+        );
         assert_eq!(resolved.as_deref(), Some(home_binary.as_path()));
     }
 
+    /// The child is reaped and its exit is reported to the caller (#233).
+    #[cfg(unix)]
+    #[test]
+    fn a_spawned_child_is_reaped_and_its_exit_is_reported() {
+        let tree = TempTree::new("reap");
+        let script = tree.path().join("exit-zero");
+        make_candidate(&script, true);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let pid = spawn_resolved(
+            &script,
+            "wayland-1",
+            "exit-zero",
+            Some(Box::new(move |status: Option<i32>| {
+                let _ = sender.send(status);
+            })),
+        );
+        assert!(pid.is_some());
+        let status = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("exit reported");
+        assert_eq!(status, Some(0));
+    }
     #[cfg(unix)]
     #[test]
     fn resolver_skips_non_executable_candidates() {
