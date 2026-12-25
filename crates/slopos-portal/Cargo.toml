@@ -21,6 +21,7 @@ slopos-core = { path = "../slopos-core" }
 slopos-ui = { path = "../slopos-ui" }
 zbus = { workspace = true }
 futures = { workspace = true }
+async-io = { workspace = true }
 accesskit = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
