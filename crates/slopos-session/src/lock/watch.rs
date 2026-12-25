@@ -312,6 +312,23 @@ fn settle_left_over(owns_name: bool, keep_awake: &KeepAwake, display: &dyn Displ
     }
 }
 
+/// Apply the watcher's hold to the display until the channel closes.
+fn serve_display_power(
+    owns_name: bool,
+    keep_awake: &KeepAwake,
+    display: &dyn DisplayPower,
+    changes: mpsc::Receiver<bool>,
+) {
+    settle_left_over(owns_name, keep_awake, display);
+    for awake in changes {
+        // Without the screen saver name there are no holds of this watcher's
+        // own, and the record may belong to the watcher that has it.
+        if owns_name {
+            keep_awake.set(awake, display);
+        }
+    }
+}
+
 fn spawn_display_power(record: PathBuf, owns_name: bool) -> Sender<bool> {
     let (sender, receiver) = mpsc::channel::<bool>();
     let spawned = thread::Builder::new()
@@ -322,10 +339,7 @@ fn spawn_display_power(record: PathBuf, owns_name: bool) -> Sender<bool> {
             // which is logged and otherwise harmless.
             match XDisplayPower::connect() {
                 Ok(display) => {
-                    settle_left_over(owns_name, &keep_awake, &display);
-                    for awake in receiver {
-                        keep_awake.set(awake, &display);
-                    }
+                    serve_display_power(owns_name, &keep_awake, &display, receiver);
                 }
                 Err(error) => log::warn!("display sleep is not changed: {error}"),
             }
@@ -1124,6 +1138,20 @@ mod tests {
         settle_left_over(true, &KeepAwake::new(record.0.clone()), &display);
         assert!(display.sleeps.get());
         assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn a_later_release_from_a_watcher_without_the_name_changes_nothing() {
+        let record = Record::new("not-owner-release");
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        KeepAwake::new(record.0.clone()).set(true, &display);
+        let (changes, received) = mpsc::channel();
+        changes.send(false).unwrap();
+        drop(changes);
+        serve_display_power(false, &KeepAwake::new(record.0.clone()), &display, received);
+        assert!(!display.sleeps.get(), "the owner's hold is still on");
+        assert!(record.0.exists());
     }
 
     #[test]

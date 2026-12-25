@@ -85,12 +85,18 @@ struct Shared {
 
 impl Shared {
     /// Change the table and tell the watcher, under one lock so that two
-    /// changes cannot be reported out of order.
+    /// changes cannot be reported out of order. A call that changes nothing is
+    /// not reported: it would only queue up ahead of the watcher's logind
+    /// events.
     fn change<T>(&self, change: impl FnOnce(&mut Inhibitors) -> T) -> T {
         let mut held: MutexGuard<'_, Inhibitors> =
             self.held.lock().unwrap_or_else(|error| error.into_inner());
+        // An addition moves `last`; a removal changes the length.
+        let before = (held.held.len(), held.last);
         let result = change(&mut held);
-        let _ = self.watcher.send(Message::Inhibited(!held.is_empty()));
+        if (held.held.len(), held.last) != before {
+            let _ = self.watcher.send(Message::Inhibited(!held.is_empty()));
+        }
         result
     }
 }
@@ -286,6 +292,17 @@ mod tests {
     }
 
     #[test]
+    fn calls_that_change_nothing_are_not_reported_to_the_watcher() {
+        let bus = private_bus();
+        let (watcher, messages) = mpsc::channel();
+        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let idle = player(&bus);
+        assert!(call(&idle, OBJECT_PATHS[0], "UnInhibit", &99u32).is_err());
+        drop(idle);
+        assert!(messages.recv_timeout(Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
     fn a_player_that_goes_away_releases_what_it_held() {
         let bus = private_bus();
         let (watcher, messages) = mpsc::channel();
@@ -346,7 +363,10 @@ mod tests {
         reported(&messages, true);
         let other = player(&bus);
         assert!(call(&other, OBJECT_PATHS[0], "UnInhibit", &cookie).is_err());
-        reported(&messages, true);
+        assert!(messages.recv_timeout(Duration::from_secs(1)).is_err());
+        // It is still held: its owner can release it.
+        call(&playing, OBJECT_PATHS[0], "UnInhibit", &cookie).unwrap();
+        reported(&messages, false);
     }
 
     #[test]

@@ -13,6 +13,7 @@
 //! wants the hold, asked again of the new owner. The same happens when
 //! playback starts before any service is on the bus.
 
+use std::collections::HashSet;
 use std::pin::pin;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use async_io::Timer;
 use futures::future::select;
 
 use zbus::blocking::{connection, fdo::DBusProxy, Connection};
+use zbus::names::BusName;
 
 const NAME: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/org/freedesktop/ScreenSaver";
@@ -30,6 +32,8 @@ const PATH: &str = "/org/freedesktop/ScreenSaver";
 enum Event {
     /// A release has been answered, or given up on.
     Released,
+    /// The reply to `Inhibit`: the hold, or none if it was refused.
+    Answered(Option<Hold>),
     /// Whether playback wants the idle lock held off.
     Wanted(bool),
     /// The owner of the screen saver name changed. Carries the owner that
@@ -118,10 +122,17 @@ struct Hold {
     owner: String,
 }
 
-fn inhibit(connection: &Connection) -> Option<Hold> {
+/// Who owns the screen saver name now. The bus daemon answers this itself.
+fn owner(connection: &Connection) -> Option<String> {
+    let name = BusName::try_from(NAME).ok()?;
+    let owner = DBusProxy::new(connection).ok()?.get_name_owner(name).ok()?;
+    Some(owner.to_string())
+}
+
+fn inhibit(connection: &Connection, destination: &str) -> Option<Hold> {
     let reply = connection
         .call_method(
-            Some(NAME),
+            Some(destination),
             PATH,
             Some(NAME),
             "Inhibit",
@@ -134,11 +145,33 @@ fn inhibit(connection: &Connection) -> Option<Hold> {
     })
 }
 
+/// Ask for a hold on a thread of its own, so that a screen saver that never
+/// answers does not keep the worker from events. A late cookie is not lost: the
+/// reply comes back as an event.
+fn ask_for_hold(connection: &Connection, owner: &str, notify: Sender<Event>) -> bool {
+    let (connection, owner) = (connection.clone(), owner.to_owned());
+    thread::Builder::new()
+        .name("media-inhibit-ask".into())
+        .spawn(move || {
+            let _ = notify.send(Event::Answered(inhibit(&connection, &owner)));
+        })
+        .map_err(|error| eprintln!("slopos-media: cannot hold off the screen lock: {error}"))
+        .is_ok()
+}
+
 fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) {
     let mut session: Option<Connection> = None;
     let mut wanted = false;
     let mut hold: Option<Hold> = None;
+    // The owner of the name that an `Inhibit` is waiting on, on a thread of
+    // its own.
+    let mut asking: Option<String> = None;
+    // A release finished while asking: a refusal may be out of date.
+    let mut released = false;
+    // Instances that no longer own the name. Unique names are not reused.
+    let mut departed_owners = HashSet::new();
     for event in events {
+        let mut ask = true;
         match event {
             Event::Wanted(now) => wanted = now,
             // The name moved away from the issuer of the cookie. The issuer may
@@ -146,17 +179,44 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
             // is then asked again of the replacement below. A cookie from the
             // replacement, taken before this notice was handled, is kept.
             // Only the check below is needed: ask again if a hold is wanted.
-            Event::Released => {}
+            Event::Released => released = asking.is_some(),
             Event::OwnerChanged(departed) => {
+                // An unanswered question to the old owner is not waited for.
+                if asking.is_some() && asking == departed {
+                    asking = None;
+                }
+                if let Some(departed) = &departed {
+                    departed_owners.insert(departed.clone());
+                }
                 if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
                     if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
                         let _ = release(connection, held, notify.clone());
                     }
                 }
             }
+            Event::Answered(answer) => {
+                asking = None;
+                // Ask again only if something has changed since the question;
+                // a plain refusal is left until something does.
+                ask = released;
+                match answer {
+                    Some(answer)
+                        if wanted && hold.is_none() && !departed_owners.contains(&answer.owner) =>
+                    {
+                        hold = Some(answer)
+                    }
+                    Some(late) => {
+                        ask = true;
+                        if let Some(connection) = session.as_ref() {
+                            let _ = release(connection, late, notify.clone());
+                        }
+                    }
+                    None => {}
+                }
+            }
         }
         if wanted {
-            if hold.is_none() {
+            if hold.is_none() && asking.is_none() && ask {
                 if session.is_none() {
                     session = connect(address).ok();
                     if let Some(connection) = &session {
@@ -167,7 +227,11 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 }
                 // No screen saver to ask: there is nothing that would lock.
                 // Asked again when the owner of the name changes.
-                hold = session.as_ref().and_then(inhibit);
+                if let Some(connection) = &session {
+                    asking = owner(connection)
+                        .filter(|owner| ask_for_hold(connection, owner, notify.clone()));
+                    released = false;
+                }
             }
         } else if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
             let _ = release(connection, held, notify.clone());
@@ -412,7 +476,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let held = inhibit(&client).expect("a hold");
+        let held = inhibit(&client, NAME).expect("a hold");
         assert!(received.recv().unwrap().starts_with("Inhibit"));
         release_with(&client, held, mpsc::channel().0, |_| {
             Err(std::io::Error::other("no more threads"))
@@ -471,6 +535,8 @@ mod tests {
         let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
         inhibitor.set(true);
         assert_eq!(next().unwrap(), "held");
+        // Let the reply reach the worker, so that there is a cookie to release.
+        std::thread::sleep(Duration::from_millis(300));
         inhibitor.set(false);
         inhibitor.set(true);
         // The new request may arrive while the old hold is still counted.
@@ -480,6 +546,84 @@ mod tests {
             }
         }
         assert_eq!(next().expect("playback is held again"), "held");
+    }
+
+    /// Takes `delay` to answer `Inhibit`.
+    struct SlowScreenSaver {
+        calls: mpsc::Sender<String>,
+        delay: Duration,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl SlowScreenSaver {
+        async fn inhibit(&self, _application: String, _reason: String) -> u32 {
+            let _ = self.calls.send("asked".into());
+            Timer::after(self.delay).await;
+            7
+        }
+
+        fn un_inhibit(&self, cookie: u32) {
+            let _ = self.calls.send(format!("UnInhibit {cookie}"));
+        }
+    }
+
+    /// A slow screen saver that lets a successor take the name.
+    fn slow_saver(address: &str, calls: mpsc::Sender<String>, delay: Duration) -> Connection {
+        let saver = connection::Builder::address(address)
+            .unwrap()
+            .serve_at(PATH, SlowScreenSaver { calls, delay })
+            .unwrap()
+            .build()
+            .unwrap();
+        saver
+            .request_name_with_flags(NAME, RequestNameFlags::AllowReplacement.into())
+            .unwrap();
+        saver
+    }
+
+    /// Take the name from whoever allows it.
+    fn successor(address: &str, calls: mpsc::Sender<String>) -> Connection {
+        let saver = connection::Builder::address(address)
+            .unwrap()
+            .serve_at(PATH, FakeScreenSaver(calls))
+            .unwrap()
+            .build()
+            .unwrap();
+        saver
+            .request_name_with_flags(NAME, RequestNameFlags::ReplaceExisting.into())
+            .unwrap();
+        saver
+    }
+
+    #[test]
+    fn a_silent_screen_saver_does_not_keep_the_worker_from_its_successor() {
+        let bus = private_bus();
+        let (first_calls, first) = mpsc::channel();
+        let _silent = slow_saver(&bus.1, first_calls, Duration::from_secs(60));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert_eq!(first.recv_timeout(Duration::from_secs(5)).unwrap(), "asked");
+        let (second_calls, second) = mpsc::channel();
+        let _successor = successor(&bus.1, second_calls);
+        assert!(second
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the successor is asked for the hold")
+            .starts_with("Inhibit"));
+    }
+
+    #[test]
+    fn a_late_cookie_is_given_back_to_the_instance_that_issued_it() {
+        let bus = private_bus();
+        let (first_calls, first) = mpsc::channel();
+        let _slow = slow_saver(&bus.1, first_calls, Duration::from_millis(600));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert_eq!(first.recv_timeout(Duration::from_secs(5)).unwrap(), "asked");
+        inhibitor.set(false);
+        assert_eq!(
+            first.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "UnInhibit 7"
+        );
     }
 
     #[test]
@@ -505,7 +649,7 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let held = inhibit(&client).expect("a hold");
+        let held = inhibit(&client, NAME).expect("a hold");
         let releasing = release(&client, held, mpsc::channel().0).expect("a release thread");
         let started = std::time::Instant::now();
         while !releasing.is_finished() && started.elapsed() < Duration::from_secs(5) {

@@ -938,6 +938,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_inhibit_setup_is_not_fatal_to_the_backend() {
+        let bus = private_bus();
+        let portal = connect(&bus).build().unwrap();
+        let added = crate::service::add_inhibit(portal.inner(), || {
+            Err(zbus::Error::Failure("no second connection".into()))
+        });
+        assert!(!added);
+        portal
+            .request_name("org.freedesktop.impl.portal.desktop.slopos")
+            .expect("the backend name can still be taken");
+    }
+
+    #[test]
     fn what_cannot_be_held_off_is_refused() {
         let (bus, _saver, portal, calls) = setup();
         let frontend = connect(&bus).build().unwrap();
