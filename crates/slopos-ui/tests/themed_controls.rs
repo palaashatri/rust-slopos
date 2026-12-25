@@ -500,3 +500,50 @@ fn text_field_frame_follows_the_style() {
         |colors| colors.bevel_shadow,
     );
 }
+
+#[test]
+fn text_area_classic_output_is_unchanged() {
+    use slopos_ui::controls::text_area::TextArea;
+    let _turn = lock();
+    let hashes = golden_hashes(120, 60, |surface, _| {
+        let mut area = TextArea::new(1, "Notes").with_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 40,
+        });
+        area.focused = true;
+        area.paint(surface, "Hello\nWorld").unwrap();
+    });
+    assert_eq!(hashes, TEXT_AREA_GOLDEN, "Classic text area output changed");
+}
+const TEXT_AREA_GOLDEN: &[u64] = &[
+    4494208933748094207,
+    10294207896598590685,
+    1701180464516880639,
+    12264336653491089245,
+    15197438727830187896,
+    11385975940981909196,
+    1651400654556457611,
+    17976314736388259389,
+];
+
+#[test]
+fn text_area_frame_follows_the_style() {
+    use slopos_ui::controls::text_area::TextArea;
+    assert_frame_follows_style(
+        120,
+        60,
+        (10, 10, 100, 40),
+        |surface, _| {
+            let mut area = TextArea::new(1, "Notes").with_bounds(Rect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 40,
+            });
+            area.paint(surface, "Hello").unwrap();
+        },
+        |colors| colors.bevel_shadow,
+    );
+}
