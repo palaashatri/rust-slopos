@@ -140,3 +140,148 @@ fn the_active_theme_selects_the_geometry_style() {
     assert_eq!(style().corner_radius, 0);
     assert!(activate("Platinum"));
 }
+
+/// FNV-1a over every device pixel, row by row. Stable across runs, so a
+/// golden hash pins the whole surface without storing it.
+fn fnv1a(surface: &RasterSurface, width: u32, height: u32) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for y in 0..height {
+        for x in 0..width {
+            for byte in surface.pixel(x, y).unwrap().to_le_bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    hash
+}
+
+/// Golden hashes of the Classic plates, one array per Classic theme, in the
+/// order: for each scale (1x, 2x), each variant (Regular, Default, Secondary),
+/// each state (Rest, Pressed, Disabled). Recorded from the code before the
+/// style work (commit "Record Classic plate golden hashes"), so Classic output
+/// must not change.
+/// Recorded for "Platinum".
+const PLATINUM_PLATES: [u64; 18] = [
+    0xcc73cb5b44c51885,
+    0x83df112094611985,
+    0xc551e2078336385,
+    0xebbe13aae2e5de45,
+    0xbe9f66c55e232cc5,
+    0x6b1d3aa86a6ce6c5,
+    0xcbb28b92f7ce9f65,
+    0xea5abedc62127a85,
+    0xd21b103779565be5,
+    0x5fad8558499811a5,
+    0x91f24d5ce21a4a5,
+    0x5bb96589e485b5a5,
+    0x67a78724adca725,
+    0xd341c64b3e771825,
+    0xb761ead9ee07b325,
+    0xabc3702bffef3e25,
+    0x867d59d422df8a5,
+    0xb47007429b9a7825,
+];
+
+/// Recorded for "Classic Light".
+const CLASSIC_LIGHT_PLATES: [u64; 18] = [
+    0xfb3ea8bff21b06c5,
+    0x5ac52185ba80e305,
+    0x6fbddd1ea077f445,
+    0xbce050577bc3ae85,
+    0x1fbef32d8fbd8f65,
+    0xd7f23b8733361a05,
+    0x4d291e9cda5b3fa5,
+    0x3f635d818b3bfe05,
+    0xa8fcdd245ef88f25,
+    0x43e149f464f931a5,
+    0xeeb5fc73b48e78a5,
+    0x7cb5bbb2936f4da5,
+    0x3f1b004b181f7ca5,
+    0x43662beb3dd18525,
+    0x3532959f4157e0a5,
+    0xd823c3d714cae25,
+    0xeca1580eeb6bf4a5,
+    0x7dda0a87c95f5225,
+];
+
+/// Recorded for "Classic Dark".
+const CLASSIC_DARK_PLATES: [u64; 18] = [
+    0x2a9bb942a13b06e5,
+    0x7f6dca336403f565,
+    0x7206f7e7b5a8a4c5,
+    0x77d2cd2fe8263f65,
+    0x9f80c981efc2bde5,
+    0xb0ac1175e016adc5,
+    0xf3ae613533e4c325,
+    0xae820cc3d0fc8765,
+    0x60354dcb68f9a925,
+    0x53e107dd97562c25,
+    0xd8f17b6e9ae06225,
+    0x16dc03a0c937afa5,
+    0xefdde7bec6908f25,
+    0x760b0097f4285725,
+    0x39250565e28396a5,
+    0x813c0cc86f891525,
+    0xe3123056f084ca25,
+    0xa003a7faf263b425,
+];
+
+/// Recorded for "Classic High Contrast".
+const CLASSIC_HIGH_CONTRAST_PLATES: [u64; 18] = [
+    0x5fca492850409345,
+    0x7ae612c4f05ef245,
+    0x729ba66b6293e105,
+    0xd00e40b2c4b7f2c5,
+    0x322d6e83a3b49fc5,
+    0xc17a27577c6080c5,
+    0x8155ac61ce35ea25,
+    0x8e8781f7d21d9745,
+    0x3614ef222def4f25,
+    0xdb7deacce1314aa5,
+    0x85f2e0db6e997a5,
+    0x87ae08805de56ca5,
+    0x62deff165f6eb225,
+    0xdf488975e71bed25,
+    0xd81f32331ce4ff25,
+    0x8c7c25fee42e6e25,
+    0xc23f79994fdd1ba5,
+    0x89c9f6d7c41e5125,
+];
+#[test]
+fn classic_button_plates_are_pixel_identical_to_the_recorded_output() {
+    let _turn = lock();
+    let variants = [
+        ButtonPlateVariant::Regular,
+        ButtonPlateVariant::Default,
+        ButtonPlateVariant::Secondary,
+    ];
+    let states = [
+        ButtonPlateState::Rest,
+        ButtonPlateState::Pressed,
+        ButtonPlateState::Disabled,
+    ];
+    let golden = [
+        ("Platinum", PLATINUM_PLATES),
+        ("Classic Light", CLASSIC_LIGHT_PLATES),
+        ("Classic Dark", CLASSIC_DARK_PLATES),
+        ("Classic High Contrast", CLASSIC_HIGH_CONTRAST_PLATES),
+    ];
+    for (name, expected) in golden {
+        assert!(activate(name), "{name} is a built-in theme");
+        let colors = palette();
+        let mut actual = Vec::new();
+        for factor in [1, 2] {
+            for variant in variants {
+                for state in states {
+                    let surface = RasterSurface::new(100, 40, Scale::new(factor).unwrap()).unwrap();
+                    surface.clear(colors.surface).unwrap();
+                    paint_button_plate(&surface, 10, 10, variant, state).unwrap();
+                    actual.push(fnv1a(&surface, 100 * factor, 40 * factor));
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{name} plates changed");
+    }
+    assert!(activate("Platinum"));
+}
