@@ -544,10 +544,9 @@ struct ShellDesktop {
     /// The bounded list is persisted under the user's XDG data directory.
     recent_items: Vec<String>,
     recent_items_path: PathBuf,
-    /// Set once idle auto-lock has asked the compositor to lock for the
-    /// current idle period. Cleared by user input, so idle auto-lock sends at
-    /// most one request per idle period.
-    idle_lock_requested: bool,
+    /// The idle time, in seconds, at which idle auto-lock last asked for the
+    /// lock. Cleared by user input.
+    idle_lock_requested_at: Option<u64>,
     /// Independent first-party app processes (compositor/labwc clients).
     session_clients: SessionClientRegistry,
     /// Protocol-backed session chrome (layer-shell menu bar / dock roles).
@@ -841,7 +840,7 @@ impl ShellDesktop {
             last_error: None,
             recent_items,
             recent_items_path,
-            idle_lock_requested: false,
+            idle_lock_requested_at: None,
             session_clients: SessionClientRegistry::new(),
             // Protocol chrome: kit-matched menu bar (19) + dock (64).
             chrome: ChromeSession::bootstrap_default(
@@ -4067,7 +4066,7 @@ impl Widget for ShellDesktop {
             | Event::MouseMove { .. }
             | Event::Scroll { .. } => {
                 self.last_input_at = std::time::Instant::now();
-                self.idle_lock_requested = false;
+                self.idle_lock_requested_at = None;
             }
             _ => {}
         }
@@ -4422,8 +4421,13 @@ impl Widget for ShellDesktop {
         }
         let phase = idle_phase(&self.idle_config, idle_secs, false, &inhibit);
         let lock_recommended = recommended_action(phase, false) == IdleRecommendedAction::Lock;
-        if session_locker::idle_lock_due(lock_recommended, self.idle_lock_requested) {
-            self.idle_lock_requested = true;
+        if session_locker::idle_lock_due(
+            lock_recommended,
+            idle_secs,
+            self.idle_lock_requested_at,
+            self.idle_config.lock_after_secs,
+        ) {
+            self.idle_lock_requested_at = Some(idle_secs);
             tracing::info!(idle_secs, "idle policy: auto-lock");
             self.handle_session_action(session_actions::SessionAction::Lock);
         }
