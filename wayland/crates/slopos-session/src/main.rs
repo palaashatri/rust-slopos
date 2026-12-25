@@ -430,6 +430,7 @@ fn create_session_runtime(base: &Path) -> Result<(SessionRuntime, String), Strin
             format!("-{attempt}")
         };
         let path = root.join(format!("session-{nonce}{suffix}"));
+        check_socket_path_lengths(&path)?;
         match fs::create_dir(&path) {
             Ok(()) => {
                 let runtime = SessionRuntime::owned(path.clone())?;
@@ -460,6 +461,36 @@ fn create_session_runtime(base: &Path) -> Result<(SessionRuntime, String), Strin
     }
 
     Err("could not allocate a unique SLOPOS-I session directory".to_string())
+}
+
+/// Sockets the session runtime directory will hold directly under it. The
+/// compositor's control socket and vision socket are fixed names; the Wayland
+/// listener picks `wayland-1` through `wayland-32` (`ListeningSocket::bind_auto`
+/// range 1..33) and `wayland-32` is the longest of those.
+const SESSION_SOCKET_NAMES: &[&str] = &["control.sock", "vision.sock", "wayland-32"];
+
+/// Fail before anything is created when a socket path under `session_dir`
+/// would not fit `sockaddr_un.sun_path`. Without this, the compositor dies with
+/// "path must be shorter than SUN_LEN" and the supervisor only reports that it
+/// exited during startup.
+fn check_socket_path_lengths(session_dir: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+
+    // The kernel accepts at most `sun_path.len() - 1` path bytes; the last
+    // byte of the array holds the NUL terminator.
+    let addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let limit = addr.sun_path.len() - 1;
+    for name in SESSION_SOCKET_NAMES {
+        let socket = session_dir.join(name);
+        let length = socket.as_os_str().as_bytes().len();
+        if length > limit {
+            return Err(format!(
+                "session socket path {} is {length} bytes, longer than the Unix socket limit of {limit} bytes (SUN_LEN); use a shorter XDG_RUNTIME_DIR",
+                socket.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn sibling_or_path(name: &str) -> Result<PathBuf, String> {
@@ -1199,6 +1230,51 @@ mod tests {
         drop(first);
         drop(second);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn socket_paths_that_exceed_sun_path_are_rejected_with_path_and_limit() {
+        let short = Path::new("/run/user/1000/slopos-i/session-abc");
+        assert!(check_socket_path_lengths(short).is_ok());
+
+        let long = Path::new("/tmp")
+            .join("x".repeat(120))
+            .join("slopos-i")
+            .join("session-abc");
+        let error = check_socket_path_lengths(&long).unwrap_err();
+        assert!(error.contains(&long.join("control.sock").display().to_string()));
+        assert!(error.contains("107"), "limit missing from: {error}");
+        assert!(error.contains("SUN_LEN"));
+    }
+
+    #[test]
+    fn socket_path_limit_is_exactly_sun_path_minus_nul() {
+        // "/control.sock" is the longest socket name under the session dir.
+        let fits = format!("/{}", "a".repeat(93));
+        let too_long = format!("/{}", "a".repeat(94));
+        assert!(check_socket_path_lengths(Path::new(&fits)).is_ok());
+        assert!(check_socket_path_lengths(Path::new(&too_long)).is_err());
+    }
+
+    #[test]
+    fn oversized_runtime_fails_up_front_without_creating_a_session_directory() {
+        let base = env::temp_dir()
+            .join(format!("slopos-session-long-{}", session_nonce()))
+            .join("y".repeat(90));
+        fs::create_dir_all(&base).unwrap();
+
+        let error = match create_session_runtime(&base) {
+            Ok(_) => panic!("oversized runtime must not be created"),
+            Err(error) => error,
+        };
+        assert!(error.contains("SUN_LEN"), "unexpected error: {error}");
+        let leftovers: Vec<_> = fs::read_dir(base.join(SESSION_ROOT))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "created: {leftovers:?}");
+
+        fs::remove_dir_all(base.parent().unwrap()).unwrap();
     }
 
     #[test]
