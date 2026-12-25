@@ -102,13 +102,18 @@ fn read_launcher(path: &Path) -> Option<(String, String)> {
 
 /// The application a `.desktop` file on the desktop starts.
 ///
-/// Only an executable entry is trusted: a downloaded or unpacked file is
-/// normally not, so it cannot run on double-click or hide behind its `Name=`.
+/// Only an executable entry is trusted: a downloaded file is not, and Files
+/// never unpacks one as executable, so it cannot run on double-click or hide
+/// behind its `Name=`. A link must lead to a `.desktop` file, or an executable
+/// of another name would get round that.
 pub fn launcher_app(path: &Path) -> Option<slopos_core::desktop_entry::DesktopApp> {
     // Only a regular file (or a link to one): reading a named pipe or device
     // named `*.desktop` would block the desktop's reload indefinitely.
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        return None;
+    }
+    if path.canonicalize().ok()?.extension()? != "desktop" {
         return None;
     }
     let content = std::fs::read_to_string(path).ok()?;
@@ -388,6 +393,22 @@ mod tests {
             ],
             true,
         )
+    }
+
+    #[test]
+    fn a_launcher_link_must_lead_to_a_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = "[Desktop Entry]\nType=Application\nName=Invoice.pdf\nExec=true\n";
+        let link = |name: &str, target: &str| {
+            std::fs::write(dir.path().join(target), entry).unwrap();
+            allow_launching(&dir.path().join(target));
+            std::os::unix::fs::symlink(target, dir.path().join(name)).unwrap();
+            launcher_app(&dir.path().join(name))
+        };
+        // A link to an executable file of another name would otherwise be a
+        // way round the rule that archives unpack launchers as not executable.
+        assert!(link("Invoice.pdf.desktop", "payload").is_none());
+        assert!(link("tool.desktop", "real.desktop").is_some());
     }
 
     #[test]
