@@ -508,11 +508,13 @@ fn write_atomic(path: &Path, bytes: &[u8], overwrite: Overwrite) -> Result<(), D
                 Err(error) => return Err(error.into()),
             },
         };
-        if overwrite == Overwrite::Always {
+        let replaced = if overwrite == Overwrite::Always {
             fs::rename(&temp, &target)?;
-        } else if replace {
-            replace_expected(&temp, &target, overwrite)?;
+            true
         } else {
+            replace && replace_expected(&temp, &target, overwrite)?
+        };
+        if !replaced {
             settle_new(rename_no_replace(&temp, &target), &target, staging)?;
         }
         // Make the rename itself durable. Best effort: not every filesystem
@@ -538,8 +540,13 @@ fn identity(metadata: &fs::Metadata) -> (u64, u64) {
 /// Put `temp` in the place of `target`, which has to be what `expected` says.
 /// The two names are swapped, and what was displaced is looked at: if another
 /// program got in after the check, its file is swapped back. A filesystem that
-/// cannot swap names is left with the check made just before.
-fn replace_expected(temp: &Path, target: &Path, expected: Overwrite) -> Result<(), DocumentError> {
+/// cannot swap names is left with the check made just before. Returns false,
+/// leaving `temp`, if there is no longer a target to replace.
+fn replace_expected(
+    temp: &Path,
+    target: &Path,
+    expected: Overwrite,
+) -> Result<bool, DocumentError> {
     match rename_exchange(temp, target) {
         Ok(()) => {}
         Err(error)
@@ -548,18 +555,17 @@ fn replace_expected(temp: &Path, target: &Path, expected: Overwrite) -> Result<(
                 Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
             ) =>
         {
-            return Ok(fs::rename(temp, target)?);
+            fs::rename(temp, target)?;
+            return Ok(true);
         }
-        // Deleted since the check: there is nothing to replace.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(rename_no_replace(temp, target)?);
-        }
+        // Deleted since the check.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error.into()),
     }
     let displaced = holds(temp, expected);
     if matches!(displaced, Ok(true)) {
         let _ = fs::remove_file(temp);
-        return Ok(());
+        return Ok(true);
     }
     rename_exchange(temp, target)?;
     match displaced {
@@ -1109,6 +1115,20 @@ mod tests {
         assert!(matches!(error, DocumentError::ChangedOnDisk { .. }));
         assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
         assert_eq!(fs::read_to_string(&temp).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_target_deleted_before_the_swap_is_left_to_the_new_name_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("note.txt");
+        let temp = dir.path().join(".note.tmp");
+        fs::write(&temp, "mine").unwrap();
+        let expected = Overwrite::IfUnchanged(Contents::of(b"old"));
+        assert!(!replace_expected(&temp, &target, expected).unwrap());
+        // There is one place that publishes a new name, and it judges a
+        // failure by what is under the name. Replacing must not do it too.
+        assert!(!target.exists());
+        assert!(temp.exists());
     }
 
     #[test]
