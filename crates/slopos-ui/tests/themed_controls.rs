@@ -285,3 +285,44 @@ fn classic_button_plates_are_pixel_identical_to_the_recorded_output() {
     }
     assert!(activate("Platinum"));
 }
+
+/// The style decides the surface: Classic plates cast no shadow, Modern plates
+/// cast the style's soft shadow below them, at 1x and 2x, in every theme.
+#[test]
+fn plates_draw_the_style_shadow_of_their_theme() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        let modern = theme.style.shadow.is_some();
+        for factor in [1, 2] {
+            let surface = RasterSurface::new(100, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            paint_button_plate(
+                &surface,
+                10,
+                10,
+                ButtonPlateVariant::Regular,
+                ButtonPlateState::Rest,
+            )
+            .unwrap();
+            // Just below the plate's bottom edge (logical y 30), centred.
+            let below = surface.pixel(50 * factor, 31 * factor).unwrap();
+            let surface_argb = opaque(colors.surface);
+            if modern {
+                assert_ne!(
+                    below, surface_argb,
+                    "{} casts a shadow at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    below, surface_argb,
+                    "{} has no shadow at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
