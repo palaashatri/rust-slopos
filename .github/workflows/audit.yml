@@ -1,0 +1,49 @@
+name: Dependency audit
+
+# Fails on a dependency with a known vulnerability, a withdrawn version or a
+# source other than crates.io, in both workspaces. The exceptions, with their
+# reasons, are in deny.toml. It also runs weekly, because an advisory can
+# appear while nothing here changes.
+on:
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - deny.toml
+      - .github/workflows/audit.yml
+  push:
+    branches: [main]
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - deny.toml
+      - .github/workflows/audit.yml
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    name: cargo-deny (both workspaces)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.22.3
+      - name: Advisories, bans and sources
+        run: |
+          status=0
+          for workspace in . wayland; do
+            cargo deny --manifest-path "$PWD/$workspace/Cargo.toml" --config "$PWD/deny.toml" \
+              check advisories bans sources || status=1
+          done
+          exit "$status"
