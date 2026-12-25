@@ -2,6 +2,7 @@ use crate::foundation::{
     color::Color,
     geometry::{Rect, Size},
 };
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
 use crate::style::{Surface, ThemeStyle};
 use crate::theme::palette;
@@ -165,11 +166,9 @@ pub fn paint_button_plate_in(
     Ok(())
 }
 
-/// A flat plate from the style: a rounded outline of `ink` (or the disabled
-/// outline), a rounded `card` fill inset by the style's border width, and the
-/// style's soft shadow beneath. Pressed, the plate is all `ink`. The corner
-/// radius and shadow come from [`ThemeStyle`], not from the variant, so every
-/// variant of a Modern theme shares one shape.
+/// A flat plate from the style: a rounded `ink` outline (or the disabled
+/// outline) with a rounded `card` fill, and the style's shadow. Pressed, the
+/// plate is all outline.
 fn paint_flat_plate(
     surface: &RasterSurface,
     bounds: Rect,
@@ -182,34 +181,8 @@ fn paint_flat_plate(
     } else {
         colors.ink
     };
-    if let Some(shadow) = style.shadow {
-        let mut shadow_color = colors.ink;
-        shadow_color.alpha = 0x40;
-        surface.draw_shadow(
-            bounds,
-            style.corner_radius,
-            shadow.blur,
-            shadow.offset_x,
-            shadow.offset_y,
-            shadow_color,
-        )?;
-    }
-    surface.fill_smooth_rounded_rect(bounds, style.corner_radius, outline)?;
-    if state != ButtonPlateState::Pressed {
-        let border = style.border_width;
-        let inner = Rect {
-            x: bounds.x + border as i32,
-            y: bounds.y + border as i32,
-            width: bounds.width.saturating_sub(border.saturating_mul(2)),
-            height: bounds.height.saturating_sub(border.saturating_mul(2)),
-        };
-        surface.fill_smooth_rounded_rect(
-            inner,
-            style.corner_radius.saturating_sub(border),
-            colors.card,
-        )?;
-    }
-    Ok(())
+    let fill = (state != ButtonPlateState::Pressed).then_some(colors.card);
+    paint_flat_frame(surface, bounds, style, outline, fill)
 }
 
 fn fill_inset_shape(
