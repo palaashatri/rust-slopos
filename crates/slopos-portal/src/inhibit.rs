@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use futures::future::{select, Either, FutureExt};
@@ -48,6 +48,11 @@ static SERIALS: AtomicU64 = AtomicU64::new(1);
 fn next_serial() -> u64 {
     SERIALS.fetch_add(1, Ordering::Relaxed)
 }
+
+/// Held while a Request object is exported or taken down. Looking at whose
+/// object is at a handle and removing it are two steps; without this, a
+/// second cleanup could remove a successor exported between them.
+static OBJECTS: LazyLock<futures::lock::Mutex<()>> = LazyLock::new(Default::default);
 
 /// A cookie and the unique bus name of the instance that issued it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +141,7 @@ async fn bus_has_owner(connection: &Connection, name: &str) -> bool {
 /// Take the Request object at `handle` down, but only if it is the one that
 /// `serial` made. A successor exported at the same handle is left alone.
 async fn unexport(connection: &Connection, handle: &OwnedObjectPath, serial: u64) {
+    let _objects = OBJECTS.lock().await;
     let object_server = connection.object_server();
     let ours = match object_server
         .interface::<_, InhibitRequest>(handle.as_ref())
@@ -577,10 +583,13 @@ impl InhibitPortal {
             creator: creator.clone(),
             serial,
         };
-        let added = connection
-            .object_server()
-            .at(handle.as_ref(), request)
-            .await;
+        let added = {
+            let _objects = OBJECTS.lock().await;
+            connection
+                .object_server()
+                .at(handle.as_ref(), request)
+                .await
+        };
         if !matches!(added, Ok(true)) {
             release(connection, &self.saver, &self.held, &handle, serial).await;
             return Err(fdo::Error::Failed(format!("cannot export {handle}")));
@@ -763,6 +772,38 @@ mod tests {
 
     fn close(frontend: &Blocking, portal: &Blocking) -> zbus::Result<()> {
         close_at(frontend, portal, HANDLE)
+    }
+
+    #[test]
+    fn a_second_cleanup_cannot_take_down_the_request_that_followed() {
+        let bus = private_bus();
+        let connection = connect(&bus).build().unwrap();
+        let handle = OwnedObjectPath::try_from(HANDLE).unwrap();
+        let request = |serial| InhibitRequest {
+            saver: connection.inner().clone(),
+            held: Held::default(),
+            handle: handle.clone(),
+            creator: ":1.0".into(),
+            serial,
+        };
+        let server = connection.object_server();
+        server.at(HANDLE, request(1)).unwrap();
+
+        // Another cleanup of request 1 is in the middle of its removal.
+        let removing = zbus::block_on(OBJECTS.lock());
+        let (cleaning, target) = (connection.inner().clone(), handle.clone());
+        let late = std::thread::spawn(move || {
+            zbus::block_on(unexport(&cleaning, &target, 1));
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!late.is_finished(), "a second removal waits for the first");
+        server.remove::<InhibitRequest, _>(HANDLE).unwrap();
+        server.at(HANDLE, request(2)).unwrap();
+        drop(removing);
+        late.join().unwrap();
+
+        let successor = server.interface::<_, InhibitRequest>(HANDLE).unwrap();
+        assert_eq!(successor.get().serial, 2);
     }
 
     #[test]
