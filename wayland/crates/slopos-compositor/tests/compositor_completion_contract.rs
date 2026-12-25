@@ -954,7 +954,7 @@ fn drm_libinput_swipes_forward_and_commit_authoritative_space_cycles() {
         "WorkspaceSwipeAction::Previous",
         "self.cycle_workspace_next()",
         "self.cycle_workspace_prev()",
-        "if !self.locked",
+        "if !self.session_lock.is_locked()",
     ] {
         assert!(
             source.contains(marker),
@@ -997,4 +997,24 @@ fn headless_gesture_runtime_gate_exercises_policy_without_claiming_hardware() {
             "runtime gate must retain honest marker {marker}"
         );
     }
+}
+
+#[test]
+fn session_lock_global_is_trusted_only_and_unlock_is_tied_to_the_owner() {
+    let source = include_str!("../src/session_drm.rs");
+    for marker in [
+        "client_is_trusted(client_pid, trusted)",
+        "refusing a second session lock while the session is locked",
+        "if !destroying && !state.session_lock.is_owner(lock)",
+        "self.session_lock.release();",
+    ] {
+        assert!(
+            source.contains(marker),
+            "DRM session lock must contain ownership marker {marker}"
+        );
+    }
+    assert!(
+        !source.contains("SessionLockManagerState::new::<DrmSessionState, _>(&dh, |_client| true)"),
+        "the lock manager global must not be visible to every client"
+    );
 }

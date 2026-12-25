@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::os::unix::io::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -61,12 +61,19 @@ use smithay::desktop::{
     PopupManager, PopupPointerGrab, WindowSurfaceType,
 };
 use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+    ext_session_lock_v1::{self, ExtSessionLockV1},
+};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::{
     wl_buffer, wl_data_source::WlDataSource, wl_seat, wl_surface::WlSurface,
 };
-use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, Display, DisplayHandle, Resource,
+};
 use smithay::utils::{
     Clock, DeviceFd, Logical, Monotonic, Point, Rectangle, Serial, Size, Transform,
 };
@@ -94,7 +101,8 @@ use smithay::wayland::selection::primary_selection::{
 };
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::session_lock::{
-    LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
+    ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
+    SessionLockManagerState, SessionLockState, SessionLocker,
 };
 use smithay::wayland::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerSurface, LayerSurfaceCachedState, Margins,
@@ -111,12 +119,12 @@ use smithay::{
     delegate_compositor, delegate_data_device, delegate_foreign_toplevel_list,
     delegate_input_method_manager, delegate_layer_shell, delegate_output,
     delegate_pointer_constraints, delegate_primary_selection, delegate_relative_pointer,
-    delegate_seat, delegate_session_lock, delegate_shm, delegate_text_input_manager,
-    delegate_xdg_shell,
+    delegate_seat, delegate_shm, delegate_text_input_manager, delegate_xdg_shell,
 };
 
 use crate::frame_timing::{FrameScheduler, RefreshRate};
 use crate::hdr::HdrCapabilities;
+use crate::session_lock_policy::{client_is_trusted, LockOwnership};
 use crate::work_area::{compute_exclusive_work_area, ExclusiveZoneReservation};
 use crate::{
     application_target_from_wire, application_target_to_wire, clamp_window_to_work_area,
@@ -538,7 +546,7 @@ fn collect_render_elements_on_space(
         ))
     };
 
-    if state.locked {
+    if state.session_lock.is_locked() {
         for (_, lock_surface) in &state.lock_surfaces {
             elements.extend(render_elements_from_surface_tree(
                 renderer,
@@ -695,7 +703,7 @@ fn capture_space_thumbnails(renderer: &mut GlesRenderer, state: &mut DrmSessionS
     }
     state.thumbnail_refresh_requested = false;
 
-    if state.locked {
+    if state.session_lock.is_locked() {
         let manifest = SpaceThumbnailManifest {
             session_epoch: state.spaces_session_epoch,
             generation: state.spaces_revision,
@@ -845,7 +853,7 @@ fn release_frame_callbacks(state: &DrmSessionState, clock: &Clock<Monotonic>) {
         return;
     };
 
-    if state.locked {
+    if state.session_lock.is_locked() {
         for (_, lock_surface) in &state.lock_surfaces {
             send_frames_surface_tree(
                 lock_surface.wl_surface(),
@@ -980,8 +988,20 @@ pub fn run_drm_session() -> Result<()> {
     // once XWayland spawn is attached to this seat/session loop.
     let layer_shell_state = WlrLayerShellState::new::<DrmSessionState>(&dh);
     let foreign_toplevel_list = ForeignToplevelListState::new::<DrmSessionState>(&dh);
+    // Only the lock client the compositor started may bind the lock manager
+    // (issue #221). Its pid is recorded when Super+L starts it.
+    let session_lock_client_pid: Arc<Mutex<Option<i32>>> = Arc::new(Mutex::new(None));
+    let trusted_lock_pid = Arc::clone(&session_lock_client_pid);
+    let credentials_handle = dh.clone();
     let session_lock_state =
-        SessionLockManagerState::new::<DrmSessionState, _>(&dh, |_client| true);
+        SessionLockManagerState::new::<DrmSessionState, _>(&dh, move |client: &Client| {
+            let client_pid = client
+                .get_credentials(&credentials_handle)
+                .ok()
+                .map(|credentials| credentials.pid);
+            let trusted = trusted_lock_pid.lock().ok().and_then(|pid| *pid);
+            client_is_trusted(client_pid, trusted)
+        });
 
     let mut seat: Seat<DrmSessionState> = seat_state.new_wl_seat(&dh, "seat0");
     seat.add_keyboard(XkbConfig::default(), 200, 25)
@@ -1458,7 +1478,8 @@ pub fn run_drm_session() -> Result<()> {
         layer_shell_state,
         foreign_toplevel_list,
         session_lock_state,
-        locked: false,
+        session_lock: LockOwnership::new(),
+        session_lock_client_pid,
         lock_surfaces: Vec::new(),
         wayland_socket_name: socket_name,
         outputs: vec![output],
@@ -1580,7 +1601,7 @@ pub fn run_drm_session() -> Result<()> {
                 // across the helper call.
                 capture_space_thumbnails(&mut renderer, &mut state);
                 let elements = collect_render_elements(&mut renderer, &state);
-                let clear = if state.locked {
+                let clear = if state.session_lock.is_locked() {
                     DRM_LOCK_CLEAR_COLOR
                 } else {
                     DRM_CLEAR_COLOR
@@ -1842,7 +1863,11 @@ struct DrmSessionState {
     layer_shell_state: WlrLayerShellState,
     foreign_toplevel_list: ForeignToplevelListState,
     session_lock_state: SessionLockManagerState,
-    locked: bool,
+    /// The lock object that holds the session, if any.
+    session_lock: LockOwnership<ExtSessionLockV1>,
+    /// Pid of the lock client the compositor started; the only one trusted to
+    /// bind the lock manager.
+    session_lock_client_pid: Arc<Mutex<Option<i32>>>,
     lock_surfaces: Vec<(Output, LockSurface)>,
     wayland_socket_name: String,
     #[allow(dead_code)]
@@ -1897,7 +1922,7 @@ fn maybe_activate_drm_pointer_constraint(
     state: &DrmSessionState,
     pointer: &PointerHandle<DrmSessionState>,
 ) {
-    if state.locked {
+    if state.session_lock.is_locked() {
         return;
     }
     let location = state.pointer_location;
@@ -1932,7 +1957,7 @@ fn constrain_drm_pointer_destination(
 ) -> Point<f64, Logical> {
     // Session lock owns the whole input surface and takes precedence over
     // application pointer constraints.
-    if state.locked {
+    if state.session_lock.is_locked() {
         return desired;
     }
     let Some((surface, surface_location)) = state.surface_under(current) else {
@@ -2650,8 +2675,8 @@ impl DrmSessionState {
     }
 
     /// Spawn a first-party binary as a Wayland client of this compositor.
-    fn spawn_client(&self, bin: &str) {
-        crate::client_spawn::spawn_client(&self.wayland_socket_name, bin);
+    fn spawn_client(&self, bin: &str) -> Option<i32> {
+        crate::client_spawn::spawn_client(&self.wayland_socket_name, bin)
     }
 
     /// Super+workspace (or other key) entry points — full redraw + focus rebind.
@@ -2997,7 +3022,7 @@ impl DrmSessionState {
                 let Some(kb) = self.seat.get_keyboard() else {
                     return;
                 };
-                if self.locked {
+                if self.session_lock.is_locked() {
                     if let Some(surf) = self.active_lock_surface() {
                         self.focus_surface(Some(surf));
                     }
@@ -3009,7 +3034,7 @@ impl DrmSessionState {
                     serial,
                     time,
                     |data, mods, keysym| {
-                        if data.locked {
+                        if data.session_lock.is_locked() {
                             if key_state == KeyState::Pressed && mods.logo {
                                 return FilterResult::Intercept(());
                             }
@@ -3024,7 +3049,12 @@ impl DrmSessionState {
                                 return FilterResult::Intercept(());
                             }
                             if sym == Keysym::l || sym == Keysym::L {
-                                data.spawn_client("slopos-lock");
+                                if !data.session_lock.is_locked() {
+                                    let pid = data.spawn_client("slopos-lock");
+                                    if let Ok(mut trusted) = data.session_lock_client_pid.lock() {
+                                        *trusted = pid;
+                                    }
+                                }
                                 return FilterResult::Intercept(());
                             }
                             if sym == Keysym::Right || sym == Keysym::Page_Down {
@@ -3104,7 +3134,7 @@ impl DrmSessionState {
                         },
                     );
                 }
-                if !self.locked {
+                if !self.session_lock.is_locked() {
                     match action {
                         Some(WorkspaceSwipeAction::Next) => {
                             tracing::info!("three-finger swipe committed: next Space");
@@ -3152,7 +3182,7 @@ impl DrmSessionState {
                 let desired = Point::from((x, y));
 
                 if let Some(pointer) = self.seat.get_pointer() {
-                    let relative_focus = if self.locked {
+                    let relative_focus = if self.session_lock.is_locked() {
                         self.active_lock_surface()
                             .map(|surface| (surface, Point::from((0.0, 0.0))))
                     } else {
@@ -3197,7 +3227,7 @@ impl DrmSessionState {
                     self.left_button_down = btn_state == ButtonState::Pressed;
                 }
 
-                if btn_state == ButtonState::Pressed && !self.locked {
+                if btn_state == ButtonState::Pressed && !self.session_lock.is_locked() {
                     let pos = self.pointer_location;
                     let hit = self.surface_under(pos);
                     let mapped_window_index = hit
@@ -3448,7 +3478,7 @@ impl DrmSessionState {
         use smithay::input::pointer::MotionEvent;
 
         let pos = self.pointer_location;
-        let focus = if self.locked {
+        let focus = if self.session_lock.is_locked() {
             self.active_lock_surface()
                 .map(|surf| (surf, Point::from((0.0, 0.0))))
         } else {
@@ -3633,7 +3663,7 @@ delegate_pointer_constraints!(DrmSessionState);
 
 impl PointerConstraintsHandler for DrmSessionState {
     fn new_constraint(&mut self, _surface: &WlSurface, pointer: &PointerHandle<Self>) {
-        if !self.locked {
+        if !self.session_lock.is_locked() {
             maybe_activate_drm_pointer_constraint(self, pointer);
         }
     }
@@ -4153,7 +4183,16 @@ impl SessionLockHandler for DrmSessionState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        self.locked = true;
+        if !self
+            .session_lock
+            .try_lock(confirmation.ext_session_lock().clone())
+        {
+            tracing::warn!("refusing a second session lock while the session is locked");
+            eprintln!("[slopos-compositor] refused a second session lock");
+            // Dropping the locker tells this lock object it is finished.
+            drop(confirmation);
+            return;
+        }
         confirmation.lock();
         if let Some(surf) = self.active_lock_surface() {
             self.focus_surface(Some(surf));
@@ -4163,8 +4202,13 @@ impl SessionLockHandler for DrmSessionState {
         eprintln!("[slopos-compositor] session locked");
     }
 
+    /// Reached only for the lock object that holds the session: the
+    /// `Dispatch` impl below drops `unlock_and_destroy` from any other object.
     fn unlock(&mut self) {
-        self.locked = false;
+        self.session_lock.release();
+        if let Ok(mut trusted) = self.session_lock_client_pid.lock() {
+            *trusted = None;
+        }
         self.lock_surfaces.clear();
         self.apply_focus_after_workspace_switch();
         self.request_full_redraw();
@@ -4195,7 +4239,43 @@ impl SessionLockHandler for DrmSessionState {
         self.request_full_redraw();
     }
 }
-delegate_session_lock!(DrmSessionState);
+smithay::reexports::wayland_server::delegate_global_dispatch!(DrmSessionState: [
+    ExtSessionLockManagerV1: SessionLockManagerGlobalData
+] => SessionLockManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(DrmSessionState: [
+    ExtSessionLockManagerV1: ()
+] => SessionLockManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(DrmSessionState: [
+    ExtSessionLockSurfaceV1: ExtLockSurfaceUserData
+] => SessionLockManagerState);
+
+/// The `ext_session_lock_v1` objects. Smithay's own dispatch would run
+/// `unlock_and_destroy` from any lock object; here only the object that holds
+/// the session may get lock surfaces or unlock. Other objects are refused.
+impl Dispatch<ExtSessionLockV1, SessionLockState> for DrmSessionState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        lock: &ExtSessionLockV1,
+        request: ext_session_lock_v1::Request,
+        data: &SessionLockState,
+        dhandle: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let destroying = matches!(request, ext_session_lock_v1::Request::Destroy);
+        if !destroying && !state.session_lock.is_owner(lock) {
+            tracing::warn!(
+                "ignoring a request on a session lock object that does not hold the lock"
+            );
+            return;
+        }
+        <SessionLockManagerState as Dispatch<
+            ExtSessionLockV1,
+            SessionLockState,
+            DrmSessionState,
+        >>::request(state, client, lock, request, data, dhandle, data_init);
+    }
+}
 
 impl ForeignToplevelListHandler for DrmSessionState {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
