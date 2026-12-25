@@ -7,12 +7,17 @@
 #   $PREFIX/share/wayland-sessions/slopos-i.desktop
 #   $PREFIX/bin/start-slopos-i
 #   $PREFIX/lib/systemd/user/slopos-i.service
+#   $PAM_DIR/slopos-lock              (the screen lock's password service)
 #
 # Usage:
 #   ./scripts/install-session-files.sh [--dry-run] [--prefix PREFIX]
+#       [--pam-dir DIR] [--pam-flavor debian|arch]
 #
 # Defaults:
 #   PREFIX=/usr/local
+#   PAM_DIR=/etc/pam.d
+#   PAM flavor is read from /etc/os-release (ID / ID_LIKE); pass
+#   --pam-flavor when detection fails.
 #
 # Does NOT claim a live display manager was configured or tested. After install,
 # pick SLOPOS-I on the greeter on a real seat to prove §12 criterion 1.
@@ -20,17 +25,22 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PREFIX="/usr/local"
+PAM_DIR="/etc/pam.d"
+PAM_FLAVOR=""
 DRY_RUN=0
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--dry-run] [--prefix PREFIX] [-h|--help]
+Usage: $(basename "$0") [--dry-run] [--prefix PREFIX] [--pam-dir DIR]
+       [--pam-flavor debian|arch] [-h|--help]
 
 Install SLOPOS-I session files for display-manager greeters.
 
-  --dry-run       Print actions without writing files
-  --prefix PATH   Install prefix (default: /usr/local)
-  -h, --help      Show this help
+  --dry-run          Print actions without writing files
+  --prefix PATH      Install prefix (default: /usr/local)
+  --pam-dir DIR      Directory for the lock's PAM service (default: /etc/pam.d)
+  --pam-flavor NAME  debian (Debian, Ubuntu) or arch; default: detect from os-release
+  -h, --help         Show this help
 
 Artifacts (from repo):
   packaging/slopos-i-wayland.desktop → \$PREFIX/share/wayland-sessions/slopos-i.desktop
@@ -39,6 +49,7 @@ Artifacts (from repo):
    \$PREFIX/share/xsessions/slopos-i.desktop, which the X11 product owns.)
   scripts/start-slopos-i             → \$PREFIX/bin/start-slopos-i
   packaging/slopos-i.service         → \$PREFIX/lib/systemd/user/slopos-i.service
+  packaging/pam/slopos-lock.<flavor> → \$PAM_DIR/slopos-lock
 
 Note: Exec=start-slopos-i requires \$PREFIX/bin on PATH for the greeter user.
 EOF
@@ -58,6 +69,14 @@ while [[ $# -gt 0 ]]; do
       PREFIX="${1#--prefix=}"
       shift
       ;;
+    --pam-dir)
+      PAM_DIR="${2:?--pam-dir requires a path}"
+      shift 2
+      ;;
+    --pam-flavor)
+      PAM_FLAVOR="${2:?--pam-flavor requires debian or arch}"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -70,15 +89,44 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Pick the PAM service that matches the distro. The lock checks the password
+# of the logged-in user through this service, so a wrong file is a real
+# security problem; an unknown distro must be answered with --pam-flavor.
+detect_pam_flavor() {
+  local os_release="${OS_RELEASE:-/etc/os-release}" id="" like=""
+  if [[ -r "$os_release" ]]; then
+    id="$(. "$os_release" 2>/dev/null && printf '%s' "${ID:-}")"
+    like="$(. "$os_release" 2>/dev/null && printf '%s' "${ID_LIKE:-}")"
+  fi
+  case " $id $like " in
+    *" arch "*) echo arch ;;
+    *" debian "*|*" ubuntu "*) echo debian ;;
+    *) echo "" ;;
+  esac
+}
+
+if [[ -z "$PAM_FLAVOR" ]]; then
+  PAM_FLAVOR="$(detect_pam_flavor)"
+fi
+case "$PAM_FLAVOR" in
+  debian|arch) ;;
+  *)
+    echo "install-session-files: cannot pick the PAM service for this distro; pass --pam-flavor debian|arch" >&2
+    exit 2
+    ;;
+esac
+
 WAYLAND_SRC="$ROOT/packaging/slopos-i-wayland.desktop"
 START_SRC="$ROOT/scripts/start-slopos-i"
 SERVICE_SRC="$ROOT/packaging/slopos-i.service"
+PAM_SRC="$ROOT/packaging/pam/slopos-lock.$PAM_FLAVOR"
 
 WAYLAND_DST="$PREFIX/share/wayland-sessions/slopos-i.desktop"
 START_DST="$PREFIX/bin/start-slopos-i"
 SERVICE_DST="$PREFIX/lib/systemd/user/slopos-i.service"
+PAM_DST="$PAM_DIR/slopos-lock"
 
-for src in "$WAYLAND_SRC" "$START_SRC" "$SERVICE_SRC"; do
+for src in "$WAYLAND_SRC" "$START_SRC" "$SERVICE_SRC" "$PAM_SRC"; do
   if [[ ! -f "$src" ]]; then
     echo "install-session-files: missing source: $src" >&2
     exit 1
@@ -98,10 +146,12 @@ run_install() {
 echo "install-session-files: PREFIX=$PREFIX dry_run=$DRY_RUN"
 echo "install-session-files: source tree=$ROOT"
 echo "install-session-files: note — packaging only; live greeter login not verified by this script"
+echo "install-session-files: PAM flavor=$PAM_FLAVOR"
 
 run_install 644 "$WAYLAND_SRC" "$WAYLAND_DST"
 run_install 755 "$START_SRC" "$START_DST"
 run_install 644 "$SERVICE_SRC" "$SERVICE_DST"
+run_install 644 "$PAM_SRC" "$PAM_DST"
 
 echo
 if [[ "$DRY_RUN" -eq 1 ]]; then
