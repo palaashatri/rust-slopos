@@ -14,8 +14,10 @@
 //! - [`backend`]: runs a chooser: the dialog program in production, or a
 //!   test backend that picks the first file.
 //! - [`service`]: the D-Bus backend objects (`FileChooser` and `Request`).
+//! - [`inhibit`]: the `Inhibit` backend, which holds off the idle lock.
 
 pub mod backend;
+pub mod inhibit;
 pub mod request;
 pub mod response;
 pub mod service;
