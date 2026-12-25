@@ -65,12 +65,26 @@ impl<T: PartialEq> LockOwnership<T> {
 
 /// Whether a control request from the shell may run. While the session is
 /// locked, nothing changes focus, workspace or outputs, and nothing is
-/// captured (#233).
+/// captured (#233). The one exception is a lock request (see below).
 pub fn control_request_allowed(locked: bool, request: &slopos_bus::SessionControlRequest) -> bool {
-    // Every request is refused while locked; the request is kept in the
-    // signature so a later, reviewed exception can look at it.
-    let _ = request;
-    !locked
+    if !locked {
+        return true;
+    }
+    // While locked, only a lock request may pass: it starts a locker only when
+    // none is running, so it can replace a dead one and nothing else.
+    matches!(request, slopos_bus::SessionControlRequest::LockSession)
+}
+
+/// Whether a lock client must be started for a lock request. A locker the
+/// compositor started and still tracks (`trusted_pid` set) is left alone.
+pub fn locker_needed(trusted_pid: Option<i32>) -> bool {
+    trusted_pid.is_none()
+}
+
+/// Index of the lock surface that takes keyboard focus: the first one whose
+/// client is still alive. `alive[i]` says whether surface `i` is alive.
+pub fn active_lock_index(alive: &[bool]) -> Option<usize> {
+    alive.iter().position(|alive| *alive)
 }
 
 /// Forget the trusted lock pid when the process with that pid has exited. A
@@ -201,6 +215,30 @@ mod tests {
         assert!(!client_is_trusted(None, Some(4242)));
         assert!(!client_is_trusted(Some(4242), None));
         assert!(!client_is_trusted(None, None));
+    }
+
+    #[test]
+    fn a_lock_request_is_allowed_while_locked_so_a_dead_locker_can_be_replaced() {
+        let lock = slopos_bus::SessionControlRequest::LockSession;
+        assert!(control_request_allowed(true, &lock));
+        assert!(control_request_allowed(false, &lock));
+        let switch = slopos_bus::SessionControlRequest::SwitchWorkspace { index: 0 };
+        assert!(!control_request_allowed(true, &switch));
+    }
+
+    #[test]
+    fn a_locker_is_started_only_when_none_is_running() {
+        assert!(locker_needed(None));
+        assert!(!locker_needed(Some(4242)));
+    }
+
+    #[test]
+    fn the_first_live_lock_surface_is_active_and_dead_ones_are_skipped() {
+        assert_eq!(active_lock_index(&[]), None);
+        assert_eq!(active_lock_index(&[true, false]), Some(0));
+        assert_eq!(active_lock_index(&[false, true]), Some(1));
+        assert_eq!(active_lock_index(&[false, false, true]), Some(2));
+        assert_eq!(active_lock_index(&[false, false]), None);
     }
 
     #[test]

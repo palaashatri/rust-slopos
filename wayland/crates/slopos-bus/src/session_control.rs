@@ -114,6 +114,11 @@ pub enum SessionControlRequest {
         bundle_id: String,
         action_id: String,
     },
+    /// Ask the compositor to lock the session by starting its trusted lock
+    /// client. The shell sends this instead of spawning a locker itself: only
+    /// the compositor can admit a lock client (issue #233). The compositor
+    /// does nothing while a locker it started is still running.
+    LockSession,
 }
 
 /// Name of the atomic compositor-to-shell Spaces projection in the session
@@ -1037,6 +1042,16 @@ mod tests {
     #[test]
     fn switch_workspace_request_round_trips_through_json() {
         let request = SessionControlRequest::SwitchWorkspace { index: 3 };
+        let encoded = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<SessionControlRequest>(&encoded).unwrap(),
+            request
+        );
+    }
+
+    #[test]
+    fn lock_session_request_round_trips_through_json() {
+        let request = SessionControlRequest::LockSession;
         let encoded = serde_json::to_vec(&request).unwrap();
         assert_eq!(
             serde_json::from_slice::<SessionControlRequest>(&encoded).unwrap(),

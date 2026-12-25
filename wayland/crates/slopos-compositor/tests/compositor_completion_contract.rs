@@ -1028,6 +1028,9 @@ fn a_dead_lock_client_can_be_replaced_while_locked_and_control_requests_stop() {
         "spawn_client_with_exit(",
         "forget_trusted_pid(",
         "control_request_allowed(",
+        "locker_needed(",
+        "active_lock_index(",
+        "retain(|(_, lock)| lock.alive())",
     ] {
         assert!(
             source.contains(marker),
