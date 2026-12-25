@@ -52,8 +52,9 @@ pub enum Message {
     },
     /// The locker shows its window, or it ended, or it did not answer in time.
     LockerReady,
-    /// Whether anything is holding off the idle lock.
-    Inhibited(bool),
+    /// Something took or let go of a hold on the idle lock: see
+    /// [`inhibit::Holds`].
+    HoldsChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -431,8 +432,12 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
     };
     // Players and browsers hold the idle lock off through this. It is left to
     // another screen saver that already owns the name.
-    let display_power =
-        spawn_idle_hold(move || inhibit::serve(None, sender), display_sleep_record());
+    let holds = Arc::<inhibit::Holds>::default();
+    let reports = Arc::clone(&holds);
+    let display_power = spawn_idle_hold(
+        move || inhibit::serve(None, sender, reports),
+        display_sleep_record(),
+    );
     let mut inbox = Inbox::new(receiver);
     loop {
         let wait = if watcher.locker_running {
@@ -463,9 +468,10 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
             }
             Message::LockerExited { clean, lived } => watcher.locker_ended(clean, lived),
             Message::LockerReady => {}
-            Message::Inhibited(inhibited) => {
-                watcher.set_inhibited(inhibited);
-                let _ = display_power.send(inhibited);
+            Message::HoldsChanged => {
+                let report = holds.take();
+                watcher.hear(report);
+                let _ = display_power.send(report.held);
             }
         }
     }
@@ -534,7 +540,7 @@ impl Inbox {
     fn count_leading(&mut self) {
         while matches!(
             self.read_ahead.get(self.leading),
-            Some(Message::Inhibited(_))
+            Some(Message::HoldsChanged)
         ) {
             self.leading += 1;
         }
@@ -546,7 +552,7 @@ impl Inbox {
         self.read_waiting();
         self.read_ahead
             .iter()
-            .any(|message| matches!(message, Message::Inhibited(_)))
+            .any(|message| matches!(message, Message::HoldsChanged))
     }
 }
 
@@ -586,6 +592,15 @@ impl Watcher {
         } else {
             self.quiet_until = Some(Instant::now() + RETRY_AFTER_FAILURE);
         }
+    }
+
+    /// Apply a report, which may stand for several changes.
+    fn hear(&mut self, report: inhibit::Report) {
+        if report.released {
+            self.inhibited = true;
+            self.set_inhibited(false);
+        }
+        self.set_inhibited(report.held);
     }
 
     /// The idle lock is held off, or no longer. Someone who was watching was
@@ -1010,14 +1025,24 @@ mod tests {
         let mut inbox = Inbox::new(receiver);
         // The hold is on the channel, not yet read by the loop, when the idle
         // time is read.
-        watcher.sender.send(Message::Inhibited(true)).unwrap();
+        watcher.sender.send(Message::HoldsChanged).unwrap();
         assert_eq!(watcher.idle_wait(Some(&LongIdle), &mut inbox), None);
         assert!(!watcher.locker_running, "the hold was already sent");
         // Nothing is lost: the loop reads the hold next.
         assert_eq!(
             inbox.next(Some(Duration::ZERO)),
-            Ok(Some(Message::Inhibited(true)))
+            Ok(Some(Message::HoldsChanged))
         );
+    }
+
+    #[test]
+    fn a_release_heard_late_still_restarts_the_idle_timeout() {
+        let (mut watcher, _receiver) = watcher_with("/bin/true");
+        watcher.hear(inhibit::Report {
+            held: false,
+            released: true,
+        });
+        assert!(watcher.quiet_until.is_some());
     }
 
     #[test]
@@ -1025,16 +1050,16 @@ mod tests {
         let (watcher, receiver) = watcher_with("/bin/true");
         let mut inbox = Inbox::new(receiver);
         let lock = Message::Logind(LogindEvent::PrepareForSleep(true));
-        for held in [true, false, true] {
-            watcher.sender.send(Message::Inhibited(held)).unwrap();
+        for _ in 0..3 {
+            watcher.sender.send(Message::HoldsChanged).unwrap();
         }
         watcher.sender.send(lock).unwrap();
         assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(lock)));
         // The reports are all still there, in order.
-        for held in [true, false, true] {
+        for _ in 0..3 {
             assert_eq!(
                 inbox.next(Some(Duration::ZERO)),
-                Ok(Some(Message::Inhibited(held)))
+                Ok(Some(Message::HoldsChanged))
             );
         }
     }
@@ -1043,7 +1068,7 @@ mod tests {
     fn the_locker_showing_and_the_logind_event_go_before_hold_reports() {
         let (watcher, receiver) = watcher_with("/bin/true");
         let mut inbox = Inbox::new(receiver);
-        let report = Message::Inhibited(true);
+        let report = Message::HoldsChanged;
         let lock = Message::Logind(LogindEvent::PrepareForSleep(true));
         for message in [report, Message::LockerReady, report, lock] {
             watcher.sender.send(message).unwrap();
@@ -1063,12 +1088,12 @@ mod tests {
             lived: Duration::ZERO,
         };
         let lock = Message::Logind(LogindEvent::Lock);
-        for message in [Message::Inhibited(true), exited, lock] {
+        for message in [Message::HoldsChanged, exited, lock] {
             watcher.sender.send(message).unwrap();
         }
         assert_eq!(
             inbox.next(Some(Duration::ZERO)),
-            Ok(Some(Message::Inhibited(true)))
+            Ok(Some(Message::HoldsChanged))
         );
         assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(exited)));
         assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(lock)));
@@ -1080,13 +1105,13 @@ mod tests {
         let mut inbox = Inbox::new(receiver);
         let lock = Message::Logind(LogindEvent::Lock);
         watcher.sender.send(lock).unwrap();
-        watcher.sender.send(Message::Inhibited(false)).unwrap();
+        watcher.sender.send(Message::HoldsChanged).unwrap();
         assert_eq!(watcher.idle_wait(Some(&LongIdle), &mut inbox), None);
         assert!(!watcher.locker_running);
         assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(lock)));
         assert_eq!(
             inbox.next(Some(Duration::ZERO)),
-            Ok(Some(Message::Inhibited(false)))
+            Ok(Some(Message::HoldsChanged))
         );
         assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(None));
     }

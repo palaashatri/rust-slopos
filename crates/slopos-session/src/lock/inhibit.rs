@@ -76,18 +76,63 @@ impl Inhibitors {
     }
 }
 
+/// The holds as the watcher has yet to hear of them. However often they
+/// change, one report is queued at a time, so that session bus callers cannot
+/// fill the queue the lock before sleep waits in.
+#[derive(Debug, Default)]
+pub struct Holds(Mutex<Unheard>);
+
+#[derive(Debug, Default)]
+struct Unheard {
+    queued: bool,
+    held: bool,
+    released: bool,
+}
+
+/// What the watcher hears on `Message::HoldsChanged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Report {
+    /// Something holds off the idle lock now.
+    pub held: bool,
+    /// The last holder let go since the previous report, even if another has
+    /// taken hold again.
+    pub released: bool,
+}
+
+impl Holds {
+    fn changed(&self, held: bool, watcher: &Sender<Message>) {
+        let mut unheard = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        unheard.released |= unheard.held && !held;
+        unheard.held = held;
+        if !unheard.queued {
+            unheard.queued = true;
+            let _ = watcher.send(Message::HoldsChanged);
+        }
+    }
+
+    /// Take the report that is due. The next change queues another.
+    pub fn take(&self) -> Report {
+        let mut unheard = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        unheard.queued = false;
+        Report {
+            held: unheard.held,
+            released: std::mem::take(&mut unheard.released),
+        }
+    }
+}
+
 /// The table and the watcher it reports to.
 #[derive(Debug)]
 struct Shared {
     held: Mutex<Inhibitors>,
+    holds: Arc<Holds>,
     watcher: Sender<Message>,
 }
 
 impl Shared {
     /// Change the table and tell the watcher, under one lock so that two
     /// changes cannot be reported out of order. A call that changes nothing is
-    /// not reported: it would only queue up ahead of the watcher's logind
-    /// events.
+    /// not reported.
     fn change<T>(&self, change: impl FnOnce(&mut Inhibitors) -> T) -> T {
         let mut held: MutexGuard<'_, Inhibitors> =
             self.held.lock().unwrap_or_else(|error| error.into_inner());
@@ -95,7 +140,7 @@ impl Shared {
         let before = (held.held.len(), held.last);
         let result = change(&mut held);
         if (held.held.len(), held.last) != before {
-            let _ = self.watcher.send(Message::Inhibited(!held.is_empty()));
+            self.holds.changed(!held.is_empty(), &self.watcher);
         }
         result
     }
@@ -168,13 +213,18 @@ pub struct Service {
 
 /// Serve on the session bus, or on the bus at `address` (tests). Fails when
 /// another screen saver already owns the name, which is then left to it.
-pub fn serve(address: Option<&str>, watcher: Sender<Message>) -> zbus::Result<Service> {
+pub fn serve(
+    address: Option<&str>,
+    watcher: Sender<Message>,
+    holds: Arc<Holds>,
+) -> zbus::Result<Service> {
     let builder = match address {
         Some(address) => connection::Builder::address(address)?,
         None => connection::Builder::session()?,
     };
     let shared = Arc::new(Shared {
         held: Mutex::default(),
+        holds,
         watcher,
     });
     let mut builder = builder;
@@ -265,37 +315,59 @@ mod tests {
         call(player, path, "Inhibit", &("test", "playing a video")).unwrap()
     }
 
-    /// The next `Inhibited` report that says `inhibited`.
-    fn reported(messages: &Receiver<Message>, inhibited: bool) {
+    /// The next report that says `inhibited`.
+    fn reported(messages: &Receiver<Message>, holds: &Holds, inhibited: bool) {
         loop {
             match messages.recv_timeout(Duration::from_secs(10)) {
-                Ok(Message::Inhibited(now)) if now == inhibited => return,
-                Ok(Message::Inhibited(_)) => {}
-                other => panic!("waiting for Inhibited({inhibited}), got {other:?}"),
+                Ok(Message::HoldsChanged) if holds.take().held == inhibited => return,
+                Ok(Message::HoldsChanged) => {}
+                other => panic!("waiting for a hold to be {inhibited}, got {other:?}"),
             }
         }
     }
 
     #[test]
+    fn however_often_the_holds_change_one_report_is_queued() {
+        let (watcher, messages) = mpsc::channel();
+        let shared = Shared {
+            held: Mutex::default(),
+            holds: Arc::default(),
+            watcher,
+        };
+        for _ in 0..1000 {
+            let cookie = shared.change(|held| held.add(":1.7")).unwrap();
+            shared.change(|held| held.remove(":1.7", cookie));
+        }
+        assert_eq!(messages.try_iter().count(), 1);
+        let report = Report {
+            held: false,
+            released: true,
+        };
+        assert_eq!(shared.holds.take(), report);
+    }
+
+    #[test]
     fn a_player_holds_off_the_lock_until_it_releases_it() {
+        let holds = Arc::<Holds>::default();
         let bus = private_bus();
         let (watcher, messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let _service = serve(Some(&bus.1), watcher, Arc::clone(&holds)).unwrap();
         for path in OBJECT_PATHS {
             let player = player(&bus);
             let cookie = inhibit(&player, path);
             assert_ne!(cookie, 0);
-            reported(&messages, true);
+            reported(&messages, &holds, true);
             call(&player, path, "UnInhibit", &cookie).unwrap();
-            reported(&messages, false);
+            reported(&messages, &holds, false);
         }
     }
 
     #[test]
     fn calls_that_change_nothing_are_not_reported_to_the_watcher() {
+        let holds = Arc::<Holds>::default();
         let bus = private_bus();
         let (watcher, messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let _service = serve(Some(&bus.1), watcher, Arc::clone(&holds)).unwrap();
         let idle = player(&bus);
         assert!(call(&idle, OBJECT_PATHS[0], "UnInhibit", &99u32).is_err());
         drop(idle);
@@ -304,21 +376,23 @@ mod tests {
 
     #[test]
     fn a_player_that_goes_away_releases_what_it_held() {
+        let holds = Arc::<Holds>::default();
         let bus = private_bus();
         let (watcher, messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let _service = serve(Some(&bus.1), watcher, Arc::clone(&holds)).unwrap();
         let crashing = player(&bus);
         inhibit(&crashing, OBJECT_PATHS[0]);
-        reported(&messages, true);
+        reported(&messages, &holds, true);
         drop(crashing);
-        reported(&messages, false);
+        reported(&messages, &holds, false);
     }
 
     #[test]
     fn a_player_that_leaves_without_waiting_holds_nothing() {
+        let holds = Arc::<Holds>::default();
         let bus = private_bus();
         let (watcher, messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let _service = serve(Some(&bus.1), watcher, Arc::clone(&holds)).unwrap();
         for _ in 0..100 {
             let hasty = player(&bus);
             let message = zbus::message::Message::method(OBJECT_PATHS[0], "Inhibit")
@@ -333,49 +407,51 @@ mod tests {
         }
         // Whatever order the work was done in, nothing is left held.
         let mut last = None;
-        while let Ok(Message::Inhibited(now)) = messages.recv_timeout(Duration::from_secs(2)) {
-            last = Some(now);
+        while let Ok(Message::HoldsChanged) = messages.recv_timeout(Duration::from_secs(2)) {
+            last = Some(holds.take().held);
         }
         assert_eq!(last, Some(false));
     }
 
     #[test]
     fn holds_end_with_the_bus_connection() {
+        let holds = Arc::<Holds>::default();
         let mut bus = private_bus();
         let (watcher, messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let _service = serve(Some(&bus.1), watcher, Arc::clone(&holds)).unwrap();
         let playing = player(&bus);
         inhibit(&playing, OBJECT_PATHS[0]);
-        reported(&messages, true);
+        reported(&messages, &holds, true);
         // The session bus goes away while the video still plays.
         let _ = bus.0.kill();
         let _ = bus.0.wait();
-        reported(&messages, false);
+        reported(&messages, &holds, false);
     }
 
     #[test]
     fn nobody_can_release_another_players_inhibition() {
+        let holds = Arc::<Holds>::default();
         let bus = private_bus();
         let (watcher, messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let _service = serve(Some(&bus.1), watcher, Arc::clone(&holds)).unwrap();
         let playing = player(&bus);
         let cookie = inhibit(&playing, OBJECT_PATHS[0]);
-        reported(&messages, true);
+        reported(&messages, &holds, true);
         let other = player(&bus);
         assert!(call(&other, OBJECT_PATHS[0], "UnInhibit", &cookie).is_err());
         assert!(messages.recv_timeout(Duration::from_secs(1)).is_err());
         // It is still held: its owner can release it.
         call(&playing, OBJECT_PATHS[0], "UnInhibit", &cookie).unwrap();
-        reported(&messages, false);
+        reported(&messages, &holds, false);
     }
 
     #[test]
     fn a_name_another_screen_saver_owns_is_left_to_it() {
         let bus = private_bus();
         let (first, _messages) = mpsc::channel();
-        let _service = serve(Some(&bus.1), first).unwrap();
+        let _service = serve(Some(&bus.1), first, Arc::default()).unwrap();
         let (second, _messages) = mpsc::channel();
-        assert!(serve(Some(&bus.1), second).is_err());
+        assert!(serve(Some(&bus.1), second, Arc::default()).is_err());
     }
 
     #[test]
