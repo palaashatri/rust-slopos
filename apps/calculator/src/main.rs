@@ -646,6 +646,19 @@ mod tests {
                 "061c2e51489635a9",
                 "7497beff89ece810",
             ]),
+            // Debian bookworm fonts-liberation build 9e79bc56ef9d700b, rendered
+            // in a rust:bookworm container on 2026-12-25 (run from head 444d12d).
+            // The PNGs were reviewed against the host render: identical layout,
+            // key and display geometry, and glyph positions. Only text
+            // antialiasing differs, as expected for a different font build.
+            "9e79bc56ef9d700b" => Some([
+                "06cdcde1d215be60",
+                "193d49d7d10cb77f",
+                "47cc8cb9bdf263c0",
+                "e91b5c464af11a9a",
+                "98b7c2f508fc98f6",
+                "312348d4328592ee",
+            ]),
             _ => None,
         }
     }
