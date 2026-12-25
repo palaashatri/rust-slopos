@@ -980,6 +980,16 @@ pub fn run<A: App>(
             match watch.read_changes() {
                 Ok(Some(text)) => {
                     if theme::reload_appearance(text.as_deref()) {
+                        // A Modern style changes metrics apps lay out with
+                        // (the menu bar height), so ask for the layout again
+                        // at the current size, as a resize would.
+                        app.event(
+                            &Event::Resized {
+                                width: logical.0,
+                                height: logical.1,
+                            },
+                            &mut control,
+                        );
                         control.request_redraw();
                     }
                 }
