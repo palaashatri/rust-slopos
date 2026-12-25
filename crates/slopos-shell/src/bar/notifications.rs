@@ -16,10 +16,19 @@ use zbus::blocking::Connection;
 use zbus::zvariant::OwnedValue;
 use zbus::SignalContext;
 
+use crate::bar::history::clip;
+
 pub const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
 /// Toasts shown at once; older ones wait in the queue.
 pub const VISIBLE: usize = 3;
+/// Toasts kept at once, shown and waiting. A flood drops waiting ones.
+pub const MAX_TOASTS: usize = 20;
+/// Actions kept from one notification.
+pub const MAX_ACTIONS: usize = 8;
+/// The longest action key kept. A longer one is left out, not cut, because the
+/// sender has to get its own key back.
+const MAX_KEY_BYTES: usize = 2048;
 /// Default display time when the sender leaves it to the server.
 pub const DEFAULT_TIMEOUT_MS: u32 = 6_000;
 /// The application name of the bar's own notices.
@@ -131,14 +140,16 @@ pub fn toast(
 ) -> Toast {
     Toast {
         id,
-        app: plain(app),
-        summary: plain(summary),
-        body: plain(body),
+        app: clip(&plain(app)),
+        summary: clip(&plain(summary)),
+        body: clip(&plain(body)),
         actions: actions
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|[key, label]| (key.clone(), label.clone()))
+            .filter(|[key, _]| key.len() <= MAX_KEY_BYTES)
+            .take(MAX_ACTIONS)
+            .map(|[key, label]| (key.clone(), clip(label)))
             .collect(),
         timeout_ms: match (critical, expire_timeout) {
             (true, _) | (_, 0) => None,
@@ -146,6 +157,15 @@ pub fn toast(
             (_, t) => Some(t as u32),
         },
     }
+}
+
+/// The id for a Notify call. A sender may replace only an id this server
+/// issued: anything else, including the bar's own range, gets a new one.
+fn assign_id(next: &AtomicU32, replaces_id: u32) -> u32 {
+    if replaces_id != 0 && replaces_id < next.load(Ordering::Relaxed).min(LOCAL_ID_BASE) {
+        return replaces_id;
+    }
+    (next.fetch_add(1, Ordering::Relaxed) % LOCAL_ID_BASE).max(1)
 }
 
 struct Server {
@@ -181,11 +201,7 @@ impl Server {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let id = if replaces_id != 0 {
-            replaces_id
-        } else {
-            self.next_id.fetch_add(1, Ordering::Relaxed).max(1)
-        };
+        let id = assign_id(&self.next_id, replaces_id);
         let critical = hints
             .get("urgency")
             .and_then(|value| u8::try_from(&**value).ok())
@@ -310,6 +326,41 @@ mod tests {
             super::toast(7, "", "", "", &[], false, 1500).timeout_ms,
             Some(1500)
         );
+    }
+
+    #[test]
+    fn only_an_id_this_server_issued_can_be_replaced() {
+        let next = AtomicU32::new(1);
+        let first = assign_id(&next, 0);
+        let second = assign_id(&next, 0);
+        assert_eq!((first, second), (1, 2));
+        assert_eq!(assign_id(&next, first), first);
+        // An id never issued, and one in the bar's own range, get a new one.
+        assert_eq!(assign_id(&next, 900), 3);
+        assert_eq!(assign_id(&next, LOCAL_ID_BASE), 4);
+        // The counter never reaches the bar's range.
+        let next = AtomicU32::new(LOCAL_ID_BASE);
+        assert!(!is_local(assign_id(&next, 0)));
+    }
+
+    #[test]
+    fn a_senders_text_and_actions_are_bounded() {
+        let long = "x".repeat(100_000);
+        let mut actions = vec!["open".to_owned(), long.clone()];
+        actions.extend([long.clone(), "too long a key".to_owned()]);
+        for n in 0..100 {
+            actions.extend([format!("key{n}"), long.clone()]);
+        }
+        let toast = super::toast(1, &long, &long, &long, &actions, false, -1);
+        for text in [&toast.app, &toast.summary, &toast.body] {
+            assert!(text.chars().count() <= 512, "{}", text.len());
+        }
+        assert_eq!(toast.actions.len(), MAX_ACTIONS);
+        assert_eq!(toast.actions[0].0, "open");
+        assert!(toast
+            .actions
+            .iter()
+            .all(|(key, label)| key.len() <= 8 && label.chars().count() <= 512));
     }
 
     #[test]

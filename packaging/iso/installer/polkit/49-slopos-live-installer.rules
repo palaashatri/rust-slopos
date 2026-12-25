@@ -1,8 +1,8 @@
 // SLOPOS-I live session only. The live user may run the installer as root
-// without a password prompt, and nothing else is granted. The live session
-// has no polkit authentication agent, so this rule is what lets the
-// "Install SLOPOS-I" launcher (pkexec /usr/bin/calamares) start. The installed
-// system must not keep it: strip-live-system.sh removes this file.
+// without a password prompt, and nothing else is granted. Without it the
+// session's polkit agent would ask the live user for a password before the
+// "Install SLOPOS-I" launcher (pkexec /usr/bin/calamares) could start. The installed system must not keep it:
+// strip-live-system.sh removes this file.
 polkit.addRule(function (action, subject) {
     // Calamares ships its own polkit action for pkexec, so that is the id
     // pkexec asks about; the generic exec action is kept for a build that
