@@ -306,8 +306,10 @@ fn plates_draw_the_style_shadow_of_their_theme() {
                 ButtonPlateState::Rest,
             )
             .unwrap();
-            // Just below the plate's bottom edge (logical y 30), centred.
-            let below = surface.pixel(50 * factor, 31 * factor).unwrap();
+            // Just below the plate's bottom edge, centred.
+            let plate = ButtonPlateVariant::Regular.dimensions();
+            let below_y = 10 + plate.height as u32 + 1;
+            let below = surface.pixel(50 * factor, below_y * factor).unwrap();
             let surface_argb = opaque(colors.surface);
             if modern {
                 assert_ne!(

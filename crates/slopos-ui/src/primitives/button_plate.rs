@@ -22,20 +22,14 @@ pub enum ButtonPlateState {
 }
 
 impl ButtonPlateVariant {
-    pub const fn dimensions(self) -> Size {
+    /// The plate's outer size in the active style (Classic keeps the
+    /// extracted sizes).
+    pub fn dimensions(self) -> Size {
+        let style = crate::style::style();
         match self {
-            Self::Regular => Size {
-                width: 80,
-                height: 20,
-            },
-            Self::Default => Size {
-                width: 88,
-                height: 28,
-            },
-            Self::Secondary => Size {
-                width: 80,
-                height: 16,
-            },
+            Self::Regular => style.plate_regular,
+            Self::Default => style.plate_default,
+            Self::Secondary => style.plate_secondary,
         }
     }
 }

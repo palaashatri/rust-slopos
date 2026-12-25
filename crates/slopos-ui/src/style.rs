@@ -4,10 +4,12 @@
 //! control reads its metrics from the active [`ThemeStyle`] instead of a
 //! private constant. Portable: no X11, GTK or D-Bus (AGENTS.md toolkit rule 1).
 //!
-//! Only [`CLASSIC`] exists. Its values are exactly the constants the controls
+//! [`CLASSIC`] and [`MODERN`] are the two shapes. Its values are exactly the constants the controls
 //! used before this module, which `classic_matches_the_original_constants`
 //! pins, so adopting the style moved no pixel (the Calculator and Dock are
 //! protected regressions).
+
+use crate::foundation::geometry::Size;
 
 /// How a raised control draws its edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +75,11 @@ pub struct ThemeStyle {
     // Dialogs.
     pub dialog_width: u32,
     pub dialog_margin: i32,
+
+    // Button plates: Regular, Default and Secondary outer sizes.
+    pub plate_regular: Size,
+    pub plate_default: Size,
+    pub plate_secondary: Size,
 }
 
 /// System 7 style: square, 1px bevels, no soft shadow.
@@ -102,6 +109,18 @@ pub const CLASSIC: ThemeStyle = ThemeStyle {
     tab_arrow_width: 22,
     dialog_width: 360,
     dialog_margin: 16,
+    plate_regular: Size {
+        width: 80,
+        height: 20,
+    },
+    plate_default: Size {
+        width: 88,
+        height: 28,
+    },
+    plate_secondary: Size {
+        width: 80,
+        height: 16,
+    },
 };
 
 /// Modern style: rounded corners, a soft shadow and roomier controls. These
@@ -138,6 +157,18 @@ pub const MODERN: ThemeStyle = ThemeStyle {
     tab_arrow_width: 28,
     dialog_width: 420,
     dialog_margin: 24,
+    plate_regular: Size {
+        width: 96,
+        height: 28,
+    },
+    plate_default: Size {
+        width: 104,
+        height: 36,
+    },
+    plate_secondary: Size {
+        width: 96,
+        height: 24,
+    },
 };
 
 /// The style of the active theme ([`crate::theme::active_theme`]): Classic
@@ -180,6 +211,23 @@ mod tests {
             (22, 70, 28, 6, 22)
         );
         assert_eq!((s.dialog_width, s.dialog_margin), (360, 16));
+        assert_eq!(
+            (s.plate_regular, s.plate_default, s.plate_secondary),
+            (
+                Size {
+                    width: 80,
+                    height: 20
+                },
+                Size {
+                    width: 88,
+                    height: 28
+                },
+                Size {
+                    width: 80,
+                    height: 16
+                }
+            )
+        );
     }
 
     #[test]
