@@ -13,7 +13,7 @@
 //! row, each carrying its level, its expanded state (rows with children only)
 //! and its selection.
 
-use crate::style::style;
+use crate::style::{style, Surface};
 use std::collections::BTreeSet;
 
 use super::list::{ListOutcome, ListView};
@@ -113,8 +113,26 @@ fn paint_disclosure(
     bounds: Rect,
     expanded: bool,
 ) -> Result<(), RenderError> {
-    let ink = palette().ink_secondary;
-    surface.stroke_rect(bounds, ink)?;
+    let colors = palette();
+    let ink = colors.ink_secondary;
+    let metrics = style();
+    if metrics.surface == Surface::Flat {
+        // A rounded box: the style's corner radius, outline and border width.
+        let border = metrics.border_width;
+        surface.fill_smooth_rounded_rect(bounds, metrics.corner_radius, ink)?;
+        surface.fill_smooth_rounded_rect(
+            Rect {
+                x: bounds.x + border as i32,
+                y: bounds.y + border as i32,
+                width: bounds.width.saturating_sub(2 * border),
+                height: bounds.height.saturating_sub(2 * border),
+            },
+            metrics.corner_radius.saturating_sub(border),
+            colors.content,
+        )?;
+    } else {
+        surface.stroke_rect(bounds, ink)?;
+    }
     let half = (style().tree_disclosure / 2) as i32;
     let arm = style().tree_disclosure / 2 + 1;
     surface.fill_rect(
