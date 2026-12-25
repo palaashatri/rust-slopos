@@ -13,8 +13,9 @@
 use super::list::{ListOutcome, ListView};
 use crate::event::{Event, Modifiers, PointerButton};
 use crate::foundation::geometry::Rect;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
-use crate::style::style;
+use crate::style::{style, Surface};
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
@@ -240,21 +241,42 @@ impl TableView {
     /// Paint the header, the body and the cells.
     pub fn paint(&self, surface: &RasterSurface, font: &Font) -> Result<(), RenderError> {
         let colors = palette();
-        surface.fill_rect(
-            Rect {
-                x: self.bounds.x,
-                y: self.bounds.y,
-                width: self.bounds.width,
-                height: style().table_header_height.min(self.bounds.height),
-            },
-            colors.surface,
-        )?;
+        let metrics = style();
+        let flat = metrics.surface == Surface::Flat;
+        let header = Rect {
+            x: self.bounds.x,
+            y: self.bounds.y,
+            width: self.bounds.width,
+            height: metrics.table_header_height.min(self.bounds.height),
+        };
+        if flat {
+            // One rounded header frame; the column dividers are drawn below.
+            paint_flat_frame(
+                surface,
+                header,
+                metrics,
+                colors.bevel_shadow,
+                Some(colors.surface),
+            )?;
+        } else {
+            surface.fill_rect(header, colors.surface)?;
+        }
         for (column, spec) in self.columns.iter().enumerate() {
             let Some(rect) = self.column_rect(column) else {
                 continue;
             };
+            if flat && column + 1 < self.columns.len() {
+                let divider = Rect {
+                    x: rect.x + rect.width as i32 - 1,
+                    width: 1,
+                    ..rect
+                };
+                surface.fill_rect(divider, colors.bevel_shadow)?;
+            }
             surface.with_clip(rect, || {
-                surface.stroke_rect(rect, colors.bevel_shadow)?;
+                if !flat {
+                    surface.stroke_rect(rect, colors.bevel_shadow)?;
+                }
                 let extent = measure(&spec.title, font);
                 let y = rect.y + (rect.height as i32 - extent.height as i32) / 2;
                 surface.draw_text(
