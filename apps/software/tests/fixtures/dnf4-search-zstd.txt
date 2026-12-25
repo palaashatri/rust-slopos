@@ -1,0 +1,7 @@
+========================= Name & Summary Matched: zstd =========================
+zstd.x86_64 : Zstd compression library
+libzstd.i686 : Zstd shared library
+libzstd.x86_64 : Zstd shared library
+libzstd-devel.i686 : Header files for Zstd library
+libzstd-devel.x86_64 : Header files for Zstd library
+qat-zstd-plugin.x86_64 : Intel QuickAssist Technology ZSTD Plugin
