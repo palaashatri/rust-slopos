@@ -1,0 +1,25 @@
+Name                       Version               Publisher            Notes    Summary
+calculator-linux           1.0.1                 johnycode            -        Math Solver & Calculator
+kstars                     3.7.6                 kde**                -        KStars is a desktop planetarium for amateur and professional astronomers.
+kbruch                     26.04.3               kde**                -        Exercise Fractions
+kcalc                      26.04.3               kde**                -        Scientific calculator
+gnome-calculator           48.1                  canonical**          -        GNOME Calculator
+kalzium                    26.04.3               kde**                -        KDE Periodic Table of Elements
+kalgebra                   26.04.3               kde**                -        algebraic graphing calculator
+qalculate                  5.13.0                h-k                  -        The ultimate desktop calculator
+kalk                       26.04.3               kde**                -        A feature rich calculator
+openchrom                  1.6.46                lablicate**          -        Visualization and Analysis of mass spectrometric and chromatographic data.
+marble                     26.04.3               kde**                -        Virtual Globe
+keurocalc                  1.3.2                 kde**                -        Currency converter and calculator
+master-pdf-editor-5        5.10.01               codeindustry**       -        Master PDF Editor is a full solutions for work with PDF documents
+gridcraft                  0.20.0                ken-vandine*         -        Spreadsheet for calculating, analysing and charting data
+dippi                      4.0.3                 ken-vandine*         -        Calculate display info like DPI and aspect ratio
+spec-calculator            1.0.8                 uflaniano            -        SPEC Calculator: precision scientific calculator for engineering and academics, featuring RPN and more.
+calcula-pro                1.8.9                 alexware69           -        Cross-platform tree-based alternative to spreadsheets.
+cli-calculator             2.0.1                 fbenedek             -        Simple CLI calculator, with simple GUI.
+digital-calculator         1.2.1                 adityar224           -        A neumorphic themed digital calculator
+hit-factor-calculator      2.1.5                 stangri.bc           -        Hit Factor Calculator for IPSC/USPSA Competitors
+bmi-calculator             0.1.0                 vijayskk             -        A simple Bmi Calculator
+uk-salary-calculator       1.0                   local-optimum        -        Calculate your take home pay after tax and National Insurance.
+scientific-calculator      1.1.0                 shahriyarrahim       -        Native lightweight scientific calculator desktop app
+uno-calculator             1.2.9-uno.339         unoplatform          -        The Uno Calculator
