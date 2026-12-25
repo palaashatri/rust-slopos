@@ -131,7 +131,7 @@ lb build
 ISO_FILE="$(find . -maxdepth 1 -name "live-image-amd64.hybrid.iso" -print | head -n 1)"
 if [[ -n "$ISO_FILE" && -s "$ISO_FILE" ]]; then
   cp "$ISO_FILE" "$OUT_DIR/slopos-i-debian-live-amd64.iso"
-  sha256sum "$OUT_DIR/slopos-i-debian-live-amd64.iso" > "$OUT_DIR/slopos-i-debian-live-amd64.iso.sha256"
+  (cd "$OUT_DIR" && sha256sum "slopos-i-debian-live-amd64.iso" >"slopos-i-debian-live-amd64.iso.sha256")
   echo "Debian live ISO produced successfully: $OUT_DIR/slopos-i-debian-live-amd64.iso"
 else
   echo "ERROR: live-build did not produce expected ISO file" >&2
