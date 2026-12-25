@@ -99,7 +99,10 @@ test -s "$DBUS_ENV"
 # shellcheck disable=SC1090
 source "$DBUS_ENV"
 xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null
-! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
+if xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1; then
+  echo "the retired application strip is on screen" >&2
+  exit 1
+fi
 
 capture() {
   local name="$1"

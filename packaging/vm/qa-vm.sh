@@ -71,7 +71,7 @@ pgrep -x openbox >/dev/null || fail "Openbox is not running"
 pgrep -x slopos-shell >/dev/null || fail "the top bar (the supervised shell child) is not running"
 test "$(pgrep -xc slopos-shell)" -eq 1 || fail "exactly one shell instance is required"
 xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null
-! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
+! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1 || fail "retired application strip returned"
 
 step "shell geometry"
 XRANDR_CURRENT="$(xrandr --current)"

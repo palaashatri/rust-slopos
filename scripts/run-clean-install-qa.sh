@@ -72,7 +72,10 @@ for rel in "${data_files[@]}"; do
 done
 
 # Ensure no Wayland references in installed session files
-! grep -Eiq '(wayland|smithay|wlroots|xwayland|slopos-compositor)' "$CLEAN_PREFIX/share/xsessions/slopos-i.desktop"
+if grep -Eiq '(wayland|smithay|wlroots|xwayland|slopos-compositor)' "$CLEAN_PREFIX/share/xsessions/slopos-i.desktop"; then
+  echo "the installed session file refers to Wayland" >&2
+  exit 1
+fi
 
 echo "=== [4/4] Launching X11 session exclusively from clean install prefix ==="
 TMP_HOME="$(mktemp -d /tmp/slopos-clean-home.XXXXXX)"
@@ -128,7 +131,10 @@ for _ in $(seq 1 40); do
   sleep 0.25
 done
 xdotool search --onlyvisible --name "^SLOPOS Top Bar$" >/dev/null 2>&1
-! xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1
+if xdotool search --onlyvisible --name "^SLOPOS Application Strip$" >/dev/null 2>&1; then
+  echo "the retired application strip is on screen" >&2
+  exit 1
+fi
 
 # Verify Search hotkey toggles launcher
 pkill -USR1 -x slopos-shell

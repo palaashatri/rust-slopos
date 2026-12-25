@@ -21,7 +21,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "clean-install",
         "scripts/run-clean-install-qa.sh",
-        "cb686b3b334173ee69dce10b462b3d5634b2af2db62f3a0ae51f392c49fab010",
+        "e721c499eac29925b0d86b985928ff4e177c58557fa03e289c748fd83dbec24e",
     ),
     (
         "catalogue",
@@ -41,7 +41,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "multimonitor",
         "scripts/run-multimonitor-qa.sh",
-        "9ef36f254e51d3e5d9d5524b272b71b9788129e835aea3cab0b94e3a5d475599",
+        "ed5d45566e5a637323fa2f4920ce9af02e5eb7d4414fad6edff5f11d2d1a9a21",
     ),
     (
         "resolution",
@@ -81,7 +81,7 @@ REQUIRED_RUNNER_SCRIPTS = (
     (
         "canonical-visual",
         "scripts/run-canonical-visual-qa.sh",
-        "9937aeaecccda71c2cddd7bfdadd95eb994514d2ab0eebbba9d97a24d975a1eb",
+        "eb19e484ce02987c3751f417123a1f99472f685c1713d1be0642afbcc8c3f597",
     ),
 )
 CORE_GATE_CALLS = (
