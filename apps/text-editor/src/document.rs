@@ -7,9 +7,10 @@ use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use slopos_fileops::ops::rename_no_replace;
+use slopos_fileops::ops::{rename_exchange, rename_no_replace};
 use slopos_ui::controls::text_area::{unit_count, TextEdit};
 
 /// The largest file the editor opens or saves: 1 MiB. Every edit is checked
@@ -36,7 +37,7 @@ pub enum DocumentError {
     /// The edit's range does not lie on char boundaries of the text.
     Invalid,
     /// Another program changed the file since it was read or written here.
-    ChangedOnDisk,
+    ChangedOnDisk(Seen),
     Io(io::Error),
 }
 
@@ -53,7 +54,7 @@ impl fmt::Display for DocumentError {
             ),
             Self::NotRegular => write!(f, "it is not a regular file"),
             Self::Invalid => write!(f, "the edit does not match the text"),
-            Self::ChangedOnDisk => write!(f, "another program changed it"),
+            Self::ChangedOnDisk(_) => write!(f, "another program changed it"),
             Self::Io(error) => write!(f, "{error}"),
         }
     }
@@ -104,6 +105,26 @@ impl Contents {
     }
 }
 
+/// The file a save found in its way. The answer to the question about it holds
+/// for this file and this version of it, not for whatever the name leads to by
+/// the time the user answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    file: (u64, u64),
+    len: u64,
+    modified: (i64, i64),
+}
+
+impl Seen {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            file: identity(metadata),
+            len: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+        }
+    }
+}
+
 /// What a save may do with a file that is already there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overwrite {
@@ -113,6 +134,8 @@ pub enum Overwrite {
     Always,
     /// Replace the file only if it still holds this.
     IfUnchanged(Contents),
+    /// Replace the file only if it is still the one the user was asked about.
+    IfSame(Seen),
 }
 
 /// One applied edit, kept so it can be undone and redone. Undo puts `removed`
@@ -443,9 +466,9 @@ pub fn find(text: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
 /// `overwrite` says what may happen to a file already there. With
 /// [`Overwrite::Never`] the temporary file is renamed without replacing
 /// anything, which fails if something is there. With
-/// [`Overwrite::IfUnchanged`] the target is read again just before the rename,
-/// and a file another program changed is left alone; one that was deleted is
-/// written again.
+/// [`Overwrite::IfUnchanged`] or [`Overwrite::IfSame`] a file another program
+/// changed is left alone, also if it changed while this save was running (see
+/// [`replace_expected`]); one that was deleted is written again.
 ///
 /// A symbolic link at `path` is followed: its target is replaced and the link
 /// is kept. The temporary file is created owner-only, so its contents are not
@@ -462,6 +485,7 @@ fn write_atomic(path: &Path, bytes: &[u8], overwrite: Overwrite) -> Result<(), D
         _ => Path::new("."),
     };
     let (temp, file) = create_staging_file(folder, name)?;
+    let staging = identity(&file.metadata()?);
     let result = (|| -> Result<(), DocumentError> {
         let mut file = file;
         file.write_all(bytes)?;
@@ -477,17 +501,19 @@ fn write_atomic(path: &Path, bytes: &[u8], overwrite: Overwrite) -> Result<(), D
         let replace = match overwrite {
             Overwrite::Never => false,
             Overwrite::Always => true,
-            Overwrite::IfUnchanged(expected) => match still_holds(&target, expected) {
+            expected => match holds(&target, expected) {
                 Ok(true) => true,
-                Ok(false) => return Err(DocumentError::ChangedOnDisk),
+                Ok(false) => return Err(changed(&target)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error.into()),
             },
         };
-        if replace {
+        if overwrite == Overwrite::Always {
             fs::rename(&temp, &target)?;
+        } else if replace {
+            replace_expected(&temp, &target, overwrite)?;
         } else {
-            rename_no_replace(&temp, &target)?;
+            settle_new(rename_no_replace(&temp, &target), &target, staging)?;
         }
         // Make the rename itself durable. Best effort: not every filesystem
         // allows syncing a folder.
@@ -496,24 +522,102 @@ fn write_atomic(path: &Path, bytes: &[u8], overwrite: Overwrite) -> Result<(), D
         }
         Ok(())
     })();
-    if result.is_err() {
-        // Only the temporary file is removed: it was created by this save.
+    // Remove the staging name only while it is still this save's own file:
+    // after a swap that could not be undone it holds somebody else's data.
+    if fs::symlink_metadata(&temp).is_ok_and(|found| identity(&found) == staging) {
         let _ = fs::remove_file(&temp);
     }
     result
 }
 
+/// Which file this is, however it is named.
+fn identity(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+/// Put `temp` in the place of `target`, which has to be what `expected` says.
+/// The two names are swapped, and what was displaced is looked at: if another
+/// program got in after the check, its file is swapped back. A filesystem that
+/// cannot swap names is left with the check made just before.
+fn replace_expected(temp: &Path, target: &Path, expected: Overwrite) -> Result<(), DocumentError> {
+    match rename_exchange(temp, target) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP)
+            ) =>
+        {
+            return Ok(fs::rename(temp, target)?);
+        }
+        // Deleted since the check: there is nothing to replace.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(rename_no_replace(temp, target)?);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let displaced = holds(temp, expected);
+    if matches!(displaced, Ok(true)) {
+        let _ = fs::remove_file(temp);
+        return Ok(());
+    }
+    rename_exchange(temp, target)?;
+    match displaced {
+        Err(error) => Err(error.into()),
+        Ok(_) => Err(changed(target)),
+    }
+}
+
+/// Whether the file at `path` is one that `expected` allows replacing.
+fn holds(path: &Path, expected: Overwrite) -> io::Result<bool> {
+    match expected {
+        Overwrite::Never => Ok(false),
+        Overwrite::Always => Ok(true),
+        Overwrite::IfUnchanged(contents) => still_holds(path, contents),
+        Overwrite::IfSame(seen) => Ok(Seen::of(&fs::symlink_metadata(path)?) == seen),
+    }
+}
+
+/// The refusal to replace `target`, saying which file was found there.
+fn changed(target: &Path) -> DocumentError {
+    match fs::symlink_metadata(target) {
+        Ok(metadata) => DocumentError::ChangedOnDisk(Seen::of(&metadata)),
+        Err(error) => error.into(),
+    }
+}
+
+/// The outcome of publishing a new name.
+/// Where a filesystem cannot rename without replacing, the name is linked and
+/// the staging name removed; a failure to remove it leaves the save in place.
+fn settle_new(result: io::Result<()>, target: &Path, staging: (u64, u64)) -> io::Result<()> {
+    let published = || fs::symlink_metadata(target).is_ok_and(|found| identity(&found) == staging);
+    match result {
+        Err(_) if published() => Ok(()),
+        other => other,
+    }
+}
+
+/// Open `path` if it is a regular file, without ever waiting for a pipe.
+fn open_regular(path: &Path) -> io::Result<Option<fs::File>> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    Ok(file.metadata()?.is_file().then_some(file))
+}
+
 /// Whether the file at `path` still holds `expected`.
 fn still_holds(path: &Path, expected: Contents) -> io::Result<bool> {
-    let metadata = fs::metadata(path)?;
+    let metadata = fs::symlink_metadata(path)?;
     // Only a regular file of the same size can match; a pipe is never opened.
     if !metadata.is_file() || metadata.len() != expected.len {
         return Ok(false);
     }
+    let Some(file) = open_regular(path)? else {
+        return Ok(false);
+    };
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(expected.len + 1)
-        .read_to_end(&mut bytes)?;
+    file.take(expected.len + 1).read_to_end(&mut bytes)?;
     Ok(Contents::of(&bytes) == expected)
 }
 
@@ -990,6 +1094,55 @@ mod tests {
             vec![std::ffi::OsString::from("late.txt")],
             "the staging file is removed"
         );
+    }
+
+    #[test]
+    fn a_change_that_lands_after_the_check_is_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("note.txt");
+        let temp = dir.path().join(".note.tmp");
+        // The check passed on "old"; another program wrote before the rename.
+        fs::write(&target, "theirs").unwrap();
+        fs::write(&temp, "mine").unwrap();
+        let expected = Overwrite::IfUnchanged(Contents::of(b"old"));
+        let error = replace_expected(&temp, &target, expected).expect_err("their change stays");
+        assert!(matches!(error, DocumentError::ChangedOnDisk { .. }));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+        assert_eq!(fs::read_to_string(&temp).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_pipe_is_not_waited_for() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `name` is a valid NUL-terminated path for the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(open_regular(&pipe).map(|file| file.is_some())));
+        let opened = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the open returns");
+        assert!(!opened.unwrap());
+    }
+
+    #[test]
+    fn a_staging_name_left_behind_is_not_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join(".new.tmp");
+        let target = dir.path().join("new.txt");
+        fs::write(&temp, "mine").unwrap();
+        let staging = identity(&fs::metadata(&temp).unwrap());
+        // The fallback linked the name, then could not remove the staging one.
+        fs::hard_link(&temp, &target).unwrap();
+        let failed = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(settle_new(Err(failed), &target, staging).is_ok());
+        // Somebody else's file under the name is still a failure.
+        fs::remove_file(&target).unwrap();
+        fs::write(&target, "theirs").unwrap();
+        let taken = io::Error::from(io::ErrorKind::AlreadyExists);
+        assert!(settle_new(Err(taken), &target, staging).is_err());
     }
 
     #[test]

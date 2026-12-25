@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
-use document::{find, Document, DocumentError, Overwrite};
+use document::{find, Document, DocumentError, Overwrite, Seen};
 use slopos_ui::accessibility::{text_label, window_tree};
 use slopos_ui::controls::dialog::{Dialog, DialogOutcome};
 use slopos_ui::controls::file_chooser::{ChooserOutcome, FileChooser};
@@ -96,9 +96,9 @@ enum Ask {
     Unsaved(Next),
     /// Buttons: Cancel, Save. The field holds the file name.
     SaveAs(Option<Next>),
-    /// Buttons: Cancel, Replace. Holds the existing file and what to run after
-    /// a successful save.
-    Overwrite(PathBuf, Option<Next>),
+    /// Buttons: Cancel, Replace or Overwrite. Holds the existing file, what to
+    /// run after a successful save, and which file the answer is about.
+    Overwrite(PathBuf, Option<Next>, Overwrite),
     /// Buttons: Cancel, Find Next. The field holds the search text.
     Find,
     /// Button: OK.
@@ -381,7 +381,7 @@ impl TextEditorApp {
                 ),
                 &["Cancel", "Replace"],
             );
-            self.open_dialog(dialog, Ask::Overwrite(path, next));
+            self.open_dialog(dialog, Ask::Overwrite(path, next, Overwrite::Always));
             return;
         }
         // Saving over the document's own file is a plain save. A new name
@@ -395,7 +395,7 @@ impl TextEditorApp {
     }
 
     /// Ask before writing over what another program put in the file.
-    fn ask_about_change(&mut self, path: PathBuf, next: Option<Next>) {
+    fn ask_about_change(&mut self, path: PathBuf, next: Option<Next>, seen: Seen) {
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -411,7 +411,7 @@ impl TextEditorApp {
         );
         dialog.set_default(0);
         self.status = "Not saved".into();
-        self.open_dialog(dialog, Ask::Overwrite(path, next));
+        self.open_dialog(dialog, Ask::Overwrite(path, next, Overwrite::IfSame(seen)));
     }
 
     /// Run `work` on a worker thread. Its result is sent back to the UI thread,
@@ -495,7 +495,9 @@ impl TextEditorApp {
                             self.perform(next, control);
                         }
                     }
-                    Err(DocumentError::ChangedOnDisk) => self.ask_about_change(path, next),
+                    Err(DocumentError::ChangedOnDisk(seen)) => {
+                        self.ask_about_change(path, next, seen)
+                    }
                     Err(error) => self.save_failed(&path, &error),
                 }
             }
@@ -552,11 +554,11 @@ impl TextEditorApp {
                     self.save_as_name(name.trim(), next);
                 }
             }
-            Ask::Overwrite(path, next) => {
+            Ask::Overwrite(path, next, overwrite) => {
                 // Cancel keeps the existing file; the other button writes
                 // over it.
                 if index == 1 {
-                    self.start_save(path, next, Overwrite::Always);
+                    self.start_save(path, next, overwrite);
                 }
             }
             Ask::Find => {
@@ -1110,7 +1112,10 @@ mod tests {
         assert!(app.document.is_modified());
         assert_eq!(app.status, "Not saved");
         let (_, ask) = app.dialog.take().expect("the editor asks");
-        assert_eq!(ask, Ask::Overwrite(path.clone(), None));
+        assert!(matches!(
+            &ask,
+            Ask::Overwrite(asked, None, Overwrite::IfSame(_)) if *asked == path
+        ));
 
         // Overwrite is the second button.
         app.answer(ask, 1, None, &mut control);
@@ -1127,6 +1132,52 @@ mod tests {
         wait_for_work(&mut app, &mut control);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
         assert!(matches!(app.dialog, Some((_, Ask::Overwrite(..)))));
+    }
+
+    #[test]
+    fn overwrite_asks_again_if_the_file_changed_while_it_was_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut control, path) = edited_behind_its_back(&dir);
+        app.event(&press(Key::Character('s'), ctrl()), &mut control);
+        wait_for_work(&mut app, &mut control);
+        let (_, ask) = app.dialog.take().expect("the editor asks");
+        std::fs::write(&path, "a third version\n").unwrap();
+
+        app.answer(ask, 1, None, &mut control);
+        wait_for_work(&mut app, &mut control);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a third version\n");
+        assert!(app.document.is_modified());
+
+        let (_, again) = app.dialog.take().expect("it asks about the new one");
+        app.answer(again, 1, None, &mut control);
+        wait_for_work(&mut app, &mut control);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine one\n");
+    }
+
+    #[test]
+    fn overwrite_does_not_follow_a_link_that_moved_while_it_was_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = temp_file(&dir, "a.txt", "one\n");
+        let second = temp_file(&dir, "b.txt", "keep me\n");
+        let link = dir.path().join("notes.txt");
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        app.start_open(link.clone());
+        wait_for_work(&mut app, &mut control);
+        type_text(&mut app, &mut control, "mine ");
+        std::fs::write(&first, "two\n").unwrap();
+        app.event(&press(Key::Character('s'), ctrl()), &mut control);
+        wait_for_work(&mut app, &mut control);
+        let (_, ask) = app.dialog.take().expect("the editor asks");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&second, &link).unwrap();
+
+        app.answer(ask, 1, None, &mut control);
+        wait_for_work(&mut app, &mut control);
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "keep me\n");
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "two\n");
+        assert!(app.dialog.is_some());
     }
 
     #[test]
@@ -1316,7 +1367,10 @@ mod tests {
         app.save_as_name("other.txt", None);
         assert_eq!(std::fs::read_to_string(&existing).unwrap(), "keep me");
         let (_, ask) = app.dialog.take().expect("the replace question is open");
-        assert_eq!(ask, Ask::Overwrite(existing.clone(), None));
+        assert_eq!(
+            ask,
+            Ask::Overwrite(existing.clone(), None, Overwrite::Always)
+        );
 
         app.answer(ask, 0, None, &mut control);
         assert_eq!(

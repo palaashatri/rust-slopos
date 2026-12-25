@@ -183,22 +183,9 @@ pub fn unique_name(dir: &Path, name: &str) -> String {
 /// Atomically rename `from` to `to`, failing with `EEXIST` instead of
 /// replacing an existing `to`.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
-    let from_c = CString::new(from.as_os_str().as_bytes())?;
-    let to_c = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both strings are valid NUL-terminated paths for the call.
-    let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from_c.as_ptr(),
-            libc::AT_FDCWD,
-            to_c.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if result == 0 {
+    let Err(error) = renameat2(from, to, libc::RENAME_NOREPLACE) else {
         return Ok(());
-    }
-    let error = io::Error::last_os_error();
+    };
     // Some filesystems lack RENAME_NOREPLACE; fall back to a hard link,
     // which also fails when the target exists, for regular files only.
     if error.raw_os_error() == Some(libc::EINVAL) {
@@ -213,6 +200,32 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
         return fs::rename(from, to);
     }
     Err(error)
+}
+
+/// Swap what two existing paths name, in one step. A filesystem that cannot do
+/// that fails with `EINVAL`.
+pub fn rename_exchange(first: &Path, second: &Path) -> io::Result<()> {
+    renameat2(first, second, libc::RENAME_EXCHANGE)
+}
+
+fn renameat2(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+    let from_c = CString::new(from.as_os_str().as_bytes())?;
+    let to_c = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both strings are valid NUL-terminated paths for the call.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            flags,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Rename `path` within its folder. Returns the new path.

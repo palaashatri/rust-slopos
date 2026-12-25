@@ -10,6 +10,7 @@ slopos-ui = { path = "../../crates/slopos-ui" }
 slopos-fileops = { path = "../../crates/slopos-fileops" }
 accesskit = { workspace = true }
 env_logger = { workspace = true }
+libc = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
