@@ -11,8 +11,9 @@ use super::list::{ListOutcome, ListView};
 use crate::event::{AccessibilityRequest, Event, Key, Modifiers};
 use crate::foundation::geometry::Rect;
 use crate::primitives::button_plate::ButtonPlateVariant;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
-use crate::style::style;
+use crate::style::{style, Surface};
 use crate::text::Font;
 use crate::theme::palette;
 
@@ -241,16 +242,27 @@ impl OpenWithChooser {
             colors.scrim,
         )?;
         let bounds = self.bounds;
-        surface.fill_rect(
-            Rect {
-                x: bounds.x + 3,
-                y: bounds.y + 3,
-                ..bounds
-            },
-            colors.bevel_shadow,
-        )?;
-        surface.fill_rect(bounds, colors.surface)?;
-        surface.stroke_rect(bounds, colors.border)?;
+        let metrics = style();
+        if metrics.surface == Surface::Flat {
+            paint_flat_frame(
+                surface,
+                bounds,
+                metrics,
+                colors.border,
+                Some(colors.surface),
+            )?;
+        } else {
+            surface.fill_rect(
+                Rect {
+                    x: bounds.x + 3,
+                    y: bounds.y + 3,
+                    ..bounds
+                },
+                colors.bevel_shadow,
+            )?;
+            surface.fill_rect(bounds, colors.surface)?;
+            surface.stroke_rect(bounds, colors.border)?;
+        }
         surface.draw_text(
             &self.title,
             bounds.x + 12,
