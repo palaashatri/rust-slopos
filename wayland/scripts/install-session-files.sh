@@ -5,7 +5,6 @@
 # into an FHS layout matching SessionPackagingLayout::under_prefix:
 #
 #   $PREFIX/share/wayland-sessions/slopos-i.desktop
-#   $PREFIX/share/xsessions/slopos-i.desktop
 #   $PREFIX/bin/start-slopos-i
 #   $PREFIX/lib/systemd/user/slopos-i.service
 #
@@ -35,7 +34,9 @@ Install SLOPOS-I session files for display-manager greeters.
 
 Artifacts (from repo):
   packaging/slopos-i-wayland.desktop → \$PREFIX/share/wayland-sessions/slopos-i.desktop
-  packaging/slopos-i.desktop         → \$PREFIX/share/xsessions/slopos-i.desktop
+  (packaging/slopos-i.desktop is validated by the verify scripts but NOT
+   installed: it is a Wayland entry and must not replace the X11 session at
+   \$PREFIX/share/xsessions/slopos-i.desktop, which the X11 product owns.)
   scripts/start-slopos-i             → \$PREFIX/bin/start-slopos-i
   packaging/slopos-i.service         → \$PREFIX/lib/systemd/user/slopos-i.service
 
@@ -70,16 +71,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 WAYLAND_SRC="$ROOT/packaging/slopos-i-wayland.desktop"
-XSESSION_SRC="$ROOT/packaging/slopos-i.desktop"
 START_SRC="$ROOT/scripts/start-slopos-i"
 SERVICE_SRC="$ROOT/packaging/slopos-i.service"
 
 WAYLAND_DST="$PREFIX/share/wayland-sessions/slopos-i.desktop"
-XSESSION_DST="$PREFIX/share/xsessions/slopos-i.desktop"
 START_DST="$PREFIX/bin/start-slopos-i"
 SERVICE_DST="$PREFIX/lib/systemd/user/slopos-i.service"
 
-for src in "$WAYLAND_SRC" "$XSESSION_SRC" "$START_SRC" "$SERVICE_SRC"; do
+for src in "$WAYLAND_SRC" "$START_SRC" "$SERVICE_SRC"; do
   if [[ ! -f "$src" ]]; then
     echo "install-session-files: missing source: $src" >&2
     exit 1
@@ -101,7 +100,6 @@ echo "install-session-files: source tree=$ROOT"
 echo "install-session-files: note — packaging only; live greeter login not verified by this script"
 
 run_install 644 "$WAYLAND_SRC" "$WAYLAND_DST"
-run_install 644 "$XSESSION_SRC" "$XSESSION_DST"
 run_install 755 "$START_SRC" "$START_DST"
 run_install 644 "$SERVICE_SRC" "$SERVICE_DST"
 
