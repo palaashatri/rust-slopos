@@ -1652,3 +1652,39 @@ fn file_chooser_frame_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+/// Plate sizes come from the style: Classic keeps the extracted sizes, and a
+/// flat style makes every plate larger than its Classic size.
+#[test]
+fn plate_sizes_follow_the_style() {
+    let _turn = lock();
+    let classic = [
+        (ButtonPlateVariant::Regular, (80, 20)),
+        (ButtonPlateVariant::Default, (88, 28)),
+        (ButtonPlateVariant::Secondary, (80, 16)),
+    ];
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for (variant, (width, height)) in classic {
+            let size = variant.dimensions();
+            if flat {
+                assert!(
+                    size.width > width && size.height > height,
+                    "{} {variant:?} is larger than Classic: {}x{}",
+                    theme.name,
+                    size.width,
+                    size.height
+                );
+            } else {
+                assert_eq!(
+                    (size.width, size.height),
+                    (width, height),
+                    "{} {variant:?} keeps its Classic size",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
