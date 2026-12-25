@@ -1030,3 +1030,74 @@ fn every_qa_script_is_parsed_and_accounted_for() {
     unlisted.sort();
     assert!(unlisted.is_empty(), "{}", unlisted.join("\n"));
 }
+
+// ----- wayland/ safety -------------------------------------------------------
+
+/// Every regular file under `dir`, skipping build output. Binary files are
+/// skipped by the caller (`read_to_string` fails on them).
+fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// True when a line feeds a `curl` or `wget` download straight into a shell,
+/// as in `curl -sL url | bash`, `wget -O- url | sudo sh`, or
+/// `sh -c "$(curl url)"`.
+fn line_pipes_download_into_shell(line: &str) -> bool {
+    let line = line.trim();
+    if !(line.contains("curl") || line.contains("wget")) {
+        return false;
+    }
+    let is_shell = |word: &str| matches!(word, "sh" | "bash" | "zsh" | "dash" | "ksh");
+    let piped = line.split('|').skip(1).any(|segment| {
+        segment
+            .split_whitespace()
+            .find(|word| !matches!(*word, "sudo" | "-E" | "env" | "-s" | "--"))
+            .is_some_and(is_shell)
+    });
+    let substituted = (line.contains("$(curl") || line.contains("$(wget"))
+        && ["sh -c", "bash -c", "zsh -c"]
+            .iter()
+            .any(|flag| line.contains(flag));
+    piped || substituted
+}
+
+#[test]
+fn wayland_tree_never_pipes_downloads_into_a_shell_or_grants_nopasswd_sudo() {
+    let mut files = Vec::new();
+    files_under(&root().join("wayland"), &mut files);
+    let mut offences = Vec::new();
+    for path in files {
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue; // binary asset
+        };
+        let shown = path.strip_prefix(root()).unwrap_or(&path).display();
+        for (number, line) in text.lines().enumerate() {
+            if line.contains("NOPASSWD") {
+                offences.push(format!("{shown}:{} grants passwordless sudo", number + 1));
+            }
+            if line_pipes_download_into_shell(line) {
+                offences.push(format!(
+                    "{shown}:{} pipes a download into a shell",
+                    number + 1
+                ));
+            }
+        }
+    }
+    assert!(offences.is_empty(), "{}", offences.join("\n"));
+}
