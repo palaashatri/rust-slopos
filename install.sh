@@ -8,6 +8,7 @@ export CARGO_TARGET_DIR
 
 PREFIX="${PREFIX:-/usr/local}"
 SYSCONFDIR="${SYSCONFDIR:-/etc}"
+SYSCONFDIR_GIVEN=0
 XSESSION_DIR="${XSESSION_DIR:-/usr/share/xsessions}"
 NO_DEPS=0
 NO_BUILD=0
@@ -17,7 +18,7 @@ DISTRO="auto"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) PREFIX="$2"; shift 2 ;;
-    --sysconfdir) SYSCONFDIR="$2"; shift 2 ;;
+    --sysconfdir) SYSCONFDIR="$2"; SYSCONFDIR_GIVEN=1; shift 2 ;;
     --no-deps) NO_DEPS=1; shift ;;
     --no-build) NO_BUILD=1; shift ;;
     --with-greeter) WITH_GREETER=1; shift ;;
@@ -75,7 +76,11 @@ done
 
 # Refuse before anything is installed or changed.
 if [[ $WITH_GREETER -eq 1 ]]; then
-  SYSCONFDIR="$SYSCONFDIR" bash scripts/setup-greeter.sh check
+  if [[ $SYSCONFDIR_GIVEN -eq 1 && "$SYSCONFDIR" != /etc ]]; then
+    echo "ERROR: greetd reads only /etc/greetd, so --with-greeter cannot be used with --sysconfdir $SYSCONFDIR" >&2
+    exit 2
+  fi
+  SYSCONFDIR="$SYSCONFDIR" bash scripts/setup-greeter.sh check "$PREFIX"
 fi
 
 mkdir -p "$CARGO_TARGET_DIR"
@@ -106,7 +111,7 @@ fi
 
 # Here, not after the build: a release without tuigreet should fail early.
 if [[ $WITH_GREETER -eq 1 ]]; then
-  bash scripts/setup-greeter.sh packages "$DISTRO"
+  bash scripts/setup-greeter.sh available "$DISTRO"
 fi
 
 if [[ $NO_BUILD -eq 0 ]]; then
@@ -238,7 +243,9 @@ cp -a packaging/browser/firefox "$PREFIX/share/slopos-i/browser/firefox"
 install -Dm644 assets/slopos-logo.png "$PREFIX/share/slopos-i/slopos-logo.png"
 install -Dm644 assets/icons/notification.png "$PREFIX/share/slopos-i/icons/notification.png"
 
+# Last: installing greetd can already make it the display manager.
 if [[ $WITH_GREETER -eq 1 ]]; then
+  bash scripts/setup-greeter.sh packages "$DISTRO"
   SYSCONFDIR="$SYSCONFDIR" bash scripts/setup-greeter.sh configure "$DISTRO" "$PREFIX"
 fi
 

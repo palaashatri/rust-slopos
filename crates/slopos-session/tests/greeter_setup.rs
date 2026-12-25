@@ -25,7 +25,7 @@ impl Machine {
             fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
         let machine = Machine { dir };
-        for name in ["apt-get", "pacman", "systemctl"] {
+        for name in ["apt-get", "apt-cache", "pacman", "systemctl"] {
             machine.stub(name, 0);
         }
         machine
@@ -239,4 +239,119 @@ fn a_prefix_that_would_split_the_command_is_refused() {
     let output = machine.greeter(&["configure", "ubuntu", "/opt/my slopos"]);
     assert!(!output.status.success());
     assert!(!machine.path("etc/greetd/config.toml").exists());
+}
+
+#[test]
+fn an_install_that_fails_leaves_the_greeter_uninstalled() {
+    // Debian's greetd package enables itself as the display manager, so it
+    // must not be installed while a later step can still fail.
+    let machine = Machine::new();
+    let output = machine.run(
+        "install.sh",
+        &["--with-greeter", "--no-build", "--distro", "ubuntu"],
+    );
+    assert!(!output.status.success(), "there are no built binaries");
+    assert!(
+        !machine.calls().contains("greetd tuigreet xinit"),
+        "{}",
+        machine.calls()
+    );
+}
+
+#[test]
+fn a_release_without_tuigreet_fails_before_anything_is_built() {
+    let machine = Machine::new();
+    machine.stub("apt-cache", 100);
+    let output = machine.run(
+        "install.sh",
+        &["--with-greeter", "--no-build", "--distro", "ubuntu"],
+    );
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("tuigreet"), "{}", stderr(&output));
+    assert!(!machine.path("prefix/bin").exists());
+}
+
+#[test]
+fn a_greeter_config_that_greetd_would_not_read_is_refused() {
+    let machine = Machine::new();
+    let elsewhere = machine.path("other-etc").display().to_string();
+    let output = machine.run(
+        "install.sh",
+        &[
+            "--with-greeter",
+            "--no-build",
+            "--distro",
+            "ubuntu",
+            "--sysconfdir",
+            &elsewhere,
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("--sysconfdir"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(machine.calls(), "");
+}
+
+#[test]
+fn the_user_and_terminal_come_from_their_own_sections_as_written() {
+    for vt in ["\"next\"", "\"current\"", "7"] {
+        let machine = Machine::new();
+        fs::write(
+            machine.path("etc/greetd/config.toml"),
+            format!(
+                "[initial_session]\ncommand = \"sway\"\nuser = \"alice\"\nvt = 2\n\n\
+                 [terminal]\nvt = {vt} # comment\n\n\
+                 [default_session]\nuser = \"svc.greeter\"\n"
+            ),
+        )
+        .unwrap();
+
+        let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let config = machine.config();
+        assert!(
+            config.contains(&format!("[terminal]\nvt = {vt}\n")),
+            "{config}"
+        );
+        assert!(config.contains("user = \"svc.greeter\""), "{config}");
+        assert!(!config.contains("alice"), "{config}");
+    }
+}
+
+#[test]
+fn a_config_that_no_backup_holds_is_kept_too() {
+    // A first backup cut short, or an older one: the file about to be
+    // replaced still has to survive.
+    let machine = Machine::new();
+    fs::write(machine.path("etc/greetd/config.toml"), PACKAGED).unwrap();
+    fs::write(machine.path("etc/greetd/config.toml.before-slopos"), "").unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos.1")).unwrap(),
+        PACKAGED
+    );
+}
+
+#[test]
+fn another_runs_staging_file_is_left_alone() {
+    let machine = Machine::new();
+    fs::write(machine.path("etc/greetd/config.toml.new"), "theirs").unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.new")).unwrap(),
+        "theirs"
+    );
+    assert!(machine.config().contains("startx"));
+    let mode = fs::metadata(machine.path("etc/greetd/config.toml"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o644, "greetd's user must be able to read it");
 }

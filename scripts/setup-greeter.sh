@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The greetd greeter for install.sh --with-greeter.
 #
-#   setup-greeter.sh check                      refuse beside another display manager
+#   setup-greeter.sh check [PREFIX]             refuse what cannot end in a working login
+#   setup-greeter.sh available arch|ubuntu      the release packages tuigreet
 #   setup-greeter.sh packages arch|ubuntu       install greetd, tuigreet and startx
 #   setup-greeter.sh configure arch|ubuntu PREFIX
 #                                               keep the old config, write ours, enable
@@ -20,6 +21,9 @@ fail() {
 # Two display managers fight over the screen, and enabling greetd would replace
 # the login the user has. That is theirs to decide.
 check() {
+  local prefix="${1:-}"
+  [[ -z "$prefix" || "$prefix" =~ ^/[A-Za-z0-9._/+-]*$ ]] ||
+    fail "the greeter cannot start a session from a prefix with spaces or quotes: $prefix"
   local link="$SYSTEMD_ETC/display-manager.service" unit
   [[ -L "$link" ]] || return 0
   unit="$(basename "$(readlink "$link")")"
@@ -27,6 +31,17 @@ check() {
   fail "$unit is this machine's display manager, so --with-greeter would break its login.
 SLOPOS-I appears in its session list without a greeter: rerun without --with-greeter.
 To switch anyway, run 'systemctl disable $unit' first."
+}
+
+# Asked before the build, without installing: Debian's greetd enables itself as
+# the display manager, so it is only installed once nothing else can fail.
+available() {
+  case "$1" in
+    arch) pacman -Si greetd-tuigreet >/dev/null 2>&1 ;;
+    ubuntu) apt-cache show tuigreet >/dev/null 2>&1 ;;
+    *) fail "unknown distribution: $1" ;;
+  esac || fail "this release does not package tuigreet (some Ubuntu and Debian releases
+do not). Rerun without --with-greeter."
 }
 
 packages() {
@@ -44,54 +59,80 @@ the login setup is unchanged. Rerun without --with-greeter."
   esac
 }
 
-# The value of `key` in the config the greetd package installed.
+# The value of `key` in the `[section]` of a config, as written there: a string
+# keeps its quotes, so that it stays a string.
 packaged_value() {
-  local key="$1" file="$2"
+  local section="$1" key="$2" file="$3"
   [[ -r "$file" ]] || return 0
-  sed -n -E "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*\"?([A-Za-z0-9_-]+)\"?.*/\1/p" "$file" |
-    head -n 1
+  awk -v section="[$section]" -v key="$key" '
+    /^[[:space:]]*\[/ { name = $0; sub(/#.*/, "", name); gsub(/[[:space:]]/, "", name); next }
+    name == section && $0 ~ ("^[[:space:]]*" key "[[:space:]]*=") {
+      sub(/^[^=]*=[[:space:]]*/, "")
+      if (match($0, /^"[^"]*"/) || match($0, /^\047[^\047]*\047/) || match($0, /^[0-9]+/))
+        print substr($0, 1, RLENGTH)
+      exit
+    }' "$file"
+}
+
+# Copies `file` to the first free .before-slopos name, unless one of them
+# already holds these bytes. A copy cut short never takes such a name.
+keep() {
+  local file="$1" copy="$1.before-slopos" n=0 tmp
+  while [[ -e "$copy" ]]; do
+    cmp -s "$file" "$copy" && return 0
+    n=$((n + 1))
+    copy="$file.before-slopos.$n"
+  done
+  tmp="$(mktemp "$file.XXXXXX")"
+  cp -p "$file" "$tmp" || { rm -f "$tmp"; fail "could not back up $file"; }
+  mv "$tmp" "$copy"
+  echo "The previous greeter configuration is in $copy"
 }
 
 configure() {
   local distro="$1" prefix="$2"
-  local config="$SYSCONFDIR/greetd/config.toml" vt user
-  check
-  [[ "$prefix" =~ ^/[A-Za-z0-9._/+-]*$ ]] ||
-    fail "the greeter cannot start a session from a prefix with spaces or quotes: $prefix"
+  local config="$SYSCONFDIR/greetd/config.toml" vt user tmp
+  check "$prefix"
 
   # The terminal and user must match the packaged service and account.
-  vt="$(packaged_value vt "$config")"
-  user="$(packaged_value user "$config")"
+  vt="$(packaged_value terminal vt "$config")"
+  user="$(packaged_value default_session user "$config")"
   case "$distro" in
-    arch) vt="${vt:-1}"; user="${user:-greeter}" ;;
-    ubuntu) vt="${vt:-7}"; user="${user:-_greetd}" ;;
+    arch) vt="${vt:-1}"; user="${user:-\"greeter\"}" ;;
+    ubuntu) vt="${vt:-7}"; user="${user:-\"_greetd\"}" ;;
     *) fail "unknown distribution: $distro" ;;
   esac
 
   mkdir -p "$SYSCONFDIR/greetd"
-  if [[ -e "$config" && ! -e "$config.before-slopos" ]]; then
-    cp -p "$config" "$config.before-slopos"
-    echo "The previous greeter configuration is in $config.before-slopos"
+  # Written under a name of its own and renamed over the old file, so that an
+  # interrupted or concurrent run cannot leave greetd half a configuration.
+  tmp="$(mktemp "$config.XXXXXX")"
+  trap "rm -f '$tmp'" EXIT
+  if [[ -e "$config" ]]; then
+    cp -p "$config" "$tmp"
+  else
+    chmod 644 "$tmp"
   fi
   # tuigreet runs on a text console, so startx brings up the X server.
-  # Written beside the old file and renamed over it, so that an interrupted
-  # run cannot leave greetd half a configuration.
-  [[ ! -e "$config" ]] || cp -p "$config" "$config.new"
-  cat >"$config.new" <<EOF
+  cat >"$tmp" <<EOF
 [terminal]
 vt = $vt
 
 [default_session]
 command = "tuigreet --time --cmd 'startx $prefix/bin/start-slopos-i'"
-user = "$user"
+user = $user
 EOF
-  mv -f "$config.new" "$config"
+  if [[ -e "$config" ]] && ! cmp -s "$config" "$tmp"; then
+    keep "$config"
+  fi
+  mv -f "$tmp" "$config"
   systemctl enable greetd
 }
 
 case "${1:-}" in
-  check) check ;;
+  check) check "${2:-}" ;;
+  available) available "${2:?distribution}" ;;
   packages) packages "${2:?distribution}" ;;
   configure) configure "${2:?distribution}" "${3:?prefix}" ;;
-  *) fail "usage: setup-greeter.sh check|packages|configure" ;;
+  *) fail "usage: setup-greeter.sh check|available|packages|configure" ;;
 esac
