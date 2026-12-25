@@ -17,7 +17,7 @@
 //!   geometry: rounded corners are the spans from [`rounded_spans`], and
 //!   outlines are the four edges from [`stroke_edge_rects`]. Each quad is
 //!   drawn as a solid premultiplied colour.
-//! - `SmoothRoundedRect` and `Shadow` (the Modern style) are not implemented
+//! - `SmoothRoundedRect`, `SmoothRoundedRing` and `Shadow` (the Modern style) are not implemented
 //!   here and fail with [`ListError::Unsupported`], so the frame falls back to
 //!   the CPU reference. They need anti-aliased coverage, which the Phase-A
 //!   quads do not have.
@@ -377,6 +377,9 @@ impl Recorder {
             }
             DrawCommand::SmoothRoundedRect { .. } => {
                 return Err(ListError::Unsupported("SmoothRoundedRect"));
+            }
+            DrawCommand::SmoothRoundedRing { .. } => {
+                return Err(ListError::Unsupported("SmoothRoundedRing"));
             }
             DrawCommand::Shadow { .. } => return Err(ListError::Unsupported("Shadow")),
             DrawCommand::StrokeRect { rect, color } => {
