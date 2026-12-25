@@ -9,7 +9,8 @@
 # action, and starts a system bus and polkitd if none is running.
 # Where systemd runs, the checks happen inside a real login session, so the
 # agent registers for that session as it does on a desktop. Without systemd
-# (a container) there is no session, and it registers for its own process.
+# (a container) there is no session, it registers for its own process, and a
+# run that passes exits 3: partial, not a pass.
 set -u
 [ "$#" -eq 1 ] || { echo "usage: polkit-runtime.sh TEST_BINARY" >&2; exit 2; }
 BIN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
@@ -87,6 +88,7 @@ if [ -d /run/systemd/system ]; then
     "$WORK/polkit_live" --ignored --test-threads=1 --nocapture
 else
   echo "polkit-runtime: no systemd here; login session registration is NOT_RUN"
+  PARTIAL=1
   setpriv --reuid="$(id -u "$QA_USER")" --regid="$(id -g "$QA_USER")" --init-groups env \
     HOME="/home/$QA_USER" LANG=C.UTF-8 SLOPOS_QA_PASSWORD="$QA_PASSWORD" \
     "$WORK/polkit_live" --ignored --test-threads=1 --nocapture
@@ -95,5 +97,10 @@ status=$?
 if [ "$status" -ne 0 ]; then
   echo "--- polkitd"
   cat "$WORK/polkitd.log" 2>/dev/null || journalctl -u polkit -n 40 --no-pager
+fi
+# A run that skipped the login session is not a pass.
+if [ "$status" -eq 0 ] && [ -n "${PARTIAL:-}" ]; then
+  echo "polkit-runtime: PARTIAL (own-process checks passed, login session NOT_RUN)"
+  exit 3
 fi
 exit "$status"

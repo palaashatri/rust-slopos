@@ -89,6 +89,9 @@ pub struct PromptRequest {
     pub username: String,
     /// True when polkit retried after the helper rejected the last password.
     pub wrong_password: bool,
+    /// Cancelled once polkit withdraws the request. A UI that had the prompt
+    /// waiting must not open it then.
+    pub withdrawn: Arc<CancelToken>,
     /// Answer exactly once. Dropping it counts as cancelled.
     pub reply: oneshot::Sender<PromptReply>,
 }
@@ -221,7 +224,7 @@ fn current_uid() -> u32 {
 
 struct ActiveRequest {
     request: Mutex<AuthRequest>,
-    cancel: CancelToken,
+    cancel: Arc<CancelToken>,
 }
 
 /// State shared by the D-Bus object and the request threads.
@@ -270,7 +273,7 @@ fn begin(
         .map_err(|error| Refusal::Failed(error.to_string()))?;
     let active = Arc::new(ActiveRequest {
         request: Mutex::new(request),
-        cancel: CancelToken::default(),
+        cancel: Arc::default(),
     });
     lock(&shared.active).insert(cookie.clone(), Arc::clone(&active));
     let worker = Arc::clone(shared);
@@ -379,6 +382,7 @@ impl Conversation for UiConversation<'_> {
             message: self.message.clone(),
             username: self.username.to_owned(),
             wrong_password,
+            withdrawn: Arc::clone(&self.active.cancel),
             reply,
         }));
         if !sent {
@@ -866,6 +870,7 @@ mod bus_tests {
 
         // The call is still open, and the cancel has to get through anyway.
         harness.cancel("cookie-cancel").await;
+        assert!(request.withdrawn.is_cancelled());
         match harness.next_command() {
             UiCommand::Cancel { cookie } => assert_eq!(cookie, "cookie-cancel"),
             other => panic!("expected a cancel, got {other:?}"),
