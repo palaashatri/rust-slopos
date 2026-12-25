@@ -600,3 +600,71 @@ fn list_frame_follows_the_style() {
         |colors| colors.bevel_shadow,
     );
 }
+
+fn sample_table(bounds: Rect) -> slopos_ui::controls::table::TableView {
+    use slopos_ui::controls::table::{TableColumn, TableView};
+    let mut table = TableView::new(1, "Processes", 18);
+    table.set_bounds(bounds);
+    table.set_columns(vec![
+        TableColumn {
+            title: "Name".into(),
+            width: 60,
+        },
+        TableColumn {
+            title: "Size".into(),
+            width: 40,
+        },
+    ]);
+    table.set_rows(vec![
+        vec!["alpha".into(), "12".into()],
+        vec!["beta".into(), "7".into()],
+    ]);
+    table
+}
+
+#[test]
+fn table_classic_output_is_unchanged() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    let hashes = golden_hashes(120, 80, |surface, _| {
+        let table = sample_table(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 60,
+        });
+        table.paint(surface, &font).unwrap();
+    });
+    assert_eq!(hashes, TABLE_GOLDEN, "Classic table output changed");
+}
+const TABLE_GOLDEN: &[u64] = &[
+    10912440223788871264,
+    11446786924342614175,
+    13142421192331057870,
+    12020732038189607881,
+    2444538109408595426,
+    11569076662543248060,
+    16240266398056288950,
+    17128256823207856503,
+];
+
+#[test]
+fn table_frame_follows_the_style() {
+    // The header is the frame: with no body, nothing is painted below it.
+    let font = Font::system(12.0);
+    assert_frame_follows_style(
+        120,
+        80,
+        (10, 10, 100, 20),
+        |surface, _| {
+            let table = sample_table(Rect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 20,
+            });
+            table.paint(surface, &font).unwrap();
+        },
+        |colors| colors.bevel_shadow,
+    );
+}
