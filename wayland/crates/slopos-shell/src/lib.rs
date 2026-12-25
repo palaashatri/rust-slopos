@@ -98,7 +98,7 @@ pub use foreign_toplevel::{
 };
 pub use foreign_toplevel_client::{
     apply_foreign_toplevel_list_event, apply_foreign_toplevel_list_events,
-    try_sync_foreign_toplevels, ForeignToplevelListEvent,
+    ForeignToplevelListEvent, ForeignToplevelWatcher,
 };
 pub use i18n::{
     format_message, is_rtl_language, text_direction_for_locale, tr, LocaleId, LocalePrefs,
@@ -459,12 +459,7 @@ impl SloposI {
         }
         #[cfg(not(target_os = "linux"))]
         tracing::debug!("layer-shell chrome unavailable on this host");
-        if let Some(n) =
-            foreign_toplevel_client::try_sync_foreign_toplevels(&mut desktop.foreign_toplevels)
-        {
-            tracing::info!(toplevels = n, "shell synced foreign-toplevel-list");
-            desktop.foreign_toplevel_synced = true;
-        }
+        desktop.foreign_watch = ForeignToplevelWatcher::start();
     }
 
     pub fn run(&self) -> Result<()> {
@@ -557,6 +552,8 @@ struct ShellDesktop {
     layer_shell_bound: bool,
     /// True after a successful `ext_foreign_toplevel_list_v1` sync.
     foreign_toplevel_synced: bool,
+    /// Background `ext_foreign_toplevel_list_v1` watcher; `None` without a compositor.
+    foreign_watch: Option<ForeignToplevelWatcher>,
     /// Keyboard-only chrome focus region (Tab cycle).
     chrome_focus: ChromeFocusTarget,
     /// Monotonic instant of last user input (for idle auto-lock).
@@ -852,6 +849,7 @@ impl ShellDesktop {
             foreign_toplevels: ForeignToplevelRegistry::new(),
             layer_shell_bound: false,
             foreign_toplevel_synced: false,
+            foreign_watch: None,
             chrome_focus: ChromeFocusTarget::MenuBar,
             last_input_at: std::time::Instant::now(),
             // settings.conf flat keys (idle_lock_secs, …) when present; else defaults.
@@ -893,12 +891,43 @@ impl ShellDesktop {
 
     /// Refresh foreign-toplevel list from the compositor before showing Force Quit.
     fn refresh_foreign_toplevels_from_compositor(&mut self) {
-        if let Some(n) =
-            foreign_toplevel_client::try_sync_foreign_toplevels(&mut self.foreign_toplevels)
-        {
-            self.foreign_toplevel_synced = true;
-            tracing::debug!(toplevels = n, "Force Quit: foreign-toplevel-list refreshed");
+        if self.drain_foreign_toplevel_events() {
             self.apply_foreign_rule_workspaces_to_shell_windows();
+        }
+    }
+
+    /// Apply the list events the watcher has queued since the last drain.
+    /// Returns `true` when the registry changed. Never touches the compositor.
+    fn drain_foreign_toplevel_events(&mut self) -> bool {
+        let Some(watch) = self.foreign_watch.as_ref() else {
+            return false;
+        };
+        let events = watch.take_events();
+        if events.is_empty() {
+            return false;
+        }
+        foreign_toplevel_client::apply_foreign_toplevel_list_events(
+            &mut self.foreign_toplevels,
+            &events,
+        );
+        self.foreign_toplevel_synced = true;
+        tracing::debug!(
+            events = events.len(),
+            toplevels = self.foreign_toplevels.len(),
+            "foreign-toplevel list changed"
+        );
+        true
+    }
+
+    /// Descriptor the layer-shell loop polls to learn that the foreign list changed.
+    pub(crate) fn foreign_toplevel_wake_fd(&self) -> Option<i32> {
+        self.foreign_watch.as_ref().map(|watch| watch.wake_fd())
+    }
+
+    /// Empty the wake socket after the loop has seen it readable.
+    pub(crate) fn acknowledge_foreign_toplevel_wake(&self) {
+        if let Some(watch) = self.foreign_watch.as_ref() {
+            watch.acknowledge_wake();
         }
     }
 
@@ -1787,7 +1816,7 @@ impl ShellDesktop {
     /// window. The compositor focus record is authoritative; list order is only
     /// a compatibility fallback for direct/non-SLOPOS compositors.
     fn maybe_sync_foreign_app_menu(&mut self) {
-        foreign_toplevel_client::try_sync_foreign_toplevels(&mut self.foreign_toplevels);
+        self.drain_foreign_toplevel_events();
 
         if let Some(active) = Self::compositor_active_app_id() {
             match active {
