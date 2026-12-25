@@ -12,8 +12,9 @@ use super::text_field::{TextField, TextFieldOutcome};
 use crate::event::{AccessibilityRequest, Event, Key};
 use crate::foundation::geometry::Rect;
 use crate::primitives::button_plate::ButtonPlateVariant;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
-use crate::style::style;
+use crate::style::{style, Surface};
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
@@ -318,25 +319,36 @@ impl Dialog {
             surface.fill_rect(window, colors.scrim)?;
         }
         let bounds = self.bounds;
-        surface.fill_rect(
-            Rect {
-                x: bounds.x + 3,
-                y: bounds.y + 3,
-                ..bounds
-            },
-            colors.bevel_shadow,
-        )?;
-        surface.fill_rect(bounds, colors.surface)?;
-        surface.stroke_rect(bounds, colors.border)?;
-        surface.stroke_rect(
-            Rect {
-                x: bounds.x + 3,
-                y: bounds.y + 3,
-                width: bounds.width.saturating_sub(6),
-                height: bounds.height.saturating_sub(6),
-            },
-            colors.bevel_shadow,
-        )?;
+        let metrics = style();
+        if metrics.surface == Surface::Flat {
+            paint_flat_frame(
+                surface,
+                bounds,
+                metrics,
+                colors.border,
+                Some(colors.surface),
+            )?;
+        } else {
+            surface.fill_rect(
+                Rect {
+                    x: bounds.x + 3,
+                    y: bounds.y + 3,
+                    ..bounds
+                },
+                colors.bevel_shadow,
+            )?;
+            surface.fill_rect(bounds, colors.surface)?;
+            surface.stroke_rect(bounds, colors.border)?;
+            surface.stroke_rect(
+                Rect {
+                    x: bounds.x + 3,
+                    y: bounds.y + 3,
+                    width: bounds.width.saturating_sub(6),
+                    height: bounds.height.saturating_sub(6),
+                },
+                colors.bevel_shadow,
+            )?;
+        }
         let line_height = measure("Ag", &self.font).height as i32;
         let x = bounds.x + style().dialog_margin;
         let mut y = bounds.y + style().dialog_margin;
