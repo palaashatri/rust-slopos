@@ -9,8 +9,8 @@
 //!
 //! The service can be replaced while a video plays (the lock watcher restarts
 //! on its own). Its cookies belong to the instance that issued them, so when
-//! the owner of the name changes the cookie is forgotten and, while playback
-//! still wants the hold, asked again of the new owner. The same happens when
+//! that instance leaves, the cookie is forgotten and, while playback still
+//! wants the hold, asked again of the new owner. The same happens when
 //! playback starts before any service is on the bus.
 
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,8 +24,9 @@ const PATH: &str = "/org/freedesktop/ScreenSaver";
 enum Event {
     /// Whether playback wants the idle lock held off.
     Wanted(bool),
-    /// The owner of the screen saver name changed: earlier cookies are void.
-    OwnerChanged,
+    /// The owner of the screen saver name changed. Carries the owner that
+    /// left, if any: its cookies are void.
+    OwnerChanged(Option<String>),
 }
 
 pub struct IdleInhibitor {
@@ -88,7 +89,13 @@ fn watch_owner(connection: &Connection, notify: Sender<Event>) -> zbus::Result<(
                 let Ok(args) = change.args() else {
                     continue;
                 };
-                if args.name().as_str() == NAME && notify.send(Event::OwnerChanged).is_err() {
+                if args.name().as_str() == NAME
+                    && notify
+                        .send(Event::OwnerChanged(
+                            args.old_owner().as_ref().map(ToString::to_string),
+                        ))
+                        .is_err()
+                {
                     break;
                 }
             }
@@ -97,8 +104,14 @@ fn watch_owner(connection: &Connection, notify: Sender<Event>) -> zbus::Result<(
         .map_err(zbus::Error::from)
 }
 
-fn inhibit(connection: &Connection) -> Option<u32> {
-    connection
+/// A hold, and the unique name of the instance that issued its cookie.
+struct Hold {
+    cookie: u32,
+    owner: String,
+}
+
+fn inhibit(connection: &Connection) -> Option<Hold> {
+    let reply = connection
         .call_method(
             Some(NAME),
             PATH,
@@ -106,26 +119,30 @@ fn inhibit(connection: &Connection) -> Option<u32> {
             "Inhibit",
             &("SLOPOS Media", "Playing a video"),
         )
-        .ok()?
-        .body()
-        .deserialize()
-        .ok()
+        .ok()?;
+    Some(Hold {
+        cookie: reply.body().deserialize().ok()?,
+        owner: reply.header().sender()?.to_string(),
+    })
 }
 
 fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) {
     let mut session: Option<Connection> = None;
     let mut wanted = false;
-    let mut cookie: Option<u32> = None;
+    let mut hold: Option<Hold> = None;
     for event in events {
         match event {
             Event::Wanted(now) => wanted = now,
-            // The cookie was issued by the instance that has just gone or
-            // been replaced. Forget it rather than release it: a release
-            // would go to whichever instance answers the name now.
-            Event::OwnerChanged => cookie = None,
+            // Forget a cookie whose issuer has left. A cookie from the
+            // replacement, taken before this notice was handled, is kept.
+            Event::OwnerChanged(departed) => {
+                if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
+                    hold = None;
+                }
+            }
         }
         if wanted {
-            if cookie.is_none() {
+            if hold.is_none() {
                 if session.is_none() {
                     session = connect(address).ok();
                     if let Some(connection) = &session {
@@ -136,10 +153,17 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 }
                 // No screen saver to ask: there is nothing that would lock.
                 // Asked again when the owner of the name changes.
-                cookie = session.as_ref().and_then(inhibit);
+                hold = session.as_ref().and_then(inhibit);
             }
-        } else if let (Some(held), Some(connection)) = (cookie.take(), session.as_ref()) {
-            let _ = connection.call_method(Some(NAME), PATH, Some(NAME), "UnInhibit", &held);
+        } else if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
+            // To the issuer, never to whoever owns the name by now.
+            let _ = connection.call_method(
+                Some(held.owner.as_str()),
+                PATH,
+                Some(NAME),
+                "UnInhibit",
+                &held.cookie,
+            );
         }
     }
 }
@@ -243,6 +267,26 @@ mod tests {
             "UnInhibit 7",
             "released from the replacement, which issued the cookie"
         );
+    }
+
+    #[test]
+    fn a_late_notice_of_an_earlier_change_keeps_the_hold_already_taken() {
+        // The replacement can answer before the notice that the old owner
+        // left is handled. Its cookie must not be dropped and asked twice.
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let _service = screen_saver(&bus.1, calls);
+        let next = || received.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert!(next().starts_with("Inhibit"));
+        inhibitor
+            .changes
+            .send(Event::OwnerChanged(Some(":1.999999".into())))
+            .unwrap();
+        inhibitor.set(false);
+        assert_eq!(next(), "UnInhibit 7", "one hold, and it is released");
     }
 
     #[test]
