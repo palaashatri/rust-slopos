@@ -888,3 +888,80 @@ fn tab_bar_tabs_follow_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+fn sample_menu() -> slopos_ui::controls::menu::Menu {
+    use slopos_ui::controls::menu::{Menu, MenuItem};
+    let mut menu = Menu::new(
+        1,
+        vec![
+            MenuItem::new("New"),
+            MenuItem::new("Open"),
+            MenuItem::new("Close"),
+        ],
+    );
+    menu.open_at(10, 10, (240, 160));
+    menu
+}
+
+#[test]
+fn menu_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(240, 160, |surface, _| {
+        let mut menu = sample_menu();
+        menu.highlight(Some(1));
+        menu.paint(surface).unwrap();
+    });
+    assert_eq!(hashes, MENU_GOLDEN, "Classic menu output changed");
+}
+const MENU_GOLDEN: &[u64] = &[
+    17378906935469066835,
+    9728131999934438224,
+    4019333156237195665,
+    13433408475856633780,
+    13191726685617072130,
+    2655211992512613061,
+    13454393854107460697,
+    5584487651025935412,
+];
+
+/// A drop-down menu's Classic frame is a square border with a hard offset
+/// shadow; a flat style draws the rounded frame and its soft shadow instead.
+/// Checks the top-left corner of the menu body.
+#[test]
+fn menu_frame_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(240, 160, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let menu = sample_menu();
+            let bounds = menu.bounds();
+            menu.paint(&surface).unwrap();
+            let corner = surface
+                .pixel((bounds.x as u32) * factor, (bounds.y as u32) * factor)
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} menu corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} menu corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
