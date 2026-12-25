@@ -12,8 +12,8 @@
 //! does not blink: a steady caret needs no timer, which keeps idle windows at
 //! zero wakeups and respects reduced motion.
 
-use crate::primitives::surface::paint_flat_frame;
-use crate::style::{style, Surface};
+use crate::primitives::surface::paint_field_frame;
+use crate::style::style;
 use zeroize::Zeroize;
 
 use crate::event::{Event, Key, Modifiers, PointerButton};
@@ -670,27 +670,7 @@ impl TextField {
     pub fn paint(&mut self, surface: &RasterSurface) -> Result<(), RenderError> {
         let colors = palette();
         let bounds = self.bounds;
-        let style = style();
-        let outline = if self.enabled {
-            colors.bevel_shadow
-        } else {
-            colors.ink_disabled
-        };
-        if style.surface == Surface::Flat {
-            let outline = if self.focused && self.enabled {
-                colors.focus
-            } else {
-                outline
-            };
-            paint_flat_frame(surface, bounds, style, outline, Some(colors.content))?;
-        } else {
-            surface.fill_rect(bounds, colors.content)?;
-            surface.stroke_rect(bounds, outline)?;
-            if self.focused && self.enabled {
-                // Classic keyboard focus: a second, darker inner border.
-                surface.stroke_rect(inset(bounds, 1), colors.focus)?;
-            }
-        }
+        paint_field_frame(surface, bounds, self.enabled, self.focused, colors.content)?;
         let shaped = self.shaped();
         self.scroll_to_caret(&shaped.stops, shaped.caret);
         let line_height = measure("Ag", &self.font).height as i32;

@@ -18,6 +18,7 @@ use crate::event::{Event, Key, Modifiers, PointerButton};
 use crate::foundation::geometry::Rect;
 use crate::input_method::{InputMethodEvent, InputMethodStatus};
 use crate::platform::Control;
+use crate::primitives::surface::paint_field_frame;
 use crate::render::{RasterSurface, RenderError};
 use crate::style::style;
 use crate::text::{caret_stops, hit_test, measure, Font};
@@ -697,19 +698,7 @@ impl TextArea {
         self.sync(text);
         let colors = palette();
         let bounds = self.bounds;
-        surface.fill_rect(bounds, colors.content)?;
-        surface.stroke_rect(
-            bounds,
-            if self.enabled {
-                colors.bevel_shadow
-            } else {
-                colors.ink_disabled
-            },
-        )?;
-        if self.focused && self.enabled {
-            // Classic keyboard focus: a second, darker inner border.
-            surface.stroke_rect(inset(bounds, 1), colors.focus)?;
-        }
+        paint_field_frame(surface, bounds, self.enabled, self.focused, colors.content)?;
         let area = self.text_rect();
         let lh = self.line_height();
         let (caret_line, caret_x) = self.caret_position_cached(text);

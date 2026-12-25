@@ -46,3 +46,43 @@ pub fn paint_flat_frame(
     }
     Ok(())
 }
+
+/// The frame of an editable field (text field, text area): the content fill,
+/// the outline (disabled or enabled), and the focus treatment. Classic draws
+/// the square bevel and the inner focus border; a flat style draws the shared
+/// rounded frame, with the focus colour as its outline.
+pub fn paint_field_frame(
+    surface: &RasterSurface,
+    bounds: Rect,
+    enabled: bool,
+    focused: bool,
+    fill: Color,
+) -> Result<(), RenderError> {
+    let colors = crate::theme::palette();
+    let style = crate::style::style();
+    let outline = if enabled {
+        colors.bevel_shadow
+    } else {
+        colors.ink_disabled
+    };
+    let focused = focused && enabled;
+    if style.surface == crate::style::Surface::Flat {
+        let outline = if focused { colors.focus } else { outline };
+        return paint_flat_frame(surface, bounds, style, outline, Some(fill));
+    }
+    surface.fill_rect(bounds, fill)?;
+    surface.stroke_rect(bounds, outline)?;
+    if focused {
+        // Classic keyboard focus: a second, darker inner border.
+        surface.stroke_rect(
+            Rect {
+                x: bounds.x + 1,
+                y: bounds.y + 1,
+                width: bounds.width.saturating_sub(2),
+                height: bounds.height.saturating_sub(2),
+            },
+            colors.focus,
+        )?;
+    }
+    Ok(())
+}
