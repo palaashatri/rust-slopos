@@ -6,11 +6,12 @@
 //! idle check, the end of a quiet period, or a message from a signal thread,
 //! a locker's exit or a locker's readiness.
 
+use std::collections::VecDeque;
 use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -379,20 +380,17 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
         }
     };
     let display_power = spawn_display_power(display_sleep_record());
+    let mut inbox = Inbox::new(receiver);
     loop {
         let wait = if watcher.locker_running {
             None
         } else {
-            watcher.idle_wait(idle.as_ref().map(|source| source as &dyn IdleClock))
+            watcher.idle_wait(
+                idle.as_ref().map(|source| source as &dyn IdleClock),
+                &mut inbox,
+            )
         };
-        let message = match wait {
-            None => receiver.recv().ok(),
-            Some(wait) => match receiver.recv_timeout(wait) {
-                Ok(message) => Some(message),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return Err("watcher channel closed".into()),
-            },
-        };
+        let message = inbox.next(wait)?;
         let Some(message) = message else {
             continue;
         };
@@ -417,6 +415,49 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
                 let _ = display_power.send(inhibited);
             }
         }
+    }
+}
+
+/// The watcher loop's messages. Messages read ahead while the idle decision
+/// was made wait here, in arrival order, ahead of the channel.
+struct Inbox {
+    receiver: Receiver<Message>,
+    read_ahead: VecDeque<Message>,
+}
+
+impl Inbox {
+    fn new(receiver: Receiver<Message>) -> Self {
+        Self {
+            receiver,
+            read_ahead: VecDeque::new(),
+        }
+    }
+
+    /// The next message, waiting at most `wait` (for ever when `None`). Messages
+    /// read ahead come first. `Err` when the channel is closed.
+    fn next(&mut self, wait: Option<Duration>) -> Result<Option<Message>, String> {
+        if let Some(message) = self.read_ahead.pop_front() {
+            return Ok(Some(message));
+        }
+        match wait {
+            None => Ok(self.receiver.recv().ok()),
+            Some(wait) => match self.receiver.recv_timeout(wait) {
+                Ok(message) => Ok(Some(message)),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(RecvTimeoutError::Disconnected) => Err("watcher channel closed".into()),
+            },
+        }
+    }
+
+    /// Reads what has already arrived, without waiting. Says whether a hold or
+    /// release is among the messages not yet handled.
+    fn hold_pending(&mut self) -> bool {
+        while let Ok(message) = self.receiver.try_recv() {
+            self.read_ahead.push_back(message);
+        }
+        self.read_ahead
+            .iter()
+            .any(|message| matches!(message, Message::Inhibited(_)))
     }
 }
 
@@ -469,7 +510,7 @@ impl Watcher {
 
     /// How long the loop may block before it must look at the idle time
     /// again; `None` when the idle lock is off.
-    fn idle_wait(&mut self, idle: Option<&dyn IdleClock>) -> Option<Duration> {
+    fn idle_wait(&mut self, idle: Option<&dyn IdleClock>, inbox: &mut Inbox) -> Option<Duration> {
         let now = Instant::now();
         if let Some(until) = self.quiet_until {
             if now < until {
@@ -495,6 +536,12 @@ impl Watcher {
         match source.idle_for() {
             Ok(idle_for) => match next_idle_action(idle_for, timeout) {
                 IdleAction::Lock => {
+                    // A hold sent before this decision was made must count.
+                    // The loop handles the queued messages first, and the idle
+                    // time is read again then.
+                    if inbox.hold_pending() {
+                        return None;
+                    }
                     log::info!("idle for {}s; locking the screen", idle_for.as_secs());
                     self.start_locker();
                     // Running: block until the locker ends. Failed: retry
@@ -755,7 +802,9 @@ mod tests {
             quiet_until: Some(Instant::now() + Duration::from_secs(120)),
             sender,
         };
-        let wait = watcher.idle_wait(None).expect("waits out the quiet period");
+        let wait = watcher
+            .idle_wait(None, &mut empty_inbox())
+            .expect("waits out the quiet period");
         assert!(wait > Duration::from_secs(100) && wait <= Duration::from_secs(120));
     }
 
@@ -771,7 +820,7 @@ mod tests {
             quiet_until: None,
             sender,
         };
-        assert_eq!(watcher.idle_wait(None), None);
+        assert_eq!(watcher.idle_wait(None, &mut empty_inbox()), None);
     }
 
     #[test]
@@ -788,7 +837,9 @@ mod tests {
         };
         watcher.start_locker();
         assert!(!watcher.locker_running);
-        let wait = watcher.idle_wait(None).expect("paused before retrying");
+        let wait = watcher
+            .idle_wait(None, &mut empty_inbox())
+            .expect("paused before retrying");
         assert!(wait > Duration::from_secs(8) && wait <= RETRY_AFTER_FAILURE);
     }
 
@@ -832,6 +883,11 @@ mod tests {
         (watcher, receiver)
     }
 
+    /// An inbox with nothing in it, for tests that send no messages.
+    fn empty_inbox() -> Inbox {
+        Inbox::new(mpsc::channel().1)
+    }
+
     /// An idle time long past any timeout.
     struct LongIdle;
 
@@ -845,16 +901,64 @@ mod tests {
     fn nothing_locks_for_idleness_while_something_holds_it_off() {
         let (mut watcher, _receiver) = watcher_with("/bin/true");
         watcher.set_inhibited(true);
-        assert_eq!(watcher.idle_wait(Some(&LongIdle)), None);
+        assert_eq!(watcher.idle_wait(Some(&LongIdle), &mut empty_inbox()), None);
         assert!(!watcher.locker_running);
         // The last holder lets go: the whole timeout again, not at once.
         watcher.set_inhibited(false);
-        let wait = watcher.idle_wait(Some(&LongIdle)).expect("waits");
+        let wait = watcher
+            .idle_wait(Some(&LongIdle), &mut empty_inbox())
+            .expect("waits");
         assert!(wait > Duration::from_secs(290) && !watcher.locker_running);
         // Without a holder the same idle time locks.
         watcher.quiet_until = None;
-        watcher.idle_wait(Some(&LongIdle));
+        watcher.idle_wait(Some(&LongIdle), &mut empty_inbox());
         assert!(watcher.locker_running);
+    }
+
+    #[test]
+    fn a_hold_sent_just_before_the_idle_decision_stops_the_lock() {
+        let (mut watcher, receiver) = watcher_with("/bin/true");
+        let mut inbox = Inbox::new(receiver);
+        // The hold is on the channel, not yet read by the loop, when the idle
+        // time is read.
+        watcher.sender.send(Message::Inhibited(true)).unwrap();
+        assert_eq!(watcher.idle_wait(Some(&LongIdle), &mut inbox), None);
+        assert!(!watcher.locker_running, "the hold was already sent");
+        // Nothing is lost: the loop reads the hold next.
+        assert_eq!(
+            inbox.next(Some(Duration::ZERO)),
+            Ok(Some(Message::Inhibited(true)))
+        );
+    }
+
+    #[test]
+    fn messages_read_ahead_keep_their_order_and_none_is_lost() {
+        let (mut watcher, receiver) = watcher_with("/bin/true");
+        let mut inbox = Inbox::new(receiver);
+        let lock = Message::Logind(LogindEvent::Lock);
+        watcher.sender.send(lock).unwrap();
+        watcher.sender.send(Message::Inhibited(false)).unwrap();
+        assert_eq!(watcher.idle_wait(Some(&LongIdle), &mut inbox), None);
+        assert!(!watcher.locker_running);
+        assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(lock)));
+        assert_eq!(
+            inbox.next(Some(Duration::ZERO)),
+            Ok(Some(Message::Inhibited(false)))
+        );
+        assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(None));
+    }
+
+    #[test]
+    fn a_message_that_is_not_a_hold_does_not_stop_the_lock() {
+        let (mut watcher, receiver) = watcher_with("/bin/true");
+        let mut inbox = Inbox::new(receiver);
+        watcher.sender.send(Message::LockerReady).unwrap();
+        watcher.idle_wait(Some(&LongIdle), &mut inbox);
+        assert!(watcher.locker_running, "only a hold holds the lock off");
+        assert_eq!(
+            inbox.next(Some(Duration::ZERO)),
+            Ok(Some(Message::LockerReady))
+        );
     }
 
     #[test]
@@ -862,7 +966,7 @@ mod tests {
         let (mut watcher, _receiver) = watcher_with("/bin/true");
         watcher.set_inhibited(true);
         watcher.must_lock = true;
-        watcher.idle_wait(Some(&LongIdle));
+        watcher.idle_wait(Some(&LongIdle), &mut empty_inbox());
         assert!(watcher.locker_running);
     }
 
@@ -962,7 +1066,10 @@ mod tests {
         let awake = KeepAwake::new(record.0.clone());
         awake.set(true, &display);
         assert!(display.sleeps.get(), "still on: the change did not happen");
-        assert!(record.0.exists(), "the record is kept after a failed disable");
+        assert!(
+            record.0.exists(),
+            "the record is kept after a failed disable"
+        );
         // The next hold finds the display still sleeping and turns it off.
         display.refuse_off.set(false);
         awake.set(true, &display);
@@ -989,10 +1096,21 @@ mod tests {
     fn the_same_x_server_names_the_same_record() {
         let key = |display: &str| display_sleep_record_in(Path::new("/run/u"), 1000, display);
         assert_eq!(key(":0"), key(":0.0"), "a screen suffix is the same server");
-        assert_eq!(key(":0"), key("unix:0"), "the local transport is the same server");
+        assert_eq!(
+            key(":0"),
+            key("unix:0"),
+            "the local transport is the same server"
+        );
         assert_ne!(key(":0"), key(":1"), "another display has its own record");
-        assert_ne!(key(":0"), key("other-host:0"), "another host has its own record");
-        assert_ne!(key(":0"), display_sleep_record_in(Path::new("/run/u"), 1001, ":0"));
+        assert_ne!(
+            key(":0"),
+            key("other-host:0"),
+            "another host has its own record"
+        );
+        assert_ne!(
+            key(":0"),
+            display_sleep_record_in(Path::new("/run/u"), 1001, ":0")
+        );
     }
 
     #[test]
@@ -1075,7 +1193,9 @@ mod tests {
         assert!(!watcher.must_lock);
         assert!(!watcher.locker_running);
         // As after any unlock, the idle check waits out the quiet period.
-        let wait = watcher.idle_wait(None).expect("quiet period");
+        let wait = watcher
+            .idle_wait(None, &mut empty_inbox())
+            .expect("quiet period");
         assert!(wait > Duration::from_secs(290));
     }
 
@@ -1086,7 +1206,9 @@ mod tests {
         watcher.locker_ended(false, Duration::from_millis(200));
         assert!(watcher.must_lock);
         assert!(!watcher.locker_running, "not respawned at once");
-        let wait = watcher.idle_wait(None).expect("paused before retrying");
+        let wait = watcher
+            .idle_wait(None, &mut empty_inbox())
+            .expect("paused before retrying");
         assert!(wait > Duration::from_secs(8) && wait <= RETRY_AFTER_FAILURE);
     }
 
@@ -1114,7 +1236,9 @@ mod tests {
         assert!(!watcher.locker_running);
         // The start failed; the session stays marked as locked and the
         // watcher waits before trying again rather than spinning.
-        let wait = watcher.idle_wait(None).expect("paused before retrying");
+        let wait = watcher
+            .idle_wait(None, &mut empty_inbox())
+            .expect("paused before retrying");
         assert!(wait > Duration::from_secs(8) && wait <= RETRY_AFTER_FAILURE);
         assert!(watcher.must_lock);
     }
