@@ -8,6 +8,10 @@
 mod auth;
 
 #[allow(dead_code)]
+#[path = "slopos-lock/password.rs"]
+mod password;
+
+#[allow(dead_code)]
 mod lock_geometry {
     pub const BITMAP_GLYPH_ADVANCE: u32 = 8;
 
@@ -24,6 +28,7 @@ mod lock_geometry {
 mod linux {
     use super::auth::{self, Attempts, PamCheck, Verdict};
     use super::lock_geometry::{centered_bitmap_text_x, BITMAP_GLYPH_ADVANCE};
+    use super::password;
     use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
     use smithay_client_toolkit::delegate_compositor;
     use smithay_client_toolkit::delegate_keyboard;
@@ -63,7 +68,7 @@ mod linux {
         lock_surfaces: Vec<SessionLockSurface>,
         keyboard: Option<wl_keyboard::WlKeyboard>,
         last_configure: Option<SessionLockSurfaceConfigure>,
-        entered_password: String,
+        entered_password: password::Password,
         user: String,
         pam: PamCheck,
         attempts: Attempts,
@@ -94,7 +99,7 @@ mod linux {
                 lock_surfaces: Vec::new(),
                 keyboard: None,
                 last_configure: None,
-                entered_password: String::new(),
+                entered_password: password::Password::new(),
                 user: current_user_name().unwrap_or_default(),
                 pam: PamCheck::new(),
                 attempts: Attempts::new(),
@@ -122,10 +127,13 @@ mod linux {
             }
             self.checking = true;
             let verdicts = self.verdicts.clone();
-            self.pam
-                .check_in_background(&self.user, &self.entered_password, move |verdict| {
+            self.pam.check_in_background(
+                &self.user,
+                self.entered_password.as_str(),
+                move |verdict| {
                     let _ = verdicts.send(verdict);
-                });
+                },
+            );
         }
 
         fn on_verdict(&mut self, verdict: Verdict) {
@@ -202,7 +210,7 @@ mod linux {
                 canvas[i + 3] = 0xff;
             }
         }
-        draw_prompt(canvas, w, h, &app.entered_password);
+        draw_prompt(canvas, w, h, app.entered_password.as_str());
 
         let buffer = pool.create_buffer(
             0,
@@ -509,13 +517,14 @@ mod linux {
             }
             if let Some(text) = event.utf8 {
                 if !text.chars().all(|c| c.is_control()) {
-                    self.entered_password.push_str(&text);
+                    // Past the cap the typed text is ignored; the prompt stops growing.
+                    let _ = self.entered_password.push_str(&text);
                     self.repaint(qh);
                     return;
                 }
             }
             if let Some(ch) = keysym_to_char(event.keysym) {
-                self.entered_password.push(ch);
+                let _ = self.entered_password.push(ch);
                 self.repaint(qh);
             }
         }

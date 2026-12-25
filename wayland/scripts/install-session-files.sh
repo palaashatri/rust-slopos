@@ -151,6 +151,27 @@ echo "install-session-files: PAM flavor=$PAM_FLAVOR"
 run_install 644 "$WAYLAND_SRC" "$WAYLAND_DST"
 run_install 755 "$START_SRC" "$START_DST"
 run_install 644 "$SERVICE_SRC" "$SERVICE_DST"
+# An existing PAM service that differs from the one being installed is kept
+# beside it, once: the first copy is never overwritten, so a later install
+# cannot discard the original the administrator wrote.
+PAM_BACKUP="$PAM_DST.slopos-orig"
+keep_pam_backup() {
+  if [[ ! -f "$PAM_DST" ]] || cmp -s "$PAM_SRC" "$PAM_DST"; then
+    return 0
+  fi
+  if [[ -e "$PAM_BACKUP" ]]; then
+    echo "install-session-files: keeping the existing backup $PAM_BACKUP"
+    return 0
+  fi
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    echo "DRY-RUN keep $PAM_DST as $PAM_BACKUP"
+  else
+    cp -p "$PAM_DST" "$PAM_BACKUP"
+    echo "kept $PAM_DST as $PAM_BACKUP"
+  fi
+}
+
+keep_pam_backup
 run_install 644 "$PAM_SRC" "$PAM_DST"
 
 echo
