@@ -37,7 +37,7 @@ jobs:
               set -euo pipefail
               echo "DisableSandbox" >> /etc/pacman.conf
               pacman -Syu --noconfirm --needed \
-                archiso git rust pkgconf gtk3 gdk-pixbuf2 libx11 libxrandr openssl dbus rsync systemd clang gstreamer gst-plugins-base pam
+                archiso git rust pkgconf libx11 libxrandr openssl dbus rsync systemd clang gstreamer gst-plugins-base pam
               git config --global --add safe.directory /workspace
               OUT_DIR=/workspace/artifacts/iso \
                 WORK_DIR=/tmp/slopos-archiso-work \
