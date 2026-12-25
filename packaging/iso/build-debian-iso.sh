@@ -76,7 +76,7 @@ EOF
 echo "[4/5] Staging SLOPOS session and theme assets into chroot overlay"
 mkdir -p config/includes.chroot/usr/bin \
          config/includes.chroot/usr/share/xsessions \
-         config/includes.chroot/usr/share/slopos-i \
+         config/includes.chroot/usr/share/slopos-i/themes \
          config/includes.chroot/usr/share/themes \
          config/includes.chroot/usr/share/icons
 
