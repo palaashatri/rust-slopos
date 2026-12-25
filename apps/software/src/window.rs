@@ -301,6 +301,7 @@ fn package_row(package: &Package) -> Row {
         license: String::new(),
         entry: None,
         installed_version: None,
+        installed_generated: 0,
         version: package.version.clone(),
     }
 }
@@ -2805,6 +2806,7 @@ mod tests {
             license: "MIT".into(),
             entry: Some(crate::trust::tests::entry("example")),
             installed_version: Some("1.0".into()),
+            installed_generated: 0,
             version: "1.0".into(),
         };
         let details = app_details(&row);

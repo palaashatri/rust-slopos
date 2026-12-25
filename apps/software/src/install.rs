@@ -293,7 +293,7 @@ fn quote_exec_path(path: &Path) -> String {
 
 fn desktop_entry(entry: &CatalogueEntry, appimage: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec={} %F\nIcon={}\nCategories={};\nTerminal=false\nX-SLOPOS-AppImage=true\nX-SLOPOS-Version={}\nX-SLOPOS-Publisher={}\n",
+        "[Desktop Entry]\nType=Application\nName={}\nComment={}\nExec={} %F\nIcon={}\nCategories={};\nTerminal=false\nX-SLOPOS-AppImage=true\nX-SLOPOS-Version={}\nX-SLOPOS-Publisher={}\nX-SLOPOS-Catalogue-Generated={}\n",
         escape_desktop_value(&entry.name),
         escape_desktop_value(&entry.summary),
         quote_exec_path(appimage),
@@ -301,6 +301,7 @@ fn desktop_entry(entry: &CatalogueEntry, appimage: &Path) -> String {
         escape_desktop_value(&entry.category),
         escape_desktop_value(&entry.version),
         escape_desktop_value(&entry.publisher),
+        entry.catalogue_generated,
     )
 }
 

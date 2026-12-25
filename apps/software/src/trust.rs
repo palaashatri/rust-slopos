@@ -76,6 +76,10 @@ pub struct CatalogueEntry {
     /// Hex Ed25519 signature over [`Self::signing_bytes`].
     #[serde(default)]
     pub signature: String,
+    /// When the catalogue this entry was loaded from was signed (Unix
+    /// seconds). Set on loading; never part of the signed entry.
+    #[serde(skip)]
+    pub catalogue_generated: u64,
 }
 
 impl CatalogueEntry {
@@ -366,6 +370,7 @@ pub(crate) mod tests {
             publisher: String::new(),
             key_id: String::new(),
             signature: String::new(),
+            catalogue_generated: 0,
         }
     }
 

@@ -91,6 +91,9 @@ pub struct Row {
     /// The verified catalogue entry, when the app is offered.
     pub entry: Option<CatalogueEntry>,
     pub installed_version: Option<String>,
+    /// When the catalogue the installed version came from was signed; 0 when
+    /// the install did not record it.
+    pub installed_generated: u64,
     /// The version a native, Flatpak, Snap or AUR source lists, when it has one.
     pub version: String,
 }
@@ -99,9 +102,16 @@ impl Row {
     pub fn action(&self) -> Action {
         match (&self.entry, &self.installed_version) {
             (Some(_), None) => Action::Install,
-            (Some(entry), Some(installed)) if *installed != entry.version => Action::Update,
+            (Some(entry), Some(installed)) if self.is_update(entry, installed) => Action::Update,
             _ => Action::UpToDate,
         }
+    }
+
+    /// A different version is an update only from a catalogue at least as new
+    /// as the one the installed version came from, so that an old or replayed
+    /// catalogue cannot offer a downgrade.
+    fn is_update(&self, entry: &CatalogueEntry, installed: &str) -> bool {
+        installed != entry.version && entry.catalogue_generated >= self.installed_generated
     }
 
     pub fn is_installed(&self) -> bool {
@@ -111,10 +121,10 @@ impl Row {
     /// The version line: "1.2", "1.0 installed, 1.2 available", ….
     pub fn version_text(&self) -> String {
         match (&self.entry, &self.installed_version) {
-            (Some(entry), Some(installed)) if *installed != entry.version => {
+            (Some(entry), Some(installed)) if self.is_update(entry, installed) => {
                 format!("{installed} installed, {} available", entry.version)
             }
-            (Some(entry), Some(_)) => format!("{} (installed)", entry.version),
+            (Some(_), Some(installed)) => format!("{installed} (installed)"),
             (Some(entry), None) => entry.version.clone(),
             (None, Some(installed)) if installed.is_empty() => "installed".into(),
             (None, Some(installed)) => format!("{installed} (installed)"),
@@ -146,7 +156,10 @@ pub fn load(sources: &Sources, layout: &Layout, architecture: &str) -> (Catalogu
                 catalogue
                     .for_architecture(architecture)
                     .into_iter()
-                    .cloned()
+                    .map(|entry| CatalogueEntry {
+                        catalogue_generated: catalogue.generated,
+                        ..entry.clone()
+                    })
                     .collect(),
             ),
             Err(why) => (CatalogueState::Rejected(why), Vec::new()),
@@ -164,13 +177,17 @@ pub fn load(sources: &Sources, layout: &Layout, architecture: &str) -> (Catalogu
             publisher: entry.publisher.clone(),
             license: entry.license.clone(),
             installed_version: None,
+            installed_generated: 0,
             version: String::new(),
             entry: Some(entry),
         })
         .collect();
     for installed in installed_apps(layout) {
         match rows.iter_mut().find(|row| row.id == installed.id) {
-            Some(row) => row.installed_version = installed.installed_version,
+            Some(row) => {
+                row.installed_version = installed.installed_version;
+                row.installed_generated = installed.installed_generated;
+            }
             None => rows.push(installed),
         }
     }
@@ -228,6 +245,7 @@ fn installed_apps(layout: &Layout) -> Vec<Row> {
             license: String::new(),
             entry: None,
             installed_version: Some(field("X-SLOPOS-Version")),
+            installed_generated: field("X-SLOPOS-Catalogue-Generated").parse().unwrap_or(0),
             version: String::new(),
         });
     }
@@ -276,6 +294,43 @@ pub(crate) mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
         }
         sources
+    }
+
+    #[test]
+    fn an_older_catalogue_offers_no_downgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = Layout::for_home(&dir.path().join("home"));
+        let (mut catalogue, trust) = signed(3);
+        let mut data = b"\x7fELF".to_vec();
+        data.resize(64, 1);
+        catalogue.entries[0].sha256 = hex::encode(Sha256::digest(&data));
+        catalogue.entries[0].size = data.len() as u64;
+        let mut offer = |version: &str, generated: u64| {
+            let key = crate::trust::tests::key(3);
+            catalogue.entries[0].version = version.into();
+            catalogue.generated = generated;
+            crate::trust::signing::sign_catalogue(&mut catalogue, &key);
+            let sources = write_sources(dir.path(), &catalogue, &trust);
+            let (_, rows) = load(&sources, &layout, "x86_64");
+            rows.into_iter().find(|row| row.id == "example").unwrap()
+        };
+        let first = offer("1.0", 200);
+        install_from(
+            first.entry.as_ref().unwrap(),
+            &mut Cursor::new(&data),
+            &layout,
+            &Progress::default(),
+        )
+        .unwrap();
+
+        // A replayed or stale catalogue, signed before the installed one.
+        let stale = offer("0.9", 100);
+        assert_eq!(stale.action(), Action::UpToDate);
+        assert_eq!(stale.version_text(), "1.0 (installed)");
+
+        // The publisher may still withdraw a release in a newer catalogue.
+        let withdrawn = offer("0.9", 300);
+        assert_eq!(withdrawn.action(), Action::Update);
     }
 
     #[test]

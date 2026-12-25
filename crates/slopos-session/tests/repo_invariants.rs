@@ -628,6 +628,50 @@ fn shipping_dependency_manifests_include_real_service_backends() {
     }
 }
 
+/// The Debian and Arch packages must not require what the installer and the
+/// ISOs already leave out, or a game. The same names may be optional.
+#[test]
+fn native_packages_require_no_replaced_app() {
+    let control = read("packaging/debian/control");
+    let debian = control
+        .lines()
+        .find_map(|line| line.strip_prefix("Depends:"))
+        .expect("a Depends line");
+    let pkgbuild = read("packaging/arch/PKGBUILD");
+    let arch = pkgbuild
+        .split_once("\ndepends=(")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .expect("a depends array")
+        .0;
+    for (manifest, required) in [("debian/control", debian), ("arch/PKGBUILD", arch)] {
+        let packages: Vec<&str> = required
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .collect();
+        for donor in [
+            "pcmanfm",
+            "ristretto",
+            "galculator",
+            "mpv",
+            "pavucontrol",
+            "blueman",
+            "arandr",
+            "lxappearance",
+            "xfce4-settings",
+            "network-manager-gnome",
+            "network-manager-applet",
+            "feh",
+            "supertux",
+        ] {
+            assert!(
+                !packages.contains(&donor),
+                "{manifest} still requires {donor}"
+            );
+        }
+        // Blueman used to bring the Bluetooth daemon the bar talks to.
+        assert!(packages.contains(&"bluez"), "{manifest} misses bluez");
+    }
+}
+
 #[test]
 fn install_and_native_packages_ship_icons_and_both_appearances() {
     for manifest in [
