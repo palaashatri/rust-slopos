@@ -222,6 +222,8 @@ pub struct Finished {
     /// For a move: the sources that were moved, whether or not the operation as a
     /// whole succeeded. Empty for every other operation.
     pub completed: Vec<PathBuf>,
+    /// For Extract Here: archive entries that were left out. Zero otherwise.
+    pub skipped: u64,
 }
 
 /// Run `operation` on its own thread; the result arrives on the returned
@@ -239,11 +241,13 @@ pub fn start(
         .name("files-operation".into())
         .spawn(move || {
             let mut completed = Vec::new();
-            let result = run(&operation, &worker_job, &mut completed);
+            let mut skipped = 0;
+            let result = run(&operation, &worker_job, &mut completed, &mut skipped);
             let _ = tx.send(Finished {
                 operation,
                 result,
                 completed,
+                skipped,
             });
             wake(&slot);
         })?;
@@ -254,6 +258,7 @@ fn run(
     operation: &Operation,
     job: &Job,
     completed: &mut Vec<PathBuf>,
+    skipped: &mut u64,
 ) -> Result<Vec<PathBuf>, OpError> {
     match operation {
         Operation::Copy {
@@ -299,7 +304,11 @@ fn run(
         } => archive::compress(sources, dest, *format, job).map(|path| vec![path]),
         Operation::Extract(archives) => archives
             .iter()
-            .map(|path| archive::extract(path, job))
+            .map(|path| {
+                let extracted = archive::extract(path, job)?;
+                *skipped += extracted.skipped;
+                Ok(extracted.folder)
+            })
             .collect(),
     }
 }
