@@ -3496,6 +3496,7 @@ dependencies = [
  "pam",
  "slopos-core",
  "slopos-ui",
+ "tempfile",
  "x11rb",
  "zbus 4.4.0",
  "zeroize",
