@@ -1804,3 +1804,218 @@ fn menu_bar_height_follows_the_active_style() {
     assert!(activate("Platinum"));
     assert_eq!(slopos_ui::controls::menu::menu_bar_height(), 20);
 }
+
+/// The parts of an accessibility tree that a style must not change: each
+/// node's id, role, name, value and states. Bounds are left out because the
+/// geometry differs between styles by design.
+fn describe_tree(nodes: &[(u64, accesskit::Node)]) -> Vec<String> {
+    nodes
+        .iter()
+        .map(|(id, node)| {
+            format!(
+                "{id} role={:?} label={:?} value={:?} disabled={} numeric={:?} toggled={:?}",
+                node.role(),
+                node.label(),
+                node.value(),
+                node.is_disabled(),
+                node.numeric_value(),
+                node.toggled(),
+            )
+        })
+        .collect()
+}
+
+/// Builds the tree under every built-in theme and checks it matches the first
+/// theme's (Platinum, Classic) tree, so Classic and Modern agree.
+fn assert_tree_same_across_styles(what: &str, tree: impl Fn() -> Vec<(u64, accesskit::Node)>) {
+    let _turn = lock();
+    let mut reference: Option<Vec<String>> = None;
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let described = describe_tree(&tree());
+        assert!(!described.is_empty(), "{what} has a node");
+        match &reference {
+            None => reference = Some(described),
+            Some(expected) => assert_eq!(&described, expected, "{what} under {}", theme.name),
+        }
+    }
+    assert!(activate("Platinum"));
+}
+
+#[test]
+fn slider_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::range::Slider;
+    let bounds = Rect {
+        x: 10,
+        y: 10,
+        width: 120,
+        height: 20,
+    };
+    assert_tree_same_across_styles("slider", || {
+        let slider: Slider = sample_slider(bounds);
+        vec![(1, slider.accessibility_node())]
+    });
+}
+
+#[test]
+fn checkbox_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::range::Checkbox;
+    assert_tree_same_across_styles("checkbox", || {
+        let check = Checkbox::new(1, "Mute", true).at(10, 10);
+        vec![(1, check.accessibility_node())]
+    });
+}
+
+#[test]
+fn progress_bar_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::range::ProgressBar;
+    assert_tree_same_across_styles("progress bar", || {
+        let mut bar = ProgressBar::new(1, "Copying");
+        bar.fraction = Some(0.4);
+        vec![(1, bar.accessibility_node())]
+    });
+}
+
+#[test]
+fn text_field_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::text_field::TextField;
+    assert_tree_same_across_styles("text field", || {
+        let mut field = TextField::new(1, "Name").with_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 20,
+        });
+        field.set_text("Hello");
+        vec![(1, field.accessibility_node())]
+    });
+}
+
+#[test]
+fn text_area_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::text_area::TextArea;
+    assert_tree_same_across_styles("text area", || {
+        let area = TextArea::new(1, "Notes").with_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 60,
+        });
+        area.accessibility_nodes("first line\nsecond line")
+    });
+}
+
+#[test]
+fn list_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::list::ListView;
+    assert_tree_same_across_styles("list", || {
+        let mut list = ListView::new(1, "Files", 18);
+        list.set_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 80,
+        });
+        list.set_len(3);
+        list.accessibility_nodes(&|index| format!("File {index}"))
+    });
+}
+
+#[test]
+fn table_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("table", || {
+        let table = sample_table(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 60,
+        });
+        table.accessibility_nodes()
+    });
+}
+
+#[test]
+fn tree_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("tree", || {
+        let tree = sample_tree(Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 60,
+        });
+        tree.accessibility_nodes()
+    });
+}
+
+#[test]
+fn tab_strip_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::tabs::TabStrip;
+    assert_tree_same_across_styles("tab strip", || {
+        let mut strip = TabStrip::new(1, &["General", "Display", "Sound"]);
+        strip.set_bounds(Rect {
+            x: 10,
+            y: 10,
+            width: 240,
+            height: 30,
+        });
+        strip.accessibility_nodes()
+    });
+}
+
+#[test]
+fn tab_bar_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("tab bar", || {
+        let font = Font::system(12.0);
+        sample_tab_bar(&font).accessibility_nodes()
+    });
+}
+
+#[test]
+fn menu_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("menu", || sample_menu().accessibility_nodes());
+}
+
+#[test]
+fn popup_accessibility_is_the_same_across_styles() {
+    use slopos_ui::controls::popup::PopUpButton;
+    assert_tree_same_across_styles("pop-up button", || {
+        let mut popup = PopUpButton::new(1, "Output");
+        popup.bounds = Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 24,
+        };
+        popup.accessibility_nodes()
+    });
+}
+
+#[test]
+fn dialog_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("dialog", || sample_dialog().accessibility_nodes());
+}
+
+#[test]
+fn open_with_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("open with", || sample_open_with().accessibility_nodes());
+}
+
+#[test]
+fn file_chooser_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("file chooser", || {
+        sample_file_chooser().accessibility_nodes()
+    });
+}
+
+#[test]
+fn scroll_accessibility_is_the_same_across_styles() {
+    assert_tree_same_across_styles("scroll bar", || {
+        let scroll = sample_scroll(Rect {
+            x: 10,
+            y: 10,
+            width: 60,
+            height: 80,
+        });
+        vec![(1, scroll.accessibility_node())]
+    });
+}

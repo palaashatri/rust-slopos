@@ -501,7 +501,12 @@ impl ListView {
         if flat {
             return Ok(());
         }
-        surface.stroke_rect(border, frame_outline)
+        crate::primitives::surface::stroke_outline(
+            surface,
+            border,
+            frame_outline,
+            crate::style::style().border_width,
+        )
     }
 
     /// The accessibility id of row `index`'s node. Rows beyond the 16-bit id

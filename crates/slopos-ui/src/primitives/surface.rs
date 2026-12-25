@@ -47,6 +47,34 @@ pub fn paint_flat_frame(
     Ok(())
 }
 
+/// Strokes the outline of `rect` in `colour`, `width` pixels thick, drawn
+/// inwards from the rectangle's edge. A width of 1 is exactly
+/// [`RasterSurface::stroke_rect`], which keeps Classic output unchanged; a
+/// width of 0 draws nothing. Rings past the middle of a small rectangle are
+/// dropped rather than drawn inside out.
+pub fn stroke_outline(
+    surface: &RasterSurface,
+    rect: Rect,
+    colour: Color,
+    width: u32,
+) -> Result<(), RenderError> {
+    let smallest = rect.width.min(rect.height);
+    for ring in 0..width.min(smallest.div_ceil(2)) {
+        let inset = ring as i32;
+        let twice = ring * 2;
+        surface.stroke_rect(
+            Rect {
+                x: rect.x + inset,
+                y: rect.y + inset,
+                width: rect.width - twice,
+                height: rect.height - twice,
+            },
+            colour,
+        )?;
+    }
+    Ok(())
+}
+
 /// The frame of an editable field (text field, text area): the content fill,
 /// the outline (disabled or enabled), and the focus treatment. Classic draws
 /// the square bevel and the inner focus border; a flat style draws the shared
@@ -71,7 +99,7 @@ pub fn paint_field_frame(
         return paint_flat_frame(surface, bounds, style, outline, Some(fill));
     }
     surface.fill_rect(bounds, fill)?;
-    surface.stroke_rect(bounds, outline)?;
+    stroke_outline(surface, bounds, outline, style.border_width)?;
     if focused {
         // Classic keyboard focus: a second, darker inner border.
         surface.stroke_rect(

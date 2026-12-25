@@ -234,7 +234,12 @@ impl Slider {
             )?;
         } else {
             surface.fill_rect(track, colors.track)?;
-            surface.stroke_rect(track, colors.bevel_shadow)?;
+            crate::primitives::surface::stroke_outline(
+                surface,
+                track,
+                colors.bevel_shadow,
+                crate::style::style().border_width,
+            )?;
         }
         let filled = if self.vertical {
             // From the value up to the bottom of the track.
@@ -263,7 +268,12 @@ impl Slider {
             paint_flat_frame(surface, knob, metrics, knob_outline, Some(colors.surface))?;
         } else {
             surface.fill_rect(knob, colors.surface)?;
-            surface.stroke_rect(knob, knob_outline)?;
+            crate::primitives::surface::stroke_outline(
+                surface,
+                knob,
+                knob_outline,
+                crate::style::style().border_width,
+            )?;
         }
         if self.focused && self.enabled {
             super::button::paint_focus_ring(
@@ -414,7 +424,12 @@ impl Checkbox {
             paint_flat_frame(surface, check_box, style(), ink, Some(box_fill))?;
         } else {
             surface.fill_rect(check_box, box_fill)?;
-            surface.stroke_rect(check_box, ink)?;
+            crate::primitives::surface::stroke_outline(
+                surface,
+                check_box,
+                ink,
+                crate::style::style().border_width,
+            )?;
         }
         if self.checked {
             // A Classic "X"-free check: two strokes drawn with 2x2 dots.
@@ -563,7 +578,12 @@ impl ProgressBar {
             }
         }
         if !flat {
-            surface.stroke_rect(self.bounds, colors.border)?;
+            crate::primitives::surface::stroke_outline(
+                surface,
+                self.bounds,
+                colors.border,
+                crate::style::style().border_width,
+            )?;
         }
         Ok(())
     }

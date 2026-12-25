@@ -131,7 +131,12 @@ fn paint_disclosure(
             colors.content,
         )?;
     } else {
-        surface.stroke_rect(bounds, ink)?;
+        crate::primitives::surface::stroke_outline(
+            surface,
+            bounds,
+            ink,
+            crate::style::style().border_width,
+        )?;
     }
     let half = (style().tree_disclosure / 2) as i32;
     let arm = style().tree_disclosure / 2 + 1;

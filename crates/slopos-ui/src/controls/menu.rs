@@ -338,7 +338,12 @@ impl Menu {
                 colors.bevel_shadow,
             )?;
             surface.fill_rect(bounds, colors.content)?;
-            surface.stroke_rect(bounds, colors.border)?;
+            crate::primitives::surface::stroke_outline(
+                surface,
+                bounds,
+                colors.border,
+                crate::style::style().border_width,
+            )?;
         }
         let line_height = measure("Ag", &self.font).height as i32;
         for (index, (item, rect)) in self.items.iter().zip(self.item_rects()).enumerate() {

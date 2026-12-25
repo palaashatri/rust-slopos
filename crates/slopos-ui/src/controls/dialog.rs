@@ -338,7 +338,12 @@ impl Dialog {
                 colors.bevel_shadow,
             )?;
             surface.fill_rect(bounds, colors.surface)?;
-            surface.stroke_rect(bounds, colors.border)?;
+            crate::primitives::surface::stroke_outline(
+                surface,
+                bounds,
+                colors.border,
+                crate::style::style().border_width,
+            )?;
             surface.stroke_rect(
                 Rect {
                     x: bounds.x + 3,

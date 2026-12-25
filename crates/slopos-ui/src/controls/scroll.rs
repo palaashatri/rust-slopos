@@ -210,7 +210,12 @@ impl ScrollState {
                 paint_flat_frame(surface, thumb, metrics, colors.border, Some(colors.thumb))?;
             } else {
                 surface.fill_rect(thumb, colors.thumb)?;
-                surface.stroke_rect(thumb, colors.border)?;
+                crate::primitives::surface::stroke_outline(
+                    surface,
+                    thumb,
+                    colors.border,
+                    crate::style::style().border_width,
+                )?;
             }
             // Three grip lines in the middle of the thumb.
             let middle = thumb.y + thumb.height as i32 / 2;

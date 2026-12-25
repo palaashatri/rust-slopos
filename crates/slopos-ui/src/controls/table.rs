@@ -275,7 +275,12 @@ impl TableView {
             }
             surface.with_clip(rect, || {
                 if !flat {
-                    surface.stroke_rect(rect, colors.bevel_shadow)?;
+                    crate::primitives::surface::stroke_outline(
+                        surface,
+                        rect,
+                        colors.bevel_shadow,
+                        crate::style::style().border_width,
+                    )?;
                 }
                 let extent = measure(&spec.title, font);
                 let y = rect.y + (rect.height as i32 - extent.height as i32) / 2;

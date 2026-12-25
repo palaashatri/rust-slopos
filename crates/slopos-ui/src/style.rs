@@ -171,10 +171,37 @@ pub const MODERN: ThemeStyle = ThemeStyle {
     },
 };
 
+#[cfg(test)]
+thread_local! {
+    /// A test-only style for the current thread. The built-in themes only
+    /// carry Classic and Modern, so a test that needs another width (for
+    /// example a 2px outline) sets one here for the duration of its paint.
+    static OVERRIDE: std::cell::Cell<Option<&'static ThemeStyle>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// The style of the active theme ([`crate::theme::active_theme`]): Classic
 /// unless a Modern theme is active.
 pub fn style() -> &'static ThemeStyle {
+    #[cfg(test)]
+    if let Some(overridden) = OVERRIDE.with(std::cell::Cell::get) {
+        return overridden;
+    }
     crate::theme::active_theme().style
+}
+
+/// Runs `paint` with `style` in place of the active theme's style, on this
+/// thread only. The previous override is restored even if `paint` panics.
+#[cfg(test)]
+pub fn with_style_override<R>(style: &'static ThemeStyle, paint: impl FnOnce() -> R) -> R {
+    struct Restore(Option<&'static ThemeStyle>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(OVERRIDE.with(|cell| cell.replace(Some(style))));
+    paint()
 }
 
 #[cfg(test)]

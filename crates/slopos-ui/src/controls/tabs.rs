@@ -205,7 +205,12 @@ impl TabStrip {
                 paint_flat_frame(surface, rect, style(), colors.bevel_shadow, Some(fill))?;
             } else {
                 surface.fill_rect(rect, fill)?;
-                surface.stroke_rect(rect, colors.bevel_shadow)?;
+                crate::primitives::surface::stroke_outline(
+                    surface,
+                    rect,
+                    colors.bevel_shadow,
+                    crate::style::style().border_width,
+                )?;
             }
             let ink = if !self.enabled {
                 colors.ink_disabled
