@@ -965,3 +965,80 @@ fn menu_frame_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+fn sample_popup(bounds: Rect) -> slopos_ui::controls::popup::PopUpButton {
+    use slopos_ui::controls::popup::PopUpButton;
+    let mut popup = PopUpButton::new(1, "Sort");
+    popup.set_items(vec!["Name".into(), "Size".into()], Some(0));
+    popup.bounds = bounds;
+    popup
+}
+
+#[test]
+fn popup_classic_output_is_unchanged() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    let hashes = golden_hashes(160, 40, |surface, _| {
+        let mut popup = sample_popup(Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 20,
+        });
+        popup.focused = true;
+        popup.paint(surface, &font).unwrap();
+    });
+    assert_eq!(hashes, POPUP_GOLDEN, "Classic pop-up output changed");
+}
+const POPUP_GOLDEN: &[u64] = &[
+    10002170711806399536,
+    3744463537986472831,
+    8057826174703350726,
+    5568881854453663967,
+    8184102490574017742,
+    5129481625400999540,
+    7231863862829976677,
+    14038476413709986799,
+];
+
+/// The pop-up button is a button plate, so its outline follows the plate:
+/// square in Classic, rounded in a flat style (checked 4px in on the top edge).
+#[test]
+fn popup_frame_follows_the_style() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(160, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            sample_popup(Rect {
+                x: 10,
+                y: 10,
+                width: 120,
+                height: 20,
+            })
+            .paint(&surface, &font)
+            .unwrap();
+            let edge = surface.pixel(14 * factor, 10 * factor).unwrap();
+            if flat {
+                assert_ne!(
+                    edge,
+                    opaque(colors.ink),
+                    "{} pop-up corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    edge,
+                    opaque(colors.ink),
+                    "{} pop-up corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
