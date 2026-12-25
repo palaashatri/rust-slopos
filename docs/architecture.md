@@ -252,3 +252,5 @@ It proposes strict JSON actions via loopback-only Ollama (`lfm3:1.7b`) using ins
 ## Wayland workspace (experimental, not shipped)
 
 [`wayland/`](../wayland/README.md) is a separate Cargo workspace holding the Smithay compositor, the wgpu renderer and toolkit, the earlier shell and apps, and the vision crates, ported from the 2026-10-30 archive. Nothing above depends on it and no package or ISO contains it. Verified: build, lint, unit tests and the headless protocol smoke. Not verified: on-screen rendering, DRM/KMS, XWayland, input devices and hardware.
+
+The Wayland session locks only through its own `slopos-lock` client: the password is checked by PAM (service `slopos-lock`, shipped per distro in `wayland/packaging/pam`), the compositor's `ext-session-lock` global is restricted to the locker it started, an unlock is accepted only from the lock's owner, a dead locker can be replaced while the session stays locked, and shell control requests are refused while locked. The nested backend has no lock. None of this has been run on a DRM session or against an installed PAM file.
