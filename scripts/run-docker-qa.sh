@@ -342,7 +342,10 @@ for _ in $(seq 1 20); do
   fi
   sleep 0.25
 done
-! xdotool search --onlyvisible --name "^SLOPOS Notification [0-9]+$" >/dev/null 2>&1
+if xdotool search --onlyvisible --name "^SLOPOS Notification [0-9]+$" >/dev/null 2>&1; then
+  echo "the notification did not close" >&2
+  exit 1
+fi
 
 # The active-application scene must be distinct from the file-manager scene;
 # Mousepad gives the visual gate a real text-editor surface to inspect.
@@ -638,8 +641,14 @@ if [[ "$APPMENU_MOUSEPAD_CAPTURED" == 1 ]]; then
 fi
 
 echo "[8/8] Product-contract sanity checks"
-! grep -Eq 'slopos-compositor|share/wayland-sessions' install.sh
-! grep -Eq 'smithay|wayland-client|wayland-server' Cargo.toml
+if grep -Eq 'slopos-compositor|share/wayland-sessions' install.sh; then
+  echo "install.sh installs the compositor or a Wayland session" >&2
+  exit 1
+fi
+if grep -Eq 'smithay|wayland-client|wayland-server' Cargo.toml; then
+  echo "Cargo.toml depends on a Wayland crate" >&2
+  exit 1
+fi
 
 {
   printf 'source_commit=%s\n' "$SOURCE_COMMIT"

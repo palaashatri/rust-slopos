@@ -872,3 +872,53 @@ fn packages_and_their_checks_agree_on_the_recovery_appearance() {
         );
     }
 }
+
+/// `set -e` ignores a command that starts with `!`, so a check written that way
+/// can never fail its script. It has to feed `||`, `&&` or a condition.
+#[test]
+fn no_check_is_a_bare_negated_command_that_set_e_ignores() {
+    fn walk(path: &Path, out: &mut Vec<PathBuf>) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap().flatten() {
+                walk(&entry.path(), out);
+            }
+        } else {
+            out.push(path.to_owned());
+        }
+    }
+    let mut files = vec![root().join("install.sh")];
+    for dir in ["scripts", "packaging", ".github/workflows"] {
+        walk(&root().join(dir), &mut files);
+    }
+
+    let mut dead = Vec::new();
+    for path in files {
+        let shell = path.extension().is_some_and(|e| e == "sh" || e == "yml")
+            || path.file_name().is_some_and(|n| n == "start-slopos-i");
+        if !shell {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let mut continued = false;
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (number, line) in lines.iter().enumerate() {
+            let negated = line.starts_with("! ") || line.starts_with("run: ! ");
+            let used = continued
+                || line.contains("||")
+                || line.ends_with("&&")
+                || line.ends_with('\\')
+                // The status is read on the next line.
+                || lines.get(number + 1).is_some_and(|next| next.contains("$?"));
+            if negated && !used {
+                dead.push(format!("{}:{}: {line}", path.display(), number + 1));
+            }
+            continued = line.ends_with('\\') || line.ends_with("&&") || line.ends_with("||");
+        }
+    }
+    dead.sort();
+    assert!(
+        dead.is_empty(),
+        "these can never fail:\n{}",
+        dead.join("\n")
+    );
+}
