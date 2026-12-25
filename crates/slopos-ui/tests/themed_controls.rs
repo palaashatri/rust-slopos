@@ -668,3 +668,99 @@ fn table_frame_follows_the_style() {
         |colors| colors.bevel_shadow,
     );
 }
+
+fn sample_tree(bounds: Rect) -> slopos_ui::controls::tree::TreeView {
+    use slopos_ui::controls::tree::{TreeNode, TreeView};
+    let mut tree = TreeView::new(1, "Folders", 18);
+    tree.set_bounds(bounds);
+    tree.set_roots(vec![
+        TreeNode {
+            key: 1,
+            label: "Documents".into(),
+            children: vec![TreeNode {
+                key: 2,
+                label: "Work".into(),
+                children: Vec::new(),
+            }],
+        },
+        TreeNode {
+            key: 3,
+            label: "Music".into(),
+            children: Vec::new(),
+        },
+    ]);
+    tree.expand(1);
+    tree
+}
+
+#[test]
+fn tree_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(120, 80, |surface, _| {
+        let tree = sample_tree(Rect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 60,
+        });
+        tree.paint(surface, |_, _, _, _| Ok(())).unwrap();
+    });
+    assert_eq!(hashes, TREE_GOLDEN, "Classic tree output changed");
+}
+const TREE_GOLDEN: &[u64] = &[
+    8893950556059106055,
+    5979912400066418597,
+    9196270480568365406,
+    3614399046903703941,
+    179035033569572835,
+    16723252093617064373,
+    4010705708832436277,
+    5103146942725270053,
+];
+
+/// The disclosure box of the first row (a node with children) starts at
+/// (x + 3, y + 4) for an 18px row and 9px box: a square outline in Classic,
+/// a rounded one in a flat style.
+#[test]
+fn tree_disclosure_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        let ink = colors.ink_secondary;
+        if ink == colors.surface {
+            continue;
+        }
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(120, 80, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let tree = sample_tree(Rect {
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 60,
+            });
+            tree.paint(&surface, |_, _, _, _| Ok(())).unwrap();
+            let corner = surface
+                .pixel((13 * factor) as u32, (14 * factor) as u32)
+                .unwrap();
+            let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(ink),
+                    "{} disclosure corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(ink),
+                    "{} disclosure corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
