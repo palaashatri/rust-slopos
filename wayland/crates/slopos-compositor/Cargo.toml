@@ -46,5 +46,5 @@ libc = "0.2"
 
 [dev-dependencies]
 wayland-client = { workspace = true }
-wayland-protocols = { workspace = true, features = ["client", "unstable"] }
+wayland-protocols = { workspace = true, features = ["client", "unstable", "staging"] }
 wayland-protocols-misc = { version = "0.3.12", features = ["client"] }

@@ -63,7 +63,7 @@ use smithay::desktop::{
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::{
     ext_session_lock_manager_v1::ExtSessionLockManagerV1,
-    ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+    ext_session_lock_surface_v1::{self, ExtSessionLockSurfaceV1},
     ext_session_lock_v1::{self, ExtSessionLockV1},
 };
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -125,6 +125,7 @@ use smithay::{
 use crate::frame_timing::{FrameScheduler, RefreshRate};
 use crate::hdr::HdrCapabilities;
 use crate::session_lock_policy::{client_is_trusted, LockOwnership};
+use crate::session_lock_refusal::{refuse_lock_request, InertLockSurface};
 use crate::work_area::{compute_exclusive_work_area, ExclusiveZoneReservation};
 use crate::{
     application_target_from_wire, application_target_to_wire, clamp_window_to_work_area,
@@ -4291,6 +4292,7 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for DrmSessionState {
             tracing::warn!(
                 "ignoring a request on a session lock object that does not hold the lock"
             );
+            refuse_lock_request(request, data_init);
             return;
         }
         <SessionLockManagerState as Dispatch<
@@ -4298,6 +4300,21 @@ impl Dispatch<ExtSessionLockV1, SessionLockState> for DrmSessionState {
             SessionLockState,
             DrmSessionState,
         >>::request(state, client, lock, request, data, dhandle, data_init);
+    }
+}
+
+/// Lock surfaces handed to a refused lock object. They have no output and
+/// ignore every request; they exist only so the client's new object is valid.
+impl Dispatch<ExtSessionLockSurfaceV1, InertLockSurface> for DrmSessionState {
+    fn request(
+        _state: &mut Self,
+        _client: &Client,
+        _surface: &ExtSessionLockSurfaceV1,
+        _request: ext_session_lock_surface_v1::Request,
+        _data: &InertLockSurface,
+        _dhandle: &DisplayHandle,
+        _data_init: &mut DataInit<'_, Self>,
+    ) {
     }
 }
 
