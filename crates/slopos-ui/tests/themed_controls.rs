@@ -1493,3 +1493,85 @@ const FOCUS_RING_GOLDEN: &[u64] = &[
     15500591246120013375,
     16646879282901459301,
 ];
+
+fn sample_open_with() -> slopos_ui::controls::open_with::OpenWithChooser {
+    use slopos_ui::controls::open_with::{OpenWithChooser, OpenWithItem};
+    let mut chooser = OpenWithChooser::new(
+        1,
+        "Open With",
+        "notes.txt",
+        vec![
+            OpenWithItem {
+                label: "Text Editor".into(),
+                is_default: true,
+            },
+            OpenWithItem {
+                label: "Files".into(),
+                is_default: false,
+            },
+        ],
+    );
+    chooser.layout((320, 200));
+    chooser
+}
+
+#[test]
+fn open_with_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(320, 200, |surface, _| {
+        let mut chooser = sample_open_with();
+        chooser.paint(surface).unwrap();
+    });
+    assert_eq!(hashes, OPEN_WITH_GOLDEN, "Classic open-with output changed");
+}
+const OPEN_WITH_GOLDEN: &[u64] = &[
+    5521006347096059197,
+    3201069388241365504,
+    323690486230239876,
+    14106982003386986310,
+    5654746889015742650,
+    12295188824111505430,
+    14060174911494067051,
+    1299864520295770476,
+];
+
+/// The Open With sheet has the dialog's frame: square with a hard shadow in
+/// Classic, one rounded frame with the soft shadow in a flat style.
+#[test]
+fn open_with_frame_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(320, 200, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let mut chooser = sample_open_with();
+            let bounds = chooser.bounds();
+            chooser.paint(&surface).unwrap();
+            let corner = surface
+                .pixel((bounds.x as u32) * factor, (bounds.y as u32) * factor)
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} sheet corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} sheet corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}

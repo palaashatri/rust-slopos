@@ -224,6 +224,11 @@ impl OpenWithChooser {
         OpenWithOutcome::Changed
     }
 
+    /// The sheet's rectangle, as laid out.
+    pub fn bounds(&self) -> Rect {
+        self.bounds
+    }
+
     pub fn paint(&mut self, surface: &RasterSurface) -> Result<(), RenderError> {
         let colors = palette();
         surface.fill_rect(
