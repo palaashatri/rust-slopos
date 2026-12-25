@@ -262,18 +262,27 @@ pub fn display_key(display: &str) -> String {
         .unwrap_or(display);
     let (host, number) = rest.rsplit_once(':').unwrap_or(("", rest));
     let number = number.split('.').next().unwrap_or("");
-    let host = if host.is_empty() { "local" } else { host };
-    format!("{host}-{number}")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(128)
-        .collect()
+    // Anything but a letter, digit or '-' is written as its code, so two
+    // different names cannot fold into one.
+    let safe = |text: &str| -> String {
+        text.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c.to_string()
+                } else {
+                    format!("_{:x}_", u32::from(c))
+                }
+            })
+            .collect()
+    };
+    // A named host is marked as one, so no host name can stand for the local
+    // display.
+    let key = if host.is_empty() {
+        format!("local-{}", safe(number))
+    } else {
+        format!("host-{}-{}", safe(host), safe(number))
+    };
+    key.chars().take(128).collect()
 }
 
 /// Changes display sleep on a thread of its own. Each change is a round trip
@@ -1090,6 +1099,14 @@ mod tests {
         KeepAwake::new(record.0.clone()).recover(&display);
         assert!(display.sleeps.get(), "display sleep is back on");
         assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn different_x_servers_never_share_a_record() {
+        // A host that happens to be called "local" is not the local display,
+        // and hosts that differ only in punctuation are different machines.
+        assert_ne!(display_key(":0"), display_key("local:0"));
+        assert_ne!(display_key("a.b:0"), display_key("a_b:0"));
     }
 
     #[test]
