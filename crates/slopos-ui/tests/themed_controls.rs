@@ -815,3 +815,76 @@ fn tabs_frame_follows_the_style() {
         |colors| colors.bevel_shadow,
     );
 }
+
+fn sample_tab_bar(font: &Font) -> slopos_ui::controls::tab_bar::Tabs {
+    use slopos_ui::controls::tab_bar::Tabs;
+    let mut bar = Tabs::new(1, "Sections", &["General", "Display", "Sound"], 0);
+    bar.layout(10, 10, 240, font);
+    bar
+}
+
+#[test]
+fn tab_bar_classic_output_is_unchanged() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    let hashes = golden_hashes(280, 40, |surface, _| {
+        let mut bar = sample_tab_bar(&font);
+        bar.focused = true;
+        bar.paint(surface, &font).unwrap();
+    });
+    assert_eq!(hashes, TAB_BAR_GOLDEN, "Classic tab bar output changed");
+}
+const TAB_BAR_GOLDEN: &[u64] = &[
+    6985151399455597023,
+    4186194798645454105,
+    14267711891932981535,
+    11710116930285090425,
+    14896743371981693945,
+    11691915565621195660,
+    4071056240906263539,
+    13254888238211803777,
+];
+
+/// Tabs are button plates, so an unselected tab's outline is square in
+/// Classic and rounded in a flat style. Its shadow is clipped to the tab
+/// rectangle (the tab bar's capped-tab clip rule), so only the outline is
+/// checked here: the top edge, 4px in from the tab's left side.
+#[test]
+fn tab_bar_tabs_follow_the_style() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(280, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let bar = sample_tab_bar(&font);
+            let tab = bar.tab_bounds(1).unwrap();
+            bar.paint(&surface, &font).unwrap();
+            let edge = surface
+                .pixel(
+                    ((tab.x + 4) * factor as i32) as u32,
+                    (tab.y * factor as i32) as u32,
+                )
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    edge,
+                    opaque(colors.ink),
+                    "{} tab corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    edge,
+                    opaque(colors.ink),
+                    "{} tab corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
