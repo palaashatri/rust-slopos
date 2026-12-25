@@ -25,7 +25,7 @@ env:
 jobs:
   x11-runtime-smoke:
     name: Xvfb + Openbox behavior and visual smoke
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +61,7 @@ jobs:
   x11-appmenu-real:
     name: Manual real AppMenu importer evidence
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -118,7 +118,7 @@ jobs:
   x11-arch-app-matrix:
     name: Manual Arch upstream applications and game evidence
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -182,7 +182,7 @@ jobs:
 
   x11-native-journeys:
     name: Native app and shell journeys (Xvfb + Openbox)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -243,7 +243,7 @@ jobs:
 
   x11-performance:
     name: bounded X11 long-run benchmark
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -268,7 +268,7 @@ jobs:
 
   x11-resolution-matrix:
     name: X11 geometry QA (${{ matrix.screen }} scale=${{ matrix.scale }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false

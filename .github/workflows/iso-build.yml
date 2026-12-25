@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-arch-iso:
     name: Arch Linux x86_64 Live ISO
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -62,7 +62,7 @@ jobs:
 
   build-debian-iso:
     name: Debian x86_64 Live ISO
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -70,20 +70,31 @@ jobs:
       - name: Confirm exact source revision
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
-      - name: Install ISO build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            live-build debootstrap xorriso isolinux syslinux-common \
-            build-essential pkg-config libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev libxrandr-dev libssl-dev libdbus-1-dev libpam0g-dev libclang-dev
-
+      # Inside bookworm, the release the image installs: its live-build takes
+      # this script's options (Ubuntu ships an older fork that does not), and
+      # binaries built here start against the image's glibc.
       - name: Build Debian Live ISO
         shell: bash
         run: |
           set -euo pipefail
-          OUT_DIR="$GITHUB_WORKSPACE/artifacts/iso" \
-            WORK_DIR="$RUNNER_TEMP/slopos-debian-live-work" \
-            sudo -E env "PATH=$PATH" bash packaging/iso/build-debian-iso.sh
+          mkdir -p artifacts/iso
+          docker run --privileged --rm \
+            --volume "$GITHUB_WORKSPACE:/workspace" \
+            --workdir /workspace \
+            rust:bookworm \
+            bash -lc '
+              set -euo pipefail
+              export PATH="/usr/local/cargo/bin:$PATH"
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                live-build debootstrap xorriso isolinux syslinux-common pkg-config \
+                libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libx11-dev \
+                libxrandr-dev libssl-dev libdbus-1-dev libpam0g-dev libclang-dev
+              OUT_DIR=/workspace/artifacts/iso \
+                WORK_DIR=/tmp/slopos-debian-live-work \
+                bash /workspace/packaging/iso/build-debian-iso.sh
+            '
+          sudo chown -R "$USER:$USER" artifacts/iso
           test -s artifacts/iso/slopos-i-debian-live-amd64.iso
           test -s artifacts/iso/slopos-i-debian-live-amd64.iso.sha256
           sha256sum --check artifacts/iso/slopos-i-debian-live-amd64.iso.sha256
