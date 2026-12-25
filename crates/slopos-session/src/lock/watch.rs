@@ -11,7 +11,8 @@ use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -310,11 +311,40 @@ fn settle_left_over(owns_name: bool, keep_awake: &KeepAwake, display: &dyn Displ
 }
 
 /// Apply the watcher's hold to the display until the channel closes.
+/// Where the watcher says whether the display is to be kept awake. Only the
+/// latest value waits, so that an X server which stops answering the
+/// display-power thread cannot grow a queue in the watcher.
+struct Wakefulness {
+    latest: Arc<AtomicBool>,
+    wake: SyncSender<()>,
+}
+
+impl Wakefulness {
+    fn send(&self, awake: bool) {
+        self.latest.store(awake, Ordering::SeqCst);
+        // A wake already waiting reads this value too.
+        let _ = self.wake.try_send(());
+    }
+}
+
+fn latest_value() -> (Wakefulness, impl Iterator<Item = bool>) {
+    let latest = Arc::new(AtomicBool::new(false));
+    let (wake, woken) = mpsc::sync_channel(1);
+    let sender = Wakefulness {
+        latest: Arc::clone(&latest),
+        wake,
+    };
+    let changes = woken
+        .into_iter()
+        .map(move |()| latest.load(Ordering::SeqCst));
+    (sender, changes)
+}
+
 fn serve_display_power(
     owns_name: bool,
     keep_awake: &KeepAwake,
     display: &dyn DisplayPower,
-    changes: mpsc::Receiver<bool>,
+    changes: impl IntoIterator<Item = bool>,
 ) {
     settle_left_over(owns_name, keep_awake, display);
     for awake in changes {
@@ -334,8 +364,8 @@ fn serve_display_power(
 fn spawn_idle_hold(
     serve: impl FnOnce() -> zbus::Result<inhibit::Service> + Send + 'static,
     record: PathBuf,
-) -> Sender<bool> {
-    let (sender, receiver) = mpsc::channel::<bool>();
+) -> Wakefulness {
+    let (sender, receiver) = latest_value();
     let spawned = thread::Builder::new()
         .name("display-power".into())
         .spawn(move || {
@@ -354,7 +384,7 @@ fn spawn_idle_hold(
                 ),
                 Err(error) => {
                     log::warn!("display sleep is not changed: {error}");
-                    for _ in receiver {}
+                    receiver.for_each(drop);
                 }
             }
         });
@@ -471,7 +501,7 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
             Message::HoldsChanged => {
                 let report = holds.take();
                 watcher.hear(report);
-                let _ = display_power.send(report.held);
+                display_power.send(report.held);
             }
         }
     }
@@ -1274,6 +1304,17 @@ mod tests {
         serve_display_power(false, &KeepAwake::new(record.0.clone()), &display, received);
         assert!(!display.sleeps.get(), "the owner's hold is still on");
         assert!(record.0.exists());
+    }
+
+    #[test]
+    fn a_display_thread_that_stalls_is_left_only_the_latest_state() {
+        let (sender, changes) = latest_value();
+        for _ in 0..1000 {
+            sender.send(true);
+            sender.send(false);
+        }
+        drop(sender);
+        assert_eq!(changes.collect::<Vec<_>>(), [false]);
     }
 
     #[test]

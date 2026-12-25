@@ -375,7 +375,12 @@ async fn ask(
                     "late inhibition",
                 )
                 .detach();
-            Err(Refusal::Other("the screen saver did not answer".into()))
+            // A successor that took the name meanwhile has not been asked.
+            if replaced(saver, &owner).await {
+                Err(Refusal::Absent)
+            } else {
+                Err(Refusal::Other("the screen saver did not answer".into()))
+            }
         }
     }
 }
@@ -1402,6 +1407,22 @@ mod tests {
 
         let (calls, received) = mpsc::channel();
         let _second = screen_saver(&bus, calls, Gate::default(), Gate::default());
+        assert_eq!(next(&received), "Inhibit org.example.Player: a film");
+    }
+
+    #[test]
+    fn a_replaced_screen_saver_that_stays_silent_does_not_end_the_request() {
+        let bus = private_bus();
+        let (calls, asked) = mpsc::channel();
+        let former = serving(&bus, SilentScreenSaver(calls));
+        let portal = portal_on(&bus);
+        let frontend = connect(&bus).build().unwrap();
+        inhibit_at(&frontend, &portal, HANDLE, IDLE).unwrap();
+        asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        former.release_name(SAVER).unwrap();
+
+        let (calls, received) = mpsc::channel();
+        let _successor = screen_saver(&bus, calls, Gate::default(), Gate::default());
         assert_eq!(next(&received), "Inhibit org.example.Player: a film");
     }
 
