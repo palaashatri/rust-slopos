@@ -9,6 +9,7 @@ use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -177,35 +178,87 @@ impl PamCheck {
     /// Run the check on a helper thread and wait at most `timeout` for it. On
     /// timeout the helper is left to finish (libpam cannot be interrupted) and
     /// its late answer is discarded.
-    pub fn check(&mut self, user: &str, password: &str) -> Verdict {
+    /// Start the check and return at once. `deliver` runs on a helper thread
+    /// with the verdict, or `Unavailable` at the deadline, so the event loop
+    /// never waits for PAM (#233). The password is copied into zeroed memory
+    /// for the helper.
+    pub fn check_in_background(
+        &self,
+        user: &str,
+        password: &str,
+        deliver: impl FnOnce(Verdict) + Send + 'static,
+    ) {
         let user = user.to_owned();
         let password = Zeroizing::new(password.to_owned());
         let authenticate = Arc::clone(&self.authenticate);
-        let (answer, received) = mpsc::channel();
+        let timeout = self.timeout;
+        // Keep the callback where a failed spawn can still reach it.
+        let slot: Arc<Mutex<Option<Callback>>> = Arc::new(Mutex::new(Some(Box::new(deliver))));
+        let for_thread = Arc::clone(&slot);
         let spawned = thread::Builder::new()
             .name("slopos-pam".to_owned())
             .spawn(move || {
-                let verdict = authenticate(user.as_str(), password.as_str());
-                let _ = answer.send(verdict);
+                let verdict = verdict_within(authenticate, user, password, timeout);
+                if let Some(deliver) = take_callback(&for_thread) {
+                    deliver(verdict);
+                }
             });
         if let Err(error) = spawned {
             log::error!("cannot start the PAM check: {error}");
-            return Verdict::Unavailable;
-        }
-        match received.recv_timeout(self.timeout) {
-            Ok(verdict) => verdict,
-            Err(RecvTimeoutError::Timeout) => {
-                log::error!(
-                    "PAM did not answer within {:?}; the screen stays locked",
-                    self.timeout
-                );
-                Verdict::Unavailable
+            if let Some(deliver) = take_callback(&slot) {
+                deliver(Verdict::Unavailable);
             }
-            // The helper ended without answering (it panicked): no verdict.
-            Err(RecvTimeoutError::Disconnected) => Verdict::Unavailable,
         }
     }
+
+    /// Run the check and wait for its verdict.
+    #[cfg(test)]
+    pub fn check(&mut self, user: &str, password: &str) -> Verdict {
+        let (sender, received) = mpsc::channel();
+        self.check_in_background(user, password, move |verdict| {
+            let _ = sender.send(verdict);
+        });
+        received.recv().unwrap_or(Verdict::Unavailable)
+    }
 }
+
+fn take_callback(slot: &Mutex<Option<Callback>>) -> Option<Callback> {
+    slot.lock().ok().and_then(|mut guard| guard.take())
+}
+
+/// Run one authentication and wait at most `timeout` for it. On timeout the
+/// inner thread is left to finish (libpam cannot be interrupted) and its late
+/// answer is dropped. A panic inside it is `Unavailable`.
+fn verdict_within(
+    authenticate: Arc<Authenticator>,
+    user: String,
+    password: Zeroizing<String>,
+    timeout: Duration,
+) -> Verdict {
+    let (answer, received) = mpsc::channel();
+    let spawned = thread::Builder::new()
+        .name("slopos-pam-check".to_owned())
+        .spawn(move || {
+            let verdict = authenticate(user.as_str(), password.as_str());
+            let _ = answer.send(verdict);
+        });
+    if let Err(error) = spawned {
+        log::error!("cannot start the PAM check: {error}");
+        return Verdict::Unavailable;
+    }
+    match received.recv_timeout(timeout) {
+        Ok(verdict) => verdict,
+        Err(RecvTimeoutError::Timeout) => {
+            log::error!("PAM did not answer within {timeout:?}; the screen stays locked");
+            Verdict::Unavailable
+        }
+        // The helper ended without answering (it panicked): no verdict.
+        Err(RecvTimeoutError::Disconnected) => Verdict::Unavailable,
+    }
+}
+
+/// The place a verdict is delivered to.
+type Callback = Box<dyn FnOnce(Verdict) + Send>;
 
 /// One PAM check on the calling thread: authenticate, then the account check.
 fn authenticate_once(user: &str, password: &str) -> Verdict {
@@ -354,6 +407,28 @@ mod tests {
         let verdict = check.check("alice", "anything");
         let _ = release.send(());
         assert_eq!(verdict, Verdict::Unavailable);
+    }
+
+    #[test]
+    fn a_check_in_the_background_returns_at_once_and_reports_the_verdict() {
+        let fake: Arc<Authenticator> = Arc::new(|_: &str, _: &str| {
+            thread::sleep(Duration::from_millis(300));
+            Verdict::Accepted
+        });
+        let check = PamCheck::with_authenticator(fake, PAM_TIMEOUT);
+        let (sender, received) = mpsc::channel();
+        let started = Instant::now();
+        check.check_in_background("alice", "pw", move |verdict| {
+            let _ = sender.send(verdict);
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(150),
+            "the caller waited for PAM"
+        );
+        let verdict = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("verdict delivered");
+        assert_eq!(verdict, Verdict::Accepted);
     }
 
     #[test]

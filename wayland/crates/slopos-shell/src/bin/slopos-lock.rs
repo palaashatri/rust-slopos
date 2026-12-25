@@ -33,6 +33,7 @@ mod linux {
     use smithay_client_toolkit::delegate_session_lock;
     use smithay_client_toolkit::delegate_shm;
     use smithay_client_toolkit::output::{OutputHandler, OutputState};
+    use smithay_client_toolkit::reexports::calloop::channel;
     use smithay_client_toolkit::reexports::calloop::EventLoop;
     use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
     use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -66,6 +67,11 @@ mod linux {
         user: String,
         pam: PamCheck,
         attempts: Attempts,
+        /// A PAM check is running; further Enter presses wait for its verdict.
+        checking: bool,
+        /// Verdicts from the PAM helper thread wake the event loop.
+        verdicts: channel::Sender<Verdict>,
+        qh: QueueHandle<Self>,
         exit: bool,
     }
 
@@ -74,6 +80,7 @@ mod linux {
             conn: Connection,
             globals: &wayland_client::globals::GlobalList,
             qh: &QueueHandle<Self>,
+            verdicts: channel::Sender<Verdict>,
         ) -> Self {
             Self {
                 conn,
@@ -91,21 +98,38 @@ mod linux {
                 user: current_user_name().unwrap_or_default(),
                 pam: PamCheck::new(),
                 attempts: Attempts::new(),
+                checking: false,
+                verdicts,
+                qh: qh.clone(),
                 exit: false,
             }
         }
 
-        /// Check the typed password with PAM. While a wrong-password wait is
-        /// running the attempt is not checked and the typed text stays.
+        /// Start a PAM check of the typed password. The check runs off the
+        /// event loop; [`Self::on_verdict`] gets the answer. While a
+        /// wrong-password wait is running, or a check is pending, Enter does
+        /// nothing and the typed text stays.
         fn try_unlock(&mut self) {
-            if self.user.is_empty() {
+            if self.checking || self.user.is_empty() {
                 return;
             }
-            let now = std::time::Instant::now();
-            if self.attempts.blocked_for(now).is_some() {
+            if self
+                .attempts
+                .blocked_for(std::time::Instant::now())
+                .is_some()
+            {
                 return;
             }
-            let verdict = self.pam.check(&self.user, &self.entered_password);
+            self.checking = true;
+            let verdicts = self.verdicts.clone();
+            self.pam
+                .check_in_background(&self.user, &self.entered_password, move |verdict| {
+                    let _ = verdicts.send(verdict);
+                });
+        }
+
+        fn on_verdict(&mut self, verdict: Verdict) {
+            self.checking = false;
             self.attempts.record(verdict, std::time::Instant::now());
             match verdict {
                 Verdict::Accepted => {
@@ -115,7 +139,11 @@ mod linux {
                     let _ = self.conn.roundtrip();
                     self.exit = true;
                 }
-                Verdict::Rejected => self.entered_password.clear(),
+                Verdict::Rejected => {
+                    self.entered_password.clear();
+                    let qh = self.qh.clone();
+                    self.repaint(&qh);
+                }
                 Verdict::Unavailable => {}
             }
         }
@@ -545,7 +573,16 @@ mod linux {
         let qh = event_queue.handle();
 
         let mut event_loop = EventLoop::try_new()?;
-        let mut app = LockApp::new(conn.clone(), &globals, &qh);
+        let (verdict_sender, verdict_channel) = channel::channel::<Verdict>();
+        let mut app = LockApp::new(conn.clone(), &globals, &qh, verdict_sender);
+        event_loop
+            .handle()
+            .insert_source(verdict_channel, |event, _, app: &mut LockApp| {
+                if let channel::Event::Msg(verdict) = event {
+                    app.on_verdict(verdict);
+                }
+            })
+            .map_err(|e| anyhow::anyhow!("verdict channel: {e}"))?;
 
         app.session_lock = Some(
             app.session_lock_state
@@ -557,9 +594,10 @@ mod linux {
             .insert(event_loop.handle())
             .map_err(|e| anyhow::anyhow!("WaylandSource: {e}"))?;
 
+        // Block until Wayland or a PAM verdict wakes the loop (#233).
         while !app.exit {
             event_loop
-                .dispatch(std::time::Duration::from_millis(16), &mut app)
+                .dispatch(None, &mut app)
                 .map_err(|e| anyhow::anyhow!("dispatch: {e}"))?;
         }
 
@@ -570,6 +608,22 @@ mod linux {
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     linux::main()
+}
+
+#[cfg(test)]
+mod loop_tests {
+    /// The lock waits for Wayland events and PAM answers; it does not wake up
+    /// every few milliseconds to look (#233). The literals are split so this
+    /// test does not match itself.
+    #[test]
+    fn the_lock_blocks_on_events_instead_of_a_timer() {
+        let source = include_str!("slopos-lock.rs");
+        assert!(source.contains("dispatch(None"), "the loop must block");
+        assert!(
+            !source.contains(concat!("from_millis", "(16)")),
+            "the 16 ms poll is back"
+        );
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
