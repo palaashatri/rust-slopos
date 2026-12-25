@@ -321,12 +321,9 @@ fn format_for(source: Source, machine: &sources::Machine) -> Option<Format> {
 }
 
 /// The note under a source's results. AUR helpers share pacman's parser;
-/// yay's output was captured but paru's was not, so AUR keeps its own note.
-fn results_caveat(source: Source, machine: &sources::Machine) -> Option<&'static str> {
-    if source == Source::Aur {
-        return Some(backends::AUR_CAVEAT);
-    }
-    format_for(source, machine).and_then(Format::caveat)
+/// yay's output was captured but paru's was not, so AUR says so.
+fn results_caveat(source: Source) -> Option<&'static str> {
+    (source == Source::Aur).then_some(backends::AUR_CAVEAT)
 }
 
 /// The label of a source's switch: what pressing it does.
@@ -1101,7 +1098,7 @@ impl SoftwareApp {
             return true;
         }
         let label = self.active_label();
-        let caveat = results_caveat(self.active, &self.environment.machine)
+        let caveat = results_caveat(self.active)
             .map(|text| format!(" {text}"))
             .unwrap_or_default();
         match result {
@@ -2829,11 +2826,7 @@ mod tests {
         assert_eq!(app.rows.len(), 2);
         assert_eq!(app.selected().unwrap().name, "zstd");
         assert!(!app.primary.enabled, "no install without pkexec");
-        assert!(
-            app.status.contains("2 matches") && !app.status.contains("not been checked"),
-            "apt's layout is verified, so its results carry no caveat: {}",
-            app.status
-        );
+        assert!(app.status.contains("2 matches"), "{}", app.status);
 
         // Enter names the missing tool instead of installing.
         app.event(&key_event(Key::Enter), &mut control);
@@ -3889,25 +3882,37 @@ mod tests {
     }
 
     #[test]
-    fn results_from_a_source_whose_layout_is_unverified_say_so() {
+    fn aur_results_say_that_paru_is_unchecked() {
         let dir = tempfile::tempdir().unwrap();
-        let mut app = apt_app(
-            dir.path(),
-            &["apt-cache", "pkexec", "snap"],
+        let sources = Sources {
+            trust: dir.path().join("trust.json"),
+            catalogue: None,
+        };
+        let environment = Environment {
+            machine: sources::Machine {
+                family: Some(sources::Family::Pacman),
+                arch_linux: true,
+            },
+            config_path: dir.path().join("software.conf"),
+            tool_present: Arc::new(|name: &str| ["pacman", "paru", "pkexec"].contains(&name)),
+            flatpak_repos: Vec::new(),
+            flatpak_remotes_d: Vec::new(),
+        };
+        let mut app = SoftwareApp::new(
+            sources,
+            Layout::for_home(&dir.path().join("home")),
+            "x86_64",
+            network_installer(None),
+            Arc::new(Mutex::new(None)),
+            environment,
             zstd_commands(unused_install()),
         );
-        app.set_option(Source::Snap, true);
-        app.select_tab(Source::Snap);
-        assert_eq!(app.active, Source::Snap, "{}", app.status);
-        // The fake runner answers with apt-style lines, which the Snap parser
-        // does not list; the line still carries the caveat.
+        app.set_option(Source::Aur, true);
+        app.select_tab(Source::Aur);
+        assert_eq!(app.active, Source::Aur, "{}", app.status);
         search_for(&mut app, "zstd");
         wait_for_work(&mut app);
-        assert!(
-            app.status.contains("not been checked on a live system"),
-            "{}",
-            app.status
-        );
+        assert!(app.status.contains("not paru"), "{}", app.status);
     }
 
     #[test]
@@ -4024,21 +4029,11 @@ mod tests {
     }
 
     #[test]
-    fn aur_results_keep_a_yay_only_note_but_pacman_results_do_not() {
-        let arch = sources::Machine {
-            family: Some(sources::Family::Pacman),
-            arch_linux: true,
-        };
-        assert_eq!(results_caveat(Source::Native, &arch), None);
-        assert_eq!(
-            results_caveat(Source::Aur, &arch),
-            Some(backends::AUR_CAVEAT)
-        );
-        let fedora = sources::Machine {
-            family: Some(sources::Family::Dnf),
-            arch_linux: false,
-        };
-        assert!(results_caveat(Source::Native, &fedora).is_some_and(|c| c.contains("dnf4")));
+    fn only_aur_results_carry_a_note() {
+        for source in [Source::Native, Source::Flatpak, Source::Snap] {
+            assert_eq!(results_caveat(source), None);
+        }
+        assert_eq!(results_caveat(Source::Aur), Some(backends::AUR_CAVEAT));
     }
 
     #[test]

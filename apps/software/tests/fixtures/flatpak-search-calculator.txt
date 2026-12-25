@@ -1,0 +1,30 @@
+org.kde.kalk	Calculator	A feature rich calculator	26.12.0
+app.curocalc.calculator	Curo Calculator	Financial calculations simplified	2.6.2
+io.github.johannesboehler2.BmiCalculator	BMI Calculator	Calculate your BMI	1.6.3
+uno.platform.uno-calculator	Uno Calculator	Linux port of the Microsoft Windows calculator app	1.2.9
+io.github.yesser_studios.Yesser-Calculator	Yesser Calculator	Extend your calculator	1.4.0
+io.github.jordanl2.ModularCalculator	Modular Calculator	A powerful, scriptable, modular calculator aimed at scientific, engineering or computing work.	1.5.8
+io.github.deaen.awesomecalculator	awesome calculator	AWESOME calculator program	2.2
+com.expidusos.calculator	Calculator	ExpidusOS Calculator	0.1.1-alpha
+io.github.mike632t.x11-calc	RPN Calculator	HP Calculator Simulator	0.26.0252
+org.gnome.Calculator	Calculator	Perform arithmetic, scientific or financial calculations	51.1
+io.liri.Calculator	Liri Calculator	Perform arithmetic or scientific calculations	1.3.0
+dev.edfloreshz.Calculator	Calculator	Beyond the equation	0.2.1
+io.github.heidefinnischen.cuneo	Cuneo	Widget-like Calculator and Conversion tool	1.1
+io.github.elahpeca.Eigen	Eigen	Nice and simple matrix calculator	1.0.4
+io.github.archisman_panigrahi.wombat	Wombat	Unit aware scientific calculator	0.8.0
+com.alliedbits.ABCalcPlus	ABCalc Plus	Programmable calculator for complex expressions	1.6.1
+io.gitlab.leesonwai.Sums	Sums	Calculate with postfix notation	0.16
+io.github.philippkosarev.bmi	BMI	Calculate body health metrics	v5.0
+com.github.subhadeepjasu.pebbles	Pebbles	Perform advanced calculations with ease	3.1.1
+io.github.vmkspv.netsleuth	Netsleuth	Calculate IP subnets	1.1.5
+io.github.ronniedroid.concessio	Concessio	Understand file permissions	v1.0.0
+com.yutovo.yutovo	Yutovo	Visual math notebook	2.0.1
+org.speedcrunch.SpeedCrunch	SpeedCrunch	High-precision calculator	1.2.0
+org.kde.kcalc	KCalc	Scientific calculator	26.12.0
+org.kde.kalgebra	KAlgebra	Graph Calculator	26.12.0
+org.gnome.Genius	Genius	Genius is a general purpose calculator program	1.0.29
+net.imaginaryinfinity.Squiid	Squiid	Advanced algebraic & RPN calculator	1.3.0
+io.gitlab.elescoute.password	Password	Password calculator and generator	1.6.8
+io.github.Qalculate	Qalculate! (GTK UI)	Powerful and easy to use calculator	5.13.0
+io.github.Qalculate.qalculate-qt	Qalculate! (Qt UI)	Powerful and easy to use calculator	5.13.0

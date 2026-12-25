@@ -43,48 +43,6 @@ pub enum Format {
     Snap,
 }
 
-/// How far a parser's input layout has been checked against the real tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Verification {
-    /// The layout is pinned by output captured from the tool (see the
-    /// fixture named in the tests), run on the date and version given.
-    Captured(&'static str),
-    /// One layout is captured (named here) but the tool also prints another
-    /// that is not, and the output does not say which this was.
-    Partly(&'static str),
-    /// The layout is written from the tool's documentation or from memory and
-    /// has not been compared with a live install. The Software window says so.
-    Unverified,
-}
-
-impl Format {
-    /// What is known about this parser's input. Update this only together
-    /// with a captured fixture and its test.
-    pub fn verification(self) -> Verification {
-        match self {
-            Format::Apt => Verification::Captured("apt 2.8.3, Ubuntu 24.04"),
-            Format::Dnf => Verification::Partly("dnf5 5.4.6, Fedora container image"),
-            Format::Pacman => Verification::Captured("pacman 7.1.0, Arch Linux container image"),
-            Format::Flatpak | Format::Snap => Verification::Unverified,
-        }
-    }
-
-    /// A short note for the results line when the layout is not fully verified.
-    pub fn caveat(self) -> Option<&'static str> {
-        match self.verification() {
-            Verification::Captured(_) => None,
-            Verification::Partly(_) => Some(
-                "Only the dnf5 layout has been checked against the real tool; the older dnf4 layout is read from documentation, so entries may be missing or wrong on dnf4.",
-            ),
-            Verification::Unverified => Some(UNVERIFIED_CAVEAT),
-        }
-    }
-}
-
-/// The results-line note for output whose layout has not been checked on a
-/// live system.
-pub const UNVERIFIED_CAVEAT: &str = "The list is read from this tool's text output, whose layout has not been checked on a live system here; entries may be missing or wrong.";
-
 /// The results-line note for AUR results: the layout was captured from yay
 /// only, so paru's output is still unchecked.
 pub const AUR_CAVEAT: &str = "The list is read from the AUR helper's text output. Its layout was checked against yay, not paru; entries may be missing or wrong.";
@@ -281,8 +239,8 @@ pub fn parse_pacman(text: &str) -> Vec<Package> {
 
 /// Tab-separated `application`, `name`, `description`, `version` columns, as
 /// requested by `--columns`. An `Application ID` heading line is skipped.
-/// Not verified: no Flatpak was available to capture `flatpak search --columns`
-/// output (see [`Format::verification`]); the window labels these results.
+/// Captured from Flatpak 1.16.6 (`tests/fixtures/flatpak-search-calculator.txt`),
+/// which prints no heading.
 pub fn parse_flatpak(text: &str) -> Vec<Package> {
     text.lines()
         .filter_map(|line| {
@@ -342,7 +300,10 @@ pub fn parse_snap(text: &str) -> Vec<Package> {
             continue;
         }
         let version = slice(version_at, publisher_at.unwrap_or(summary_at));
+        // A verified publisher carries a mark: asterisks, or a symbol in a
+        // UTF-8 locale. It is not part of the name.
         let origin = publisher_at.map_or_else(String::new, |from| slice(from, publisher_end));
+        let origin = origin.trim_end_matches(['*', '✓', '✪']).to_owned();
         let summary = slice(summary_at, usize::MAX);
         packages.push(Package {
             id: name.clone(),
@@ -393,7 +354,7 @@ aur/librewolf-bin 130.0.1-1 (+40 1.20) [installed]
     Community-maintained fork of Firefox
 ";
 
-    /// Unverified: `dnf search` output as documented, with headings and a wrapped header line.
+    /// Made up, for the heading and wrapped-line cases the captures lack.
     const DNF: &str = "\
 Last metadata expiration check: 0:12:33 ago on Mon 02 Nov 2026 10:00:00 AM UTC.
 === Name Exactly Matched: firefox ===
@@ -403,7 +364,7 @@ gnome-web.x86_64 : Web browser for GNOME : a second colon
 python3.12.noarch : Interpreter with a dot in the name
 ";
 
-    /// Unverified: `flatpak search --columns` output as understood from its manual (tab-separated).
+    /// Made up, for a heading line and an empty id, which the capture lacks.
     const FLATPAK: &str = "\
 Application ID\tName\tDescription\tVersion
 org.mozilla.firefox\tFirefox\tWeb browser by Mozilla\t131.0
@@ -411,7 +372,7 @@ org.gnome.Calculator\tCalculator\tPerform arithmetic\t
 \tNo name\tdropped because the id is empty\t
 ";
 
-    /// Unverified: `snap find` output as understood from its manual: aligned columns with a check mark.
+    /// Made up, for the check mark a UTF-8 locale prints.
     const SNAP: &str = "\
 Name       Version     Publisher      Notes  Summary
 firefox    131.0-1     mozilla✓       -      Mozilla's Firefox web browser
@@ -475,25 +436,6 @@ vlc        3.0.21      videolan✓      -      Media player
     }
 
     #[test]
-    fn caveats_follow_what_was_captured() {
-        for format in [Format::Apt, Format::Pacman] {
-            assert!(matches!(format.verification(), Verification::Captured(_)));
-            assert_eq!(format.caveat(), None);
-        }
-        assert!(matches!(
-            Format::Dnf.verification(),
-            Verification::Partly(_)
-        ));
-        assert!(Format::Dnf.caveat().is_some_and(|c| c.contains("dnf4")));
-        for format in [Format::Flatpak, Format::Snap] {
-            assert_eq!(format.verification(), Verification::Unverified);
-            assert!(format
-                .caveat()
-                .is_some_and(|c| c.contains("not been checked")));
-        }
-    }
-
-    #[test]
     fn pacman_parser_reads_repo_name_version_and_description() {
         let packages = parse_pacman(PACMAN);
         assert_eq!(packages.len(), 4);
@@ -552,6 +494,54 @@ vlc        3.0.21      videolan✓      -      Media player
         assert!(packages.len() > 10);
     }
 
+    /// Captured with `dnf -q search zstd` (dnf 4.14.0, Rocky Linux 9 image).
+    const DNF4_REAL: &str = include_str!("../tests/fixtures/dnf4-search-zstd.txt");
+
+    #[test]
+    fn dnf_parser_reads_real_dnf4_output() {
+        let packages = parse_dnf(DNF4_REAL);
+        assert_eq!(packages[0].name, "zstd");
+        assert_eq!(packages[0].summary, "Zstd compression library");
+        assert_eq!(packages.iter().filter(|p| p.name == "libzstd").count(), 1);
+        assert!(packages
+            .iter()
+            .all(|p| !p.name.contains('=') && !p.summary.is_empty()));
+        let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["zstd", "libzstd", "libzstd-devel", "qat-zstd-plugin"]
+        );
+    }
+
+    /// The first rows of `flatpak search --columns=application,name,
+    /// description,version calculator` (Flatpak 1.16.6, Debian, Flathub).
+    #[test]
+    fn flatpak_parser_reads_real_flatpak_output() {
+        let text = include_str!("../tests/fixtures/flatpak-search-calculator.txt");
+        let packages = parse(Format::Flatpak, text);
+        assert_eq!(packages.len(), text.lines().count(), "no row is dropped");
+        assert_eq!(packages[0].id, "org.kde.kalk");
+        assert_eq!(packages[0].name, "Calculator");
+        assert_eq!(packages[0].summary, "A feature rich calculator");
+        assert_eq!(packages[0].version, "26.12.0");
+        assert!(packages.iter().all(|p| !p.version.is_empty()));
+    }
+
+    /// The first rows of `snap find calculator` (snap 2.57.6, Debian).
+    #[test]
+    fn snap_parser_reads_real_snap_output() {
+        let text = include_str!("../tests/fixtures/snap-find-calculator.txt");
+        let packages = parse(Format::Snap, text);
+        assert_eq!(packages.len(), text.lines().count() - 1, "only the heading");
+        assert_eq!(packages[0].id, "calculator-linux");
+        assert_eq!(packages[0].version, "1.0.1");
+        assert_eq!(packages[0].origin, "johnycode");
+        assert_eq!(packages[0].summary, "Math Solver & Calculator");
+        // The verified mark is not part of the publisher's name.
+        let kcalc = packages.iter().find(|p| p.id == "kcalc").unwrap();
+        assert_eq!(kcalc.origin, "kde");
+    }
+
     #[test]
     fn real_yay_output_parses() {
         let text = include_str!("../tests/fixtures/yay-ss-zen-browser-bin.txt");
@@ -608,7 +598,7 @@ vlc        3.0.21      videolan✓      -      Media player
         assert_eq!(packages.len(), 3);
         assert_eq!(packages[0].name, "firefox");
         assert_eq!(packages[0].version, "131.0-1");
-        assert_eq!(packages[0].origin, "mozilla✓");
+        assert_eq!(packages[0].origin, "mozilla");
         assert_eq!(packages[0].summary, "Mozilla's Firefox web browser");
         assert_eq!(packages[1].version, "131.0.6778");
         assert_eq!(packages[2].summary, "Media player");
