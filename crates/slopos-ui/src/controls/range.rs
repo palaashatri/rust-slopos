@@ -2,8 +2,9 @@
 
 use crate::event::{AccessibilityRequest, Event, Key, PointerButton};
 use crate::foundation::geometry::Rect;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
-use crate::style::style;
+use crate::style::{style, Surface};
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
@@ -221,8 +222,20 @@ impl Slider {
     pub fn paint(&self, surface: &RasterSurface) -> Result<(), RenderError> {
         let colors = palette();
         let track = self.track();
-        surface.fill_rect(track, colors.track)?;
-        surface.stroke_rect(track, colors.bevel_shadow)?;
+        let metrics = style();
+        let flat = metrics.surface == Surface::Flat;
+        if flat {
+            paint_flat_frame(
+                surface,
+                track,
+                metrics,
+                colors.bevel_shadow,
+                Some(colors.track),
+            )?;
+        } else {
+            surface.fill_rect(track, colors.track)?;
+            surface.stroke_rect(track, colors.bevel_shadow)?;
+        }
         let filled = if self.vertical {
             // From the value up to the bottom of the track.
             let top = self.knob().y + style().knob_width as i32 / 2;
@@ -241,15 +254,17 @@ impl Slider {
             surface.fill_rect(filled, colors.thumb)?;
         }
         let knob = self.knob();
-        surface.fill_rect(knob, colors.surface)?;
-        surface.stroke_rect(
-            knob,
-            if self.enabled {
-                colors.border
-            } else {
-                colors.ink_disabled
-            },
-        )?;
+        let knob_outline = if self.enabled {
+            colors.border
+        } else {
+            colors.ink_disabled
+        };
+        if flat {
+            paint_flat_frame(surface, knob, metrics, knob_outline, Some(colors.surface))?;
+        } else {
+            surface.fill_rect(knob, colors.surface)?;
+            surface.stroke_rect(knob, knob_outline)?;
+        }
         if self.focused && self.enabled {
             super::button::paint_focus_ring(
                 surface,
