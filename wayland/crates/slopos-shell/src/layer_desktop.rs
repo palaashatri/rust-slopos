@@ -525,15 +525,39 @@ pub fn run_layer_desktop(content: Box<dyn Widget>, width: u32, height: u32) -> a
     state.layer_configure_pending = false;
     state.runtime = Some(runtime);
 
+    // The compositor's foreign-toplevel list is watched on its own thread and
+    // announced through a wake socket, so the loop wakes for it directly.
+    let foreign_wake_fd = state.runtime.as_mut().and_then(|runtime| {
+        runtime
+            .with_root_content_mut(|w| {
+                w.as_any_mut()
+                    .downcast_mut::<ShellDesktop>()
+                    .and_then(|desktop| desktop.foreign_toplevel_wake_fd())
+            })
+            .flatten()
+    });
+
     // Wake at most once a second for the menu clock. Wayland input/configure
-    // events interrupt the poll immediately; an idle shell performs no redraw.
+    // events and foreign-toplevel changes interrupt the poll immediately; an
+    // idle shell performs no redraw.
     while state.running {
-        dispatch_with_timeout(&conn, &mut event_queue, &mut state, 1_000)?;
+        let foreign_changed =
+            dispatch_with_timeout(&conn, &mut event_queue, &mut state, 1_000, foreign_wake_fd)?;
         let active_toplevel_changed =
             active_toplevel_mtime_changed(&mut state.active_toplevel_mtime);
         let spaces_state_changed = spaces_state_mtime_changed(&mut state.spaces_state_mtime);
 
         if let Some(mut runtime) = state.runtime.take() {
+            if foreign_changed {
+                // Drain the wake socket before tick() applies the queued list
+                // events, so a change that lands during the drain wakes us again.
+                runtime.with_root_content_mut(|w| {
+                    if let Some(desktop) = w.as_any_mut().downcast_mut::<ShellDesktop>() {
+                        desktop.acknowledge_foreign_toplevel_wake();
+                    }
+                });
+                runtime.mark_dirty();
+            }
             if state.layer_configure_pending {
                 let configured_output = state
                     .surfaces
@@ -623,14 +647,18 @@ fn spaces_state_mtime_changed(previous: &mut Option<SystemTime>) -> bool {
 }
 
 /// Dispatch pending Wayland events, waiting up to `timeout_ms` for new ones.
+/// Also waits on `extra_fd` (the foreign-toplevel wake socket) and returns
+/// `true` when that descriptor was readable.
 fn dispatch_with_timeout(
     conn: &Connection,
     event_queue: &mut wayland_client::EventQueue<LayerDesktopState>,
     state: &mut LayerDesktopState,
     timeout_ms: i32,
-) -> anyhow::Result<()> {
+    extra_fd: Option<i32>,
+) -> anyhow::Result<bool> {
     use std::os::fd::{AsFd, AsRawFd};
 
+    let mut foreign_changed = false;
     event_queue
         .dispatch_pending(state)
         .map_err(|e| anyhow!("dispatch_pending: {}", e))?;
@@ -648,14 +676,27 @@ fn dispatch_with_timeout(
         }
         const POLLIN: i16 = 0x0001;
 
-        let mut pfd = PollFd {
-            fd: conn.as_fd().as_raw_fd(),
-            events: POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { poll(&mut pfd, 1, timeout_ms) };
+        // A negative descriptor is ignored by poll(2), so the array is always two entries.
+        let mut pfds = [
+            PollFd {
+                fd: conn.as_fd().as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            },
+            PollFd {
+                fd: extra_fd.unwrap_or(-1),
+                events: POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready = unsafe { poll(pfds.as_mut_ptr(), pfds.len() as u64, timeout_ms) };
         if ready > 0 {
-            let _ = guard.read();
+            if pfds[0].revents != 0 {
+                let _ = guard.read();
+            } else {
+                drop(guard);
+            }
+            foreign_changed = pfds[1].revents != 0;
         } else {
             // Timeout or error: cancel the prepared read without consuming.
             drop(guard);
@@ -665,7 +706,7 @@ fn dispatch_with_timeout(
     event_queue
         .dispatch_pending(state)
         .map_err(|e| anyhow!("dispatch_pending after poll: {}", e))?;
-    Ok(())
+    Ok(foreign_changed)
 }
 
 fn paint_all(state: &mut LayerDesktopState, runtime: &mut UiRuntime) -> anyhow::Result<()> {
