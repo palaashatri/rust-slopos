@@ -184,7 +184,12 @@ impl KeepAwake {
             }
         }
         // The record comes first: a crash after the change must leave it.
-        if let Err(error) = fs::write(&self.record, b"") {
+        // A new file only: a link planted under the name is not followed.
+        if let Err(error) = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&self.record)
+        {
             log::warn!("cannot record display sleep for recovery: {error}");
             return;
         }
@@ -872,6 +877,23 @@ mod tests {
         KeepAwake::new(record.0.clone()).recover(&display);
         assert!(display.sleeps.get(), "display sleep is back on");
         assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn a_planted_link_at_the_record_path_is_never_written_through() {
+        // Without XDG_RUNTIME_DIR the record is in a shared directory, where
+        // another user can plant a link under its predictable name.
+        let record = Record::new("link");
+        let target = Record::new("link-target");
+        std::os::unix::fs::symlink(&target.0, &record.0).unwrap();
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        KeepAwake::new(record.0.clone()).set(true, &display);
+        assert!(!target.0.exists(), "nothing is created through the link");
+        assert!(
+            display.sleeps.get(),
+            "nothing is changed that cannot be recorded"
+        );
     }
 
     #[test]
