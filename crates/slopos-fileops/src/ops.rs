@@ -9,6 +9,9 @@
 //! - Replacing moves the old target aside first and removes it only after the
 //!   new item is in place; if the swap fails the old target is put back.
 //! - A cross-device move copies, commits, and only then removes the source.
+//! - A copy keeps permissions, times, `user.*` attributes, ACLs and, where
+//!   the user may set them, owner and group. It never keeps setuid, setgid or
+//!   `security.*` (file capabilities).
 //! - Symbolic links are copied as links and never followed; sockets, FIFOs
 //!   and devices are refused.
 //! - Copying or moving a folder into itself is refused.
@@ -17,7 +20,9 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{
+    lchown, symlink, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -286,6 +291,136 @@ fn copied_mode(source_mode: u32) -> u32 {
     source_mode & 0o1777
 }
 
+/// Extended attributes a copy takes along: the user's own, and access control
+/// lists. `security.*` is left to the system: a file capability is a privilege
+/// like setuid, and a security label is the destination's to assign.
+fn is_copied_xattr(name: &[u8]) -> bool {
+    name.starts_with(b"user.")
+        || name == b"system.posix_acl_access"
+        || name == b"system.posix_acl_default"
+}
+
+/// Errors that mean the destination cannot hold a piece of metadata, or this
+/// user may not set it (a FAT stick, someone else's group). The copy goes on.
+fn cannot_hold(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EPERM | libc::EINVAL)
+    )
+}
+
+/// Run an xattr call that reports the size it needs when given no buffer.
+fn read_sized(call: impl Fn(*mut u8, usize) -> isize) -> io::Result<Vec<u8>> {
+    loop {
+        let needed = usize::try_from(call(std::ptr::null_mut(), 0))
+            .map_err(|_| io::Error::last_os_error())?;
+        let mut buffer = vec![0u8; needed];
+        match usize::try_from(call(buffer.as_mut_ptr(), buffer.len())) {
+            Ok(length) => {
+                buffer.truncate(length);
+                return Ok(buffer);
+            }
+            Err(_) => {
+                let error = io::Error::last_os_error();
+                // It grew between the two calls: ask again.
+                if error.raw_os_error() != Some(libc::ERANGE) {
+                    return Err(error);
+                }
+            }
+        }
+    }
+}
+
+/// Copy the attributes [`is_copied_xattr`] names. Call it while `target` is
+/// still writable by its owner: setting a `user.*` attribute needs that.
+fn copy_xattrs(source: &Path, target: &Path) -> OpResult<()> {
+    let from = CString::new(source.as_os_str().as_bytes())
+        .map_err(|error| io_error(source)(error.into()))?;
+    let to = CString::new(target.as_os_str().as_bytes())
+        .map_err(|error| io_error(target)(error.into()))?;
+    // SAFETY: a NUL-terminated path and a buffer of the length passed.
+    let names = match read_sized(|buffer, length| unsafe {
+        libc::llistxattr(from.as_ptr(), buffer.cast(), length)
+    }) {
+        Ok(names) => names,
+        Err(error) if cannot_hold(&error) => return Ok(()),
+        Err(error) => return Err(io_error(source)(error)),
+    };
+    for name in names.split(|byte| *byte == 0) {
+        if !is_copied_xattr(name) {
+            continue;
+        }
+        let name = CString::new(name).map_err(|error| io_error(source)(error.into()))?;
+        // SAFETY: NUL-terminated strings and a buffer of the length passed.
+        let value = match read_sized(|buffer, length| unsafe {
+            libc::lgetxattr(from.as_ptr(), name.as_ptr(), buffer.cast(), length)
+        }) {
+            Ok(value) => value,
+            // Removed since it was listed.
+            Err(error) if error.raw_os_error() == Some(libc::ENODATA) => continue,
+            Err(error) => return Err(io_error(source)(error)),
+        };
+        // SAFETY: as above; the value is `value.len()` bytes long.
+        let result = unsafe {
+            libc::lsetxattr(
+                to.as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        if result != 0 {
+            let error = io::Error::last_os_error();
+            if !cannot_hold(&error) {
+                return Err(io_error(target)(error));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Give the finished copy the source's owner, group and times. Times go last:
+/// writing into a folder would move them again. Links are not followed.
+fn keep_owner_and_times(target: &Path, source: &fs::Metadata) -> OpResult<()> {
+    // Only root may give a file away, so fall back to the group alone.
+    if let Err(error) = lchown(target, Some(source.uid()), Some(source.gid())) {
+        if !cannot_hold(&error) {
+            return Err(io_error(target)(error));
+        }
+        match lchown(target, None, Some(source.gid())) {
+            Err(error) if !cannot_hold(&error) => return Err(io_error(target)(error)),
+            _ => {}
+        }
+    }
+    let path = CString::new(target.as_os_str().as_bytes())
+        .map_err(|error| io_error(target)(error.into()))?;
+    let times = [
+        (source.atime(), source.atime_nsec()),
+        (source.mtime(), source.mtime_nsec()),
+    ]
+    .map(|(seconds, nanoseconds)| libc::timespec {
+        tv_sec: seconds as libc::time_t,
+        tv_nsec: nanoseconds as _,
+    });
+    // SAFETY: a NUL-terminated path and the two times the call reads.
+    let result = unsafe {
+        libc::utimensat(
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            times.as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        if !cannot_hold(&error) {
+            return Err(io_error(target)(error));
+        }
+    }
+    Ok(())
+}
+
 fn copy_file(source: &Path, target: &Path, mode: u32, job: &Job) -> OpResult<()> {
     let mut input = fs::File::open(source).map_err(io_error(source))?;
     // Owner-only while the bytes arrive: the final mode is applied at the
@@ -309,6 +444,7 @@ fn copy_file(source: &Path, target: &Path, mode: u32, job: &Job) -> OpResult<()>
         job.add_done(read as u64);
     }
     output.sync_all().map_err(io_error(target))?;
+    copy_xattrs(source, target)?;
     fs::set_permissions(target, fs::Permissions::from_mode(copied_mode(mode)))
         .map_err(io_error(target))
 }
@@ -320,7 +456,7 @@ fn copy_tree(source: &Path, target: &Path, job: &Job) -> OpResult<()> {
     let kind = meta.file_type();
     if kind.is_symlink() {
         let link = fs::read_link(source).map_err(io_error(source))?;
-        symlink(&link, target).map_err(io_error(target))
+        symlink(&link, target).map_err(io_error(target))?;
     } else if kind.is_dir() {
         fs::DirBuilder::new()
             .mode(WORKING_DIR_MODE)
@@ -330,13 +466,15 @@ fn copy_tree(source: &Path, target: &Path, job: &Job) -> OpResult<()> {
             let entry = entry.map_err(io_error(source))?;
             copy_tree(&entry.path(), &target.join(entry.file_name()), job)?;
         }
+        copy_xattrs(source, target)?;
         fs::set_permissions(target, fs::Permissions::from_mode(copied_mode(meta.mode())))
-            .map_err(io_error(target))
+            .map_err(io_error(target))?;
     } else if kind.is_file() {
-        copy_file(source, target, meta.mode(), job)
+        copy_file(source, target, meta.mode(), job)?;
     } else {
-        Err(OpError::Unsupported(source.to_path_buf()))
+        return Err(OpError::Unsupported(source.to_path_buf()));
     }
+    keep_owner_and_times(target, &meta)
 }
 
 /// Where `source` should land in `dest_dir`, per `conflict`. `None` skips.
@@ -694,6 +832,174 @@ mod tests {
         assert_eq!(job.fraction(), Some(1.0));
         // No partial leftovers.
         assert_eq!(names(dst.path()), ["tree"]);
+    }
+
+    fn c_path(path: &Path) -> CString {
+        CString::new(path.as_os_str().as_bytes()).unwrap()
+    }
+
+    fn set_xattr(path: &Path, name: &str, value: &[u8]) {
+        let name = CString::new(name).unwrap();
+        // SAFETY: NUL-terminated strings and a buffer of the length given.
+        let result = unsafe {
+            libc::lsetxattr(
+                c_path(path).as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+    }
+
+    fn xattr_of(path: &Path, name: &str) -> Option<Vec<u8>> {
+        let name = CString::new(name).unwrap();
+        let mut value = vec![0u8; 256];
+        // SAFETY: NUL-terminated strings and a buffer of the length given.
+        let length = unsafe {
+            libc::lgetxattr(
+                c_path(path).as_ptr(),
+                name.as_ptr(),
+                value.as_mut_ptr().cast(),
+                value.len(),
+            )
+        };
+        value.truncate(usize::try_from(length).ok()?);
+        Some(value)
+    }
+
+    /// Give `path` itself (not what a link leads to) an old modification time.
+    fn age(path: &Path, seconds: i64) {
+        let time = libc::timespec {
+            tv_sec: seconds,
+            tv_nsec: 123_456_789,
+        };
+        let times = [time, time];
+        // SAFETY: a NUL-terminated path and the two times the call reads.
+        let result = unsafe {
+            libc::utimensat(
+                libc::AT_FDCWD,
+                c_path(path).as_ptr(),
+                times.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        assert_eq!(result, 0, "{}", io::Error::last_os_error());
+    }
+
+    fn modified(path: &Path) -> (i64, i64) {
+        let meta = fs::symlink_metadata(path).unwrap();
+        (meta.mtime(), meta.mtime_nsec())
+    }
+
+    /// A folder with a read-only file, a link and a subfolder, all old.
+    fn old_tree(parent: &Path) -> PathBuf {
+        let tree = parent.join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        fs::write(tree.join("note.txt"), b"note").unwrap();
+        symlink("note.txt", tree.join("link")).unwrap();
+        set_xattr(&tree, "user.label", b"folder");
+        set_xattr(&tree.join("note.txt"), "user.comment", b"keep me");
+        fs::set_permissions(tree.join("note.txt"), fs::Permissions::from_mode(0o444)).unwrap();
+        // The folder last: making its entries changes its time.
+        for (name, seconds) in [("note.txt", 1), ("link", 2), ("sub", 3), ("", 4)] {
+            age(&tree.join(name), 1_000_000_000 + seconds);
+        }
+        tree
+    }
+
+    fn assert_kept(copy: &Path) {
+        for (name, seconds) in [("note.txt", 1), ("link", 2), ("sub", 3), ("", 4)] {
+            assert_eq!(
+                modified(&copy.join(name)),
+                (1_000_000_000 + seconds, 123_456_789),
+                "modification time of {name:?}"
+            );
+        }
+        assert_eq!(
+            xattr_of(copy, "user.label").as_deref(),
+            Some(&b"folder"[..])
+        );
+        assert_eq!(
+            xattr_of(&copy.join("note.txt"), "user.comment").as_deref(),
+            Some(&b"keep me"[..])
+        );
+        assert_eq!(mode_of(&copy.join("note.txt")), 0o444);
+    }
+
+    #[test]
+    fn a_copy_keeps_times_and_extended_attributes() {
+        let src = dir();
+        let dst = dir();
+        let tree = old_tree(src.path());
+        copy_into(&[tree], dst.path(), Conflict::Ask, &Job::default()).unwrap();
+        assert_kept(&dst.path().join("tree"));
+    }
+
+    #[test]
+    fn a_move_that_has_to_copy_keeps_them_too() {
+        let src = dir();
+        let dst = dir();
+        let tree = old_tree(src.path());
+        // Replacing takes the copy-then-delete path, as a move across disks does.
+        fs::create_dir(dst.path().join("tree")).unwrap();
+        move_into(
+            std::slice::from_ref(&tree),
+            dst.path(),
+            Conflict::Replace,
+            &Job::default(),
+        )
+        .unwrap();
+        assert!(!tree.exists());
+        assert_kept(&dst.path().join("tree"));
+    }
+
+    #[test]
+    fn attributes_that_grant_privilege_are_not_copied() {
+        for name in [
+            &b"user.comment"[..],
+            b"system.posix_acl_access",
+            b"system.posix_acl_default",
+        ] {
+            assert!(is_copied_xattr(name), "{name:?}");
+        }
+        for name in [
+            &b"security.capability"[..],
+            b"security.selinux",
+            b"trusted.overlay",
+            b"",
+        ] {
+            assert!(!is_copied_xattr(name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_copy_keeps_the_group_when_the_user_may_set_it() {
+        // SAFETY: plain calls that read this process's credentials.
+        let (root, own) = unsafe { (libc::geteuid() == 0, libc::getegid()) };
+        let mut groups = [0; 64];
+        // SAFETY: the buffer holds as many entries as the call is told.
+        let count = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+        let other = if root {
+            Some(4242)
+        } else {
+            groups[..usize::try_from(count).unwrap_or(0)]
+                .iter()
+                .copied()
+                .find(|group| *group != own)
+        };
+        let Some(group) = other else {
+            eprintln!("NOT_RUN: this user is in one group only");
+            return;
+        };
+        let tmp = dir();
+        let source = tmp.path().join("shared");
+        fs::write(&source, b"x").unwrap();
+        std::os::unix::fs::chown(&source, None, Some(group)).unwrap();
+        let target = tmp.path().join("copy");
+        copy_tree(&source, &target, &Job::default()).unwrap();
+        assert_eq!(fs::metadata(&target).unwrap().gid(), group);
     }
 
     #[test]
