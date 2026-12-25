@@ -158,19 +158,30 @@ async fn replaced(connection: &Connection, issuer: &str) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// Told when this thread is about to wait for [`OBJECTS`].
+    /// Told once a wait for [`OBJECTS`] on this thread has found it taken.
     static AT_OBJECTS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Makes a removal on this thread stop between its check and the removal:
+    /// it reports there and waits to be let on.
+    static CHECKED: std::cell::RefCell<
+        Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 async fn objects() -> futures::lock::MutexGuard<'static, ()> {
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut waiting = OBJECTS.lock();
     #[cfg(test)]
-    AT_OBJECTS.with(|told| {
-        if let Some(told) = told.borrow_mut().take() {
-            let _ = told.send(());
-        }
-    });
-    OBJECTS.lock().await
+    if let std::task::Poll::Ready(guard) = futures::poll!(&mut waiting) {
+        return guard;
+    } else {
+        AT_OBJECTS.with(|told| {
+            if let Some(told) = told.borrow_mut().take() {
+                let _ = told.send(());
+            }
+        });
+    }
+    waiting.await
 }
 
 /// Take the Request object at `handle` down, but only if it is the one that
@@ -185,6 +196,13 @@ async fn unexport(connection: &Connection, handle: &OwnedObjectPath, serial: u64
         Ok(request) => request.get().await.serial == serial,
         Err(_) => false,
     };
+    #[cfg(test)]
+    CHECKED.with(|pause| {
+        if let Some((reached, go)) = pause.borrow_mut().take() {
+            let _ = reached.send(());
+            let _ = go.recv_timeout(Duration::from_secs(10));
+        }
+    });
     if ours {
         let _ = object_server
             .remove::<InhibitRequest, _>(handle.as_ref())
@@ -853,10 +871,10 @@ mod tests {
             AT_OBJECTS.with(|slot| slot.replace(Some(told)));
             zbus::block_on(unexport(&cleaning, &target, 1));
         });
-        // It has arrived at the lock, so it is waiting before the swap below.
+        // It has found the lock taken, so it is waiting before the swap below.
         reached
             .recv_timeout(Duration::from_secs(10))
-            .expect("the second removal takes the lock");
+            .expect("the second removal waits at the lock");
         server.remove::<InhibitRequest, _>(HANDLE).unwrap();
         server.at(HANDLE, request(2)).unwrap();
         drop(removing);
@@ -1026,6 +1044,42 @@ mod tests {
             "Close does not wait for a release that is never answered"
         );
         open.send(()).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_exported_between_the_check_and_the_removal() {
+        let bus = private_bus();
+        let connection = connect(&bus).build().unwrap();
+        let handle = OwnedObjectPath::try_from(HANDLE).unwrap();
+        connection
+            .object_server()
+            .at(
+                HANDLE,
+                InhibitRequest {
+                    saver: connection.inner().clone(),
+                    held: Held::default(),
+                    handle: handle.clone(),
+                    creator: ":1.0".into(),
+                    serial: 1,
+                },
+            )
+            .unwrap();
+        let (reached_there, reached) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let (cleaning, target) = (connection.inner().clone(), handle.clone());
+        let cleanup = std::thread::spawn(move || {
+            CHECKED.with(|slot| slot.replace(Some((reached_there, wait))));
+            zbus::block_on(unexport(&cleaning, &target, 1));
+        });
+        reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the removal checked the serial");
+        assert!(
+            OBJECTS.try_lock().is_none(),
+            "an export has to wait until the removal is done"
+        );
+        go.send(()).unwrap();
+        cleanup.join().unwrap();
     }
 
     #[test]
