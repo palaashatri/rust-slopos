@@ -2490,6 +2490,13 @@ impl DrmSessionState {
     }
 
     fn apply_session_control_request(&mut self, request: SessionControlRequest) {
+        if !crate::session_lock_policy::control_request_allowed(
+            self.session_lock.is_locked(),
+            &request,
+        ) {
+            tracing::warn!("refusing a shell control request while the session is locked");
+            return;
+        }
         match request {
             SessionControlRequest::FocusedWindow { action } => {
                 self.apply_focused_window_action(action);
@@ -2677,6 +2684,24 @@ impl DrmSessionState {
     /// Spawn a first-party binary as a Wayland client of this compositor.
     fn spawn_client(&self, bin: &str) -> Option<i32> {
         crate::client_spawn::spawn_client(&self.wayland_socket_name, bin)
+    }
+
+    /// Start `slopos-lock` as the trusted lock client. Its pid is recorded so
+    /// the lock manager can be bound by it, and forgotten when it exits.
+    fn start_session_locker(&self) {
+        let trusted = Arc::clone(&self.session_lock_client_pid);
+        let pid = crate::client_spawn::spawn_client_with_exit(
+            &self.wayland_socket_name,
+            "slopos-lock",
+            Some(Box::new(move |exited: i32, _status: Option<i32>| {
+                if let Ok(mut trusted) = trusted.lock() {
+                    crate::session_lock_policy::forget_trusted_pid(&mut trusted, exited);
+                }
+            })),
+        );
+        if let Ok(mut trusted) = self.session_lock_client_pid.lock() {
+            *trusted = pid;
+        }
     }
 
     /// Super+workspace (or other key) entry points — full redraw + focus rebind.
@@ -3049,12 +3074,8 @@ impl DrmSessionState {
                                 return FilterResult::Intercept(());
                             }
                             if sym == Keysym::l || sym == Keysym::L {
-                                if !data.session_lock.is_locked() {
-                                    let pid = data.spawn_client("slopos-lock");
-                                    if let Ok(mut trusted) = data.session_lock_client_pid.lock() {
-                                        *trusted = pid;
-                                    }
-                                }
+                                // Also while locked: a dead locker is replaced this way.
+                                data.start_session_locker();
                                 return FilterResult::Intercept(());
                             }
                             if sym == Keysym::Right || sym == Keysym::Page_Down {
@@ -4183,9 +4204,12 @@ impl SessionLockHandler for DrmSessionState {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        // A lock whose client is gone is replaced; the session stays locked.
         if !self
             .session_lock
-            .try_lock(confirmation.ext_session_lock().clone())
+            .try_lock_with(confirmation.ext_session_lock().clone(), |owner| {
+                owner.is_alive()
+            })
         {
             tracing::warn!("refusing a second session lock while the session is locked");
             eprintln!("[slopos-compositor] refused a second session lock");

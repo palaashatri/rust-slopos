@@ -1018,3 +1018,38 @@ fn session_lock_global_is_trusted_only_and_unlock_is_tied_to_the_owner() {
         "the lock manager global must not be visible to every client"
     );
 }
+
+#[test]
+fn a_dead_lock_client_can_be_replaced_while_locked_and_control_requests_stop() {
+    let source = include_str!("../src/session_drm.rs");
+    for marker in [
+        "try_lock_with(",
+        "owner.is_alive()",
+        "spawn_client_with_exit(",
+        "forget_trusted_pid(",
+        "control_request_allowed(",
+    ] {
+        assert!(
+            source.contains(marker),
+            "DRM session lock must contain {marker} (issue #233)"
+        );
+    }
+    assert!(
+        !source.contains(
+            "if !data.session_lock.is_locked() {\n                                    let pid"
+        ),
+        "Super+L must start a locker even while locked, so a dead one can be replaced"
+    );
+}
+
+#[test]
+fn the_nested_backend_starts_no_screen_locker_it_cannot_honour() {
+    // The nested compositor has no ext-session-lock global. Starting
+    // slopos-lock there would only fail, and a failed lock must never look
+    // like a locked session (issue #233).
+    let source = include_str!("../src/main.rs");
+    assert!(
+        !source.contains("\"slopos-lock\""),
+        "main.rs must not start slopos-lock: the nested backend has no session lock"
+    );
+}

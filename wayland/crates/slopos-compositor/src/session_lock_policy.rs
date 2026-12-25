@@ -48,6 +48,37 @@ impl<T: PartialEq> LockOwnership<T> {
     pub fn release(&mut self) -> bool {
         self.owner.take().is_some()
     }
+
+    /// Like [`Self::try_lock`], but a lock whose owner is gone (`owner_alive`
+    /// says no) may be taken over: the session stays locked and the new
+    /// object becomes the owner. A live owner is never replaced.
+    pub fn try_lock_with(&mut self, object: T, owner_alive: impl Fn(&T) -> bool) -> bool {
+        if let Some(current) = &self.owner {
+            if owner_alive(current) {
+                return false;
+            }
+        }
+        self.owner = Some(object);
+        true
+    }
+}
+
+/// Whether a control request from the shell may run. While the session is
+/// locked, nothing changes focus, workspace or outputs, and nothing is
+/// captured (#233).
+pub fn control_request_allowed(locked: bool, request: &slopos_bus::SessionControlRequest) -> bool {
+    // Every request is refused while locked; the request is kept in the
+    // signature so a later, reviewed exception can look at it.
+    let _ = request;
+    !locked
+}
+
+/// Forget the trusted lock pid when the process with that pid has exited. A
+/// newer trusted pid is kept.
+pub fn forget_trusted_pid(trusted: &mut Option<i32>, exited: i32) {
+    if *trusted == Some(exited) {
+        *trusted = None;
+    }
 }
 
 /// Whether a client may see the lock manager global. Only the lock client the
@@ -118,6 +149,49 @@ mod tests {
         assert!(ownership.is_locked());
         assert!(!ownership.try_lock(8));
         assert!(ownership.is_locked());
+    }
+
+    #[test]
+    fn a_dead_owner_is_replaced_and_the_session_stays_locked() {
+        let mut ownership = LockOwnership::new();
+        assert!(ownership.try_lock(1u32));
+        assert!(
+            ownership.try_lock_with(2, |owner| *owner != 1),
+            "owner 1 is gone"
+        );
+        assert!(ownership.is_locked());
+        assert!(ownership.is_owner(&2));
+        assert!(!ownership.is_owner(&1));
+    }
+
+    #[test]
+    fn a_live_owner_is_never_replaced() {
+        let mut ownership = LockOwnership::new();
+        assert!(ownership.try_lock(1u32));
+        assert!(!ownership.try_lock_with(2, |_| true));
+        assert!(ownership.is_owner(&1));
+    }
+
+    #[test]
+    fn while_locked_no_control_request_is_allowed_and_while_unlocked_they_are() {
+        let request = slopos_bus::SessionControlRequest::SwitchWorkspace { index: 0 };
+        assert!(!control_request_allowed(true, &request));
+        assert!(control_request_allowed(false, &request));
+        let open = slopos_bus::SessionControlRequest::ActivateApplication {
+            bundle_id: "com.slopos.calculator".into(),
+        };
+        assert!(!control_request_allowed(true, &open));
+    }
+
+    #[test]
+    fn an_exited_trusted_lock_client_is_forgotten_but_a_newer_one_is_kept() {
+        let mut trusted = Some(10);
+        forget_trusted_pid(&mut trusted, 10);
+        assert_eq!(trusted, None);
+
+        let mut trusted = Some(11);
+        forget_trusted_pid(&mut trusted, 10);
+        assert_eq!(trusted, Some(11));
     }
 
     #[test]

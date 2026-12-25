@@ -119,9 +119,9 @@ fn ensure_private_directory(path: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-/// Called once with the exit status (`None` when killed by a signal) after the
-/// child has been reaped.
-pub type ExitCallback = Box<dyn FnOnce(Option<i32>) + Send>;
+/// Called once, after the child has been reaped, with its pid and exit status
+/// (`None` when killed by a signal).
+pub type ExitCallback = Box<dyn FnOnce(i32, Option<i32>) + Send>;
 
 /// Spawn `bin` as a Wayland client on `wayland_socket_name`. Returns the child
 /// pid, which the compositor needs to trust a lock client; `None` when nothing
@@ -215,12 +215,13 @@ fn spawn_resolved(
         Ok(mut child) => {
             let pid = child.id();
             tracing::info!(bin, pid, path = %path.display(), "spawned client");
+            let pid_value = i32::try_from(pid).unwrap_or(-1);
             let reaper = std::thread::Builder::new()
                 .name(format!("slopos-reap-{pid}"))
                 .spawn(move || {
                     let status = child.wait().ok().and_then(|status| status.code());
                     if let Some(on_exit) = on_exit {
-                        on_exit(status);
+                        on_exit(pid_value, status);
                     }
                 });
             if let Err(error) = reaper {
@@ -352,7 +353,7 @@ mod tests {
             &script,
             "wayland-1",
             "exit-zero",
-            Some(Box::new(move |status: Option<i32>| {
+            Some(Box::new(move |_pid: i32, status: Option<i32>| {
                 let _ = sender.send(status);
             })),
         );
