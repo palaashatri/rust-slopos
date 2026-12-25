@@ -39,7 +39,7 @@ jobs:
             libssl-dev libdbus-1-dev libpam0g-dev libclang-dev \
             xvfb openbox xdotool wmctrl dbus-x11 x11-utils x11-xserver-utils \
             imagemagick gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-x fonts-liberation fonts-dejavu-core adwaita-icon-theme \
-            at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0
+            at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0 polkitd
       - name: Select the pinned Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -97,6 +97,12 @@ jobs:
           cp -r scripts packaging "$lock/"
           chmod -R a+rX "$lock"
           sudo bash "$lock/scripts/qa/lock-runtime.sh" "$lock/bin" "$RUNNER_TEMP/smoke/lock"
+      - name: Polkit agent authorises through a real polkitd (root)
+        run: |
+          bin=$(cargo test --locked -p slopos-services --test polkit_live --no-run --message-format=json \
+            | jq -r 'select(.target.name? == "polkit_live") | .executable // empty' | tail -n 1)
+          test -x "$bin"
+          sudo bash scripts/qa/polkit-runtime.sh "$bin"
       - name: Calculator keyboard, pointer and AT-SPI QA at 1x and 2x
         run: bash scripts/run-calculator-qa.sh --bin-dir target/debug "$RUNNER_TEMP/smoke/calculator"
       - name: Upload smoke screenshots and logs

@@ -5,8 +5,8 @@
 //! needed; the window closes on submit, cancel or a polkit cancel. The
 //! password goes to the polkit helper and nowhere else.
 //!
-//! Started by the desktop session? No: the session does not start agents yet,
-//! so this binary must be launched by the session (or by hand) to be used.
+//! `slopos-session` starts it as an optional child. It serves the login
+//! session it runs in, and exits if it belongs to none.
 
 mod prompt;
 
@@ -58,12 +58,21 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// The next command, blocking until one arrives. No polling.
+    /// The next command, blocking until one arrives. No polling. A prompt
+    /// whose request polkit has withdrawn meanwhile is dropped here: its
+    /// cancel may already have passed while another window was open.
     fn next(&self) -> Option<UiCommand> {
-        if let Some(command) = lock(&self.deferred).pop_front() {
-            return Some(command);
+        loop {
+            let deferred = lock(&self.deferred).pop_front();
+            let command = match deferred {
+                Some(command) => command,
+                None => lock(&self.receiver).recv().ok()?,
+            };
+            match command {
+                UiCommand::Prompt(request) if request.withdrawn.is_cancelled() => {}
+                command => return Some(command),
+            }
         }
-        lock(&self.receiver).recv().ok()
     }
 }
 
@@ -202,6 +211,7 @@ fn main() {
                 username,
                 wrong_password,
                 reply,
+                ..
             }) => {
                 let view = PromptView::password(&message, &action_id, &username, wrong_password);
                 show(view, Some(reply), cookie, &inbox, &sink);
@@ -216,5 +226,58 @@ fn main() {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slopos_services::polkit::helper::CancelToken;
+
+    fn prompt(
+        cookie: &str,
+        withdrawn: &Arc<CancelToken>,
+    ) -> (UiCommand, oneshot::Receiver<PromptReply>) {
+        let (reply, answer) = oneshot::channel();
+        let command = UiCommand::Prompt(PromptRequest {
+            cookie: cookie.into(),
+            action_id: "org.example.action".into(),
+            message: "Allow it?".into(),
+            username: "alice".into(),
+            wrong_password: false,
+            withdrawn: Arc::clone(withdrawn),
+            reply,
+        });
+        (command, answer)
+    }
+
+    #[test]
+    fn a_prompt_withdrawn_while_it_waited_is_never_shown() {
+        let (sender, receiver) = mpsc::channel();
+        let inbox = Inbox {
+            receiver: Mutex::new(receiver),
+            deferred: Mutex::new(VecDeque::new()),
+        };
+        let gone = Arc::new(CancelToken::default());
+        gone.cancel();
+        // Parked behind another window: the prompt and then its cancel.
+        let (stale, mut unanswered) = prompt("gone", &gone);
+        let (fresh, _answer) = prompt("wanted", &Arc::default());
+        lock(&inbox.deferred).push_back(stale);
+        lock(&inbox.deferred).push_back(UiCommand::Cancel {
+            cookie: "gone".into(),
+        });
+        sender.send(fresh).unwrap();
+
+        assert!(matches!(inbox.next(), Some(UiCommand::Cancel { .. })));
+        match inbox.next() {
+            Some(UiCommand::Prompt(request)) => assert_eq!(request.cookie, "wanted"),
+            other => panic!("expected the other prompt, got {other:?}"),
+        }
+        // Dropping the reply is what lets the agent finish the call.
+        assert!(matches!(
+            unanswered.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
     }
 }
