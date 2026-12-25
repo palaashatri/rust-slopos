@@ -28,3 +28,6 @@ zbus = { workspace = true }
 zeroize = { workspace = true }
 pam = { workspace = true }
 accesskit = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
