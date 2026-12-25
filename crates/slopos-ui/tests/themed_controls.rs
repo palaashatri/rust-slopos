@@ -1189,3 +1189,83 @@ fn scroll_thumb_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+fn sample_slider(bounds: Rect) -> slopos_ui::controls::range::Slider {
+    use slopos_ui::controls::range::Slider;
+    let mut slider = Slider::new(1, "Volume", 0.0, 100.0, 1.0);
+    slider.bounds = bounds;
+    slider.set_value(40.0);
+    slider
+}
+
+#[test]
+fn slider_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(160, 40, |surface, _| {
+        let mut slider = sample_slider(Rect {
+            x: 10,
+            y: 10,
+            width: 120,
+            height: 20,
+        });
+        slider.focused = true;
+        slider.paint(surface).unwrap();
+    });
+    assert_eq!(hashes, SLIDER_GOLDEN, "Classic slider output changed");
+}
+const SLIDER_GOLDEN: &[u64] = &[
+    9608297656627735106,
+    14380900258945283893,
+    15773827682308988492,
+    2952612132896714741,
+    9498718940842681472,
+    17620372940311480133,
+    1555444984037592039,
+    5357245121265150149,
+];
+
+/// The knob is a square outline in Classic and a rounded one in a flat style.
+/// Checks the knob's top-left corner pixel.
+#[test]
+fn slider_knob_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(160, 40, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let slider = sample_slider(Rect {
+                x: 10,
+                y: 10,
+                width: 120,
+                height: 20,
+            });
+            let knob = slider.knob_rect();
+            slider.paint(&surface).unwrap();
+            let corner = surface
+                .pixel((knob.x as u32) * factor, (knob.y as u32) * factor)
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} knob corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} knob corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
