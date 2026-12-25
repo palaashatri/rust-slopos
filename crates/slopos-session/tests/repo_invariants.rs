@@ -951,3 +951,38 @@ fn iso_checksum_files_name_the_image_without_a_directory() {
     }
     assert!(written >= 3, "found only {written} checksum writers");
 }
+
+/// A journey nobody runs rots unnoticed. CI parses every script in
+/// `scripts/qa`, and each one is either run by CI or listed in
+/// docs/development.md with where it does run.
+#[test]
+fn every_qa_script_is_parsed_and_accounted_for() {
+    let ci = read(".github/workflows/ci.yml");
+    assert!(
+        ci.contains("scripts/qa/*.sh"),
+        "ci.yml does not syntax-check scripts/qa"
+    );
+    let runners = [
+        ci,
+        read(".github/workflows/qa.yml"),
+        read("scripts/smoke-session.sh"),
+    ];
+    let docs = read("docs/development.md");
+    let mut unlisted = Vec::new();
+    for entry in fs::read_dir(root().join("scripts/qa")).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".sh") || name.ends_with("-lib.sh") {
+            continue;
+        }
+        let run = runners
+            .iter()
+            .any(|text| text.contains(&format!("qa/{name}")));
+        if !docs.contains(&format!("`{name}`")) {
+            unlisted.push(format!("{name} is not listed in docs/development.md"));
+        } else if !run && !docs.contains(&format!("| `{name}` | by hand")) {
+            unlisted.push(format!("{name} is not run by CI and not marked `by hand`"));
+        }
+    }
+    unlisted.sort();
+    assert!(unlisted.is_empty(), "{}", unlisted.join("\n"));
+}
