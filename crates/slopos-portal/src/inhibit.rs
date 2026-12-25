@@ -61,8 +61,13 @@ struct Holding {
     /// The bus name that asked: only it may close, and leaving the bus closes.
     creator: String,
     serial: u64,
-    /// The screen saver's cookie, once it has answered.
+    /// What the screen saver is asked on the request's behalf.
+    app_id: String,
+    reason: String,
+    /// The screen saver's cookie, while it holds the hold for this request.
     cookie: Option<Cookie>,
+    /// A question to the screen saver is in flight.
+    asking: bool,
 }
 
 type Table = HashMap<OwnedObjectPath, Holding>;
@@ -166,9 +171,33 @@ async fn release(
     }
 }
 
+/// Why the screen saver gave no hold.
+#[derive(Debug)]
+enum Refusal {
+    /// No screen saver is on the bus. One may appear later.
+    Absent,
+    /// It answered with an error, or it did not answer in time.
+    Other(String),
+}
+
+fn refusal(error: zbus::Error) -> Refusal {
+    match &error {
+        zbus::Error::MethodError(name, _, _)
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            ) =>
+        {
+            Refusal::Absent
+        }
+        other => Refusal::Other(other.to_string()),
+    }
+}
+
 /// Ask the screen saver for a cookie, waiting at most [`SAVER_WAIT`]. A reply
 /// that comes later is given back at once.
-async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<Cookie, String> {
+async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<Cookie, Refusal> {
     let call = inhibit_call(saver.clone(), app_id.to_owned(), reason.to_owned()).boxed();
     match select(call, async_io::Timer::after(SAVER_WAIT)).await {
         Either::Left((reply, _)) => reply,
@@ -186,8 +215,133 @@ async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<Cookie, S
                     "late inhibition",
                 )
                 .detach();
-            Err("the screen saver did not answer".into())
+            Err(Refusal::Other("the screen saver did not answer".into()))
         }
+    }
+}
+
+/// Ask the screen saver for the hold of the request `serial` at `handle`,
+/// unless that request already has one or is being asked. Nothing waits for
+/// the answer here.
+fn start_asking(
+    connection: &Connection,
+    saver: &Connection,
+    held: &Held,
+    handle: &OwnedObjectPath,
+    serial: u64,
+) {
+    let (app_id, reason) = {
+        let mut table = lock(held);
+        match table.get_mut(handle) {
+            Some(holding)
+                if holding.serial == serial && holding.cookie.is_none() && !holding.asking =>
+            {
+                holding.asking = true;
+                (holding.app_id.clone(), holding.reason.clone())
+            }
+            _ => return,
+        }
+    };
+    let (connection, saver, held, handle) = (
+        connection.clone(),
+        saver.clone(),
+        held.clone(),
+        handle.clone(),
+    );
+    let runner = saver.clone();
+    runner
+        .executor()
+        .spawn(
+            async move {
+                ask_for(
+                    &connection,
+                    &saver,
+                    &held,
+                    &handle,
+                    serial,
+                    &app_id,
+                    &reason,
+                )
+                .await;
+            },
+            "idle inhibition",
+        )
+        .detach();
+}
+
+/// Record the answer for the request `serial`. A cookie is kept for it, or
+/// given back if the request has gone meanwhile. A screen saver that is not on
+/// the bus leaves the request standing, to be asked when one appears; any
+/// other refusal ends it, as a hold that never began.
+async fn ask_for(
+    connection: &Connection,
+    saver: &Connection,
+    held: &Held,
+    handle: &OwnedObjectPath,
+    serial: u64,
+    app_id: &str,
+    reason: &str,
+) {
+    match ask(saver, app_id, reason).await {
+        Ok(cookie) => {
+            let kept = match lock(held).get_mut(handle) {
+                Some(holding) if holding.serial == serial => {
+                    holding.asking = false;
+                    holding.cookie = Some(cookie.clone());
+                    true
+                }
+                _ => false,
+            };
+            if !kept {
+                un_inhibit(saver, &cookie).await;
+            }
+        }
+        Err(Refusal::Absent) => {
+            if let Some(holding) = lock(held).get_mut(handle) {
+                if holding.serial == serial {
+                    holding.asking = false;
+                }
+            }
+            log::info!("idle lock hold waits for a screen saver to appear");
+        }
+        Err(Refusal::Other(error)) => {
+            log::warn!("cannot hold off the idle lock: {error}");
+            release(connection, saver, held, handle, serial).await;
+        }
+    }
+}
+
+/// The owner of the screen saver name changed. A cookie from the instance
+/// that has gone is void, so its request is asked again of whoever answers
+/// now. Requests without a cookie that are not being asked are asked too: that
+/// covers a screen saver that appeared after the request was made.
+fn saver_changed(
+    connection: &Connection,
+    saver: &Connection,
+    held: &Held,
+    gone_owner: Option<&str>,
+) {
+    let waiting: Vec<(OwnedObjectPath, u64)> = {
+        let mut table = lock(held);
+        if let Some(gone_owner) = gone_owner {
+            for holding in table.values_mut() {
+                if holding
+                    .cookie
+                    .as_ref()
+                    .is_some_and(|cookie| cookie.owner == gone_owner)
+                {
+                    holding.cookie = None;
+                }
+            }
+        }
+        table
+            .iter()
+            .filter(|(_, holding)| holding.cookie.is_none() && !holding.asking)
+            .map(|(handle, holding)| (handle.clone(), holding.serial))
+            .collect()
+    };
+    for (handle, serial) in waiting {
+        start_asking(connection, saver, held, &handle, serial);
     }
 }
 
@@ -197,7 +351,7 @@ async fn inhibit_call(
     connection: Connection,
     app_id: String,
     reason: String,
-) -> Result<Cookie, String> {
+) -> Result<Cookie, Refusal> {
     let reply = connection
         .call_method(
             Some(SAVER),
@@ -207,16 +361,16 @@ async fn inhibit_call(
             &(app_id, reason),
         )
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(refusal)?;
     let owner = reply
         .header()
         .sender()
         .map(ToString::to_string)
-        .ok_or_else(|| "the screen saver has no bus name".to_owned())?;
+        .ok_or_else(|| Refusal::Other("the screen saver has no bus name".into()))?;
     let value = reply
         .body()
         .deserialize::<u32>()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| Refusal::Other(error.to_string()))?;
     Ok(Cookie { value, owner })
 }
 
@@ -287,7 +441,8 @@ impl InhibitRequest {
     }
 }
 
-/// Release what a caller held when it leaves the bus without closing.
+/// Release what a caller held when it leaves the bus without closing, and
+/// keep the screen saver's holds in step with its owner.
 fn watch_callers(connection: &Connection, saver: Connection, held: Held) -> zbus::Result<()> {
     let serving = connection.clone();
     let blocking = zbus::blocking::Connection::from(connection.clone());
@@ -299,6 +454,11 @@ fn watch_callers(connection: &Connection, saver: Connection, held: Held) -> zbus
                 let Ok(change) = change.args() else {
                     continue;
                 };
+                if change.name().as_str() == SAVER {
+                    let gone_owner = change.old_owner().as_ref().map(ToString::to_string);
+                    saver_changed(&serving, &saver, &held, gone_owner.as_deref());
+                    continue;
+                }
                 if change.new_owner().is_some() {
                     continue;
                 }
@@ -372,6 +532,11 @@ impl InhibitPortal {
             .map(ToString::to_string)
             .ok_or_else(|| fdo::Error::Failed("the caller has no bus name".into()))?;
         let serial = next_serial();
+        let reason = options
+            .get("reason")
+            .and_then(|value| value.downcast_ref::<&str>().ok())
+            .unwrap_or_default()
+            .to_owned();
         {
             let mut held = lock(&self.held);
             if held.contains_key(&handle) {
@@ -384,7 +549,10 @@ impl InhibitPortal {
                 Holding {
                     creator: creator.clone(),
                     serial,
+                    app_id: app_id.to_owned(),
+                    reason,
                     cookie: None,
+                    asking: false,
                 },
             );
         }
@@ -426,42 +594,7 @@ impl InhibitPortal {
             unexport(connection, &handle, serial).await;
             return Err(fdo::Error::Failed("the caller has left".into()));
         }
-        let reason = options
-            .get("reason")
-            .and_then(|value| value.downcast_ref::<&str>().ok())
-            .unwrap_or_default()
-            .to_owned();
-        let app_id = app_id.to_owned();
-        let (held, saver, connection) = (self.held.clone(), self.saver.clone(), connection.clone());
-        let runner = saver.clone();
-        runner
-            .executor()
-            .spawn(
-                async move {
-                    match ask(&saver, &app_id, &reason).await {
-                        Ok(cookie) => {
-                            let kept = match lock(&held).get_mut(&handle) {
-                                Some(holding) if holding.serial == serial => {
-                                    holding.cookie = Some(cookie.clone());
-                                    true
-                                }
-                                _ => false,
-                            };
-                            if !kept {
-                                un_inhibit(&saver, &cookie).await;
-                            }
-                        }
-                        Err(error) => {
-                            // The application learns of it only as a Request
-                            // that goes away: the hold never began.
-                            log::warn!("cannot hold off the idle lock: {error}");
-                            release(&connection, &saver, &held, &handle, serial).await;
-                        }
-                    }
-                },
-                "idle inhibition",
-            )
-            .detach();
+        start_asking(connection, &self.saver, &self.held, &handle, serial);
         Ok(())
     }
 }
@@ -795,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cookie_is_given_back_only_to_the_instance_that_issued_it() {
+    fn a_hold_is_asked_again_of_a_replacement_and_released_there() {
         let bus = private_bus();
         let (portal, saver_side) = (
             connect(&bus).build().unwrap(),
@@ -810,16 +943,23 @@ mod tests {
         // The reply reaches the portal, which keeps the cookie.
         std::thread::sleep(Duration::from_millis(300));
 
-        // The watcher is replaced. Its successor issues cookie 7 as well.
+        // The watcher is replaced. The request stays open and is asked again
+        // of the replacement, and the release goes to the instance that
+        // issued the cookie it then holds.
         drop(first);
         let (second_calls, second_received) = mpsc::channel();
         let _second = screen_saver(&bus, second_calls, Gate::default(), Gate::default());
+        assert!(
+            next(&second_received).starts_with("Inhibit"),
+            "the replacement is asked for the hold"
+        );
         close(&frontend, &portal).unwrap();
+        assert_eq!(next(&second_received), "UnInhibit 7");
         assert!(
             second_received
-                .recv_timeout(Duration::from_millis(800))
+                .recv_timeout(Duration::from_millis(300))
                 .is_err(),
-            "the old cookie is not sent to the replacement"
+            "nothing more is sent"
         );
     }
 
@@ -832,7 +972,10 @@ mod tests {
             Holding {
                 creator: ":1.5".into(),
                 serial: 2,
+                app_id: "org.example.Player".into(),
+                reason: "a film".into(),
                 cookie: None,
+                asking: false,
             },
         );
         // A cleanup that collected the first request (serial 1) finds the
