@@ -190,6 +190,24 @@ fn the_old_config_is_kept_and_the_new_one_starts_an_x_server() {
 }
 
 #[test]
+fn the_config_is_replaced_whole_not_rewritten_in_place() {
+    let machine = Machine::new();
+    machine.stub("systemctl", 0);
+    fs::create_dir_all(machine.path("etc/greetd")).unwrap();
+    let config = machine.path("etc/greetd/config.toml");
+    fs::write(&config, "[terminal]\nvt = 3\n").unwrap();
+    let before = machine.path("before");
+    fs::hard_link(&config, &before).unwrap();
+
+    let output = machine.greeter(&["configure", "arch", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(fs::read_to_string(before).unwrap(), "[terminal]\nvt = 3\n");
+    assert!(machine
+        .config()
+        .contains("startx /usr/local/bin/start-slopos-i"));
+}
+
+#[test]
 fn a_missing_config_gets_the_distribution_defaults() {
     for (distro, vt, user) in [("arch", "1", "greeter"), ("ubuntu", "7", "_greetd")] {
         let machine = Machine::new();

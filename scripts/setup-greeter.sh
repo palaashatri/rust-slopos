@@ -74,7 +74,10 @@ configure() {
     echo "The previous greeter configuration is in $config.before-slopos"
   fi
   # tuigreet runs on a text console, so startx brings up the X server.
-  cat >"$config" <<EOF
+  # Written beside the old file and renamed over it, so that an interrupted
+  # run cannot leave greetd half a configuration.
+  [[ ! -e "$config" ]] || cp -p "$config" "$config.new"
+  cat >"$config.new" <<EOF
 [terminal]
 vt = $vt
 
@@ -82,6 +85,7 @@ vt = $vt
 command = "tuigreet --time --cmd 'startx $prefix/bin/start-slopos-i'"
 user = "$user"
 EOF
+  mv -f "$config.new" "$config"
   systemctl enable greetd
 }
 
