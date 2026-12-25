@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -80,16 +80,69 @@ type Table = HashMap<OwnedObjectPath, Holding>;
 #[derive(Default)]
 struct Shared {
     table: Mutex<Table>,
-    /// `Inhibit` calls the screen saver has not replied to, including those
-    /// nobody waits for any longer.
-    unanswered: AtomicUsize,
+    /// Calls each screen saver, by unique name, has not replied to, including
+    /// those nobody waits for any longer.
+    unanswered: Mutex<HashMap<String, usize>>,
 }
 
 type Held = Arc<Shared>;
 
-/// The most `Inhibit` calls left open at once. A screen saver that stays
-/// connected without replying must not collect them without end.
-const MOST_UNANSWERED: usize = 32;
+/// No `Inhibit` is sent to a screen saver that has this many calls open. A
+/// healthy one holds no more than this many inhibitions at all.
+#[cfg(not(test))]
+const MOST_UNANSWERED: usize = 256;
+#[cfg(test)]
+const MOST_UNANSWERED: usize = 4;
+
+/// The same across all screen savers, so that one silent instance after
+/// another cannot collect calls without end.
+const MOST_UNANSWERED_IN_ALL: usize = 2 * MOST_UNANSWERED;
+
+/// One call a screen saver has not replied to yet.
+struct Slot {
+    held: Held,
+    owner: String,
+}
+
+impl Slot {
+    fn counted(held: &Held, open: &mut HashMap<String, usize>, owner: &str) -> Slot {
+        *open.entry(owner.to_owned()).or_default() += 1;
+        Slot {
+            held: held.clone(),
+            owner: owner.to_owned(),
+        }
+    }
+
+    /// Count a release, which is always sent.
+    fn charge(held: &Held, owner: &str) -> Slot {
+        let mut open = held.unanswered.lock().unwrap_or_else(|p| p.into_inner());
+        Slot::counted(held, &mut open, owner)
+    }
+
+    /// Count an `Inhibit`, unless `owner` or all of them have too many open.
+    fn admit(held: &Held, owner: &str) -> Option<Slot> {
+        let mut open = held.unanswered.lock().unwrap_or_else(|p| p.into_inner());
+        let full = open.get(owner).is_some_and(|&n| n >= MOST_UNANSWERED)
+            || open.values().sum::<usize>() >= MOST_UNANSWERED_IN_ALL;
+        (!full).then(|| Slot::counted(held, &mut open, owner))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut open = self
+            .held
+            .unanswered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(n) = open.get_mut(&self.owner) {
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.owner);
+            }
+        }
+    }
+}
 
 fn lock(held: &Held) -> MutexGuard<'_, Table> {
     held.table
@@ -153,11 +206,12 @@ async fn bus_has_owner(connection: &Connection, name: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// Whether the screen saver name has moved away from `issuer`. An unanswered
-/// question says nothing, so it counts as no.
-async fn replaced(connection: &Connection, issuer: &str) -> bool {
+/// The unique name that owns the screen saver name, or `None` when nobody
+/// does. An unanswered question is an error.
+async fn saver_owner(connection: &Connection) -> Result<Option<String>, Refusal> {
     let connection = connection.clone();
-    let current = within_deadline(BUS_WAIT, async move {
+    let unanswered = || Refusal::Other("the bus did not name a screen saver".into());
+    within_deadline(BUS_WAIT, async move {
         let bus = fdo::DBusProxy::new(&connection).await.ok()?;
         let name = BusName::try_from(SAVER).ok()?;
         match bus.get_name_owner(name).await {
@@ -167,8 +221,16 @@ async fn replaced(connection: &Connection, issuer: &str) -> bool {
         }
     })
     .await
-    .flatten();
-    current.is_some_and(|owner| owner.as_deref() != Some(issuer))
+    .flatten()
+    .ok_or_else(unanswered)
+}
+
+/// Whether the screen saver name has moved away from `issuer`. An unanswered
+/// question says nothing, so it counts as no.
+async fn replaced(connection: &Connection, issuer: &str) -> bool {
+    saver_owner(connection)
+        .await
+        .is_ok_and(|owner| owner.as_deref() != Some(issuer))
 }
 
 #[cfg(test)]
@@ -241,7 +303,7 @@ async fn release(
         ..
     }) = holding
     {
-        un_inhibit(saver, &cookie).await;
+        un_inhibit(saver, held, &cookie).await;
     }
 }
 
@@ -277,15 +339,25 @@ async fn ask(
     app_id: &str,
     reason: &str,
 ) -> Result<Cookie, Refusal> {
-    if held.unanswered.fetch_add(1, Ordering::SeqCst) >= MOST_UNANSWERED {
-        held.unanswered.fetch_sub(1, Ordering::SeqCst);
-        return Err(Refusal::Other("the screen saver is not answering".into()));
-    }
-    let call = inhibit_call(saver.clone(), app_id.to_owned(), reason.to_owned()).boxed();
+    let owner = saver_owner(saver).await?.ok_or(Refusal::Absent)?;
+    let slot = Slot::admit(held, &owner)
+        .ok_or_else(|| Refusal::Other("the screen saver is not answering".into()))?;
+    let call = inhibit_call(
+        saver.clone(),
+        owner.clone(),
+        app_id.to_owned(),
+        reason.to_owned(),
+    )
+    .boxed();
     match select(call, async_io::Timer::after(SAVER_WAIT)).await {
         Either::Left((reply, _)) => {
-            held.unanswered.fetch_sub(1, Ordering::SeqCst);
-            reply
+            drop(slot);
+            match reply {
+                // It left, or gave the name up, while it was asked: not a
+                // refusal, so whoever follows is asked.
+                Err(Refusal::Other(_)) if replaced(saver, &owner).await => Err(Refusal::Absent),
+                reply => reply,
+            }
         }
         Either::Right((_, late)) => {
             // Nobody is waiting for it any more: give it back if it comes.
@@ -295,9 +367,9 @@ async fn ask(
                 .spawn(
                     async move {
                         let reply = late.await;
-                        held.unanswered.fetch_sub(1, Ordering::SeqCst);
+                        drop(slot);
                         if let Ok(cookie) = reply {
-                            un_inhibit(&connection, &cookie).await;
+                            un_inhibit(&connection, &held, &cookie).await;
                         }
                     },
                     "late inhibition",
@@ -381,7 +453,7 @@ async fn ask_for(
                 _ => false,
             };
             if !kept {
-                un_inhibit(saver, &cookie).await;
+                un_inhibit(saver, held, &cookie).await;
             } else if replaced(saver, &cookie.owner).await {
                 // The screen saver changed while it was being asked, and the
                 // notice skipped this request. Any later change is seen by
@@ -396,7 +468,7 @@ async fn ask_for(
                     _ => false,
                 };
                 if stale {
-                    un_inhibit(saver, &cookie).await;
+                    un_inhibit(saver, held, &cookie).await;
                     start_asking(connection, saver, held, handle, serial);
                 }
             }
@@ -455,11 +527,11 @@ fn saver_changed(
     // owner, but it may still be connected: give each one back to it. Nothing
     // waits for the answer, and `un_inhibit` bounds the call.
     for cookie in given_back {
-        let (runner, saver) = (saver.clone(), saver.clone());
+        let (runner, saver, held) = (saver.clone(), saver.clone(), held.clone());
         runner
             .executor()
             .spawn(
-                async move { un_inhibit(&saver, &cookie).await },
+                async move { un_inhibit(&saver, &held, &cookie).await },
                 "release of a replaced hold",
             )
             .detach();
@@ -473,12 +545,13 @@ fn saver_changed(
 /// whichever instance answered.
 async fn inhibit_call(
     connection: Connection,
+    destination: String,
     app_id: String,
     reason: String,
 ) -> Result<Cookie, Refusal> {
     let reply = connection
         .call_method(
-            Some(SAVER),
+            Some(destination.as_str()),
             SAVER_PATH,
             Some(SAVER),
             "Inhibit",
@@ -501,9 +574,11 @@ async fn inhibit_call(
 /// Give `cookie` back to the instance that issued it, and to no other. The
 /// call is bounded by [`SAVER_WAIT`]: past that it finishes in the background,
 /// and the caller moves on.
-async fn un_inhibit(connection: &Connection, cookie: &Cookie) {
+async fn un_inhibit(connection: &Connection, held: &Held, cookie: &Cookie) {
+    let slot = Slot::charge(held, &cookie.owner);
     let (saver, owner, value) = (connection.clone(), cookie.owner.clone(), cookie.value);
     let call = async move {
+        let _slot = slot;
         saver
             .call_method(
                 Some(owner.as_str()),
@@ -1280,6 +1355,93 @@ mod tests {
             received.recv_timeout(Duration::from_secs(10)).unwrap();
         }
         assert!(received.recv_timeout(Duration::from_millis(500)).is_err());
+    }
+
+    /// Grants every hold and never answers `UnInhibit`.
+    struct KeepingScreenSaver(mpsc::Sender<()>);
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl KeepingScreenSaver {
+        fn inhibit(&self, _application: String, _reason: String) -> u32 {
+            let _ = self.0.send(());
+            7
+        }
+
+        async fn un_inhibit(&self, _cookie: u32) {
+            std::future::pending().await
+        }
+    }
+
+    fn serving<I: zbus::Interface>(bus: &Bus, interface: I) -> Blocking {
+        connect(bus)
+            .serve_at(SAVER_PATH, interface)
+            .unwrap()
+            .name(SAVER)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    fn portal_on(bus: &Bus) -> Blocking {
+        let portal = connect(bus).build().unwrap();
+        let saver_side = connect(bus).build().unwrap();
+        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
+        portal
+    }
+
+    #[test]
+    fn a_screen_saver_that_leaves_while_asked_does_not_end_the_request() {
+        let bus = private_bus();
+        let (calls, asked) = mpsc::channel();
+        let first = serving(&bus, SilentScreenSaver(calls));
+        let portal = portal_on(&bus);
+        let frontend = connect(&bus).build().unwrap();
+        inhibit_at(&frontend, &portal, HANDLE, IDLE).unwrap();
+        asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        first.close().unwrap();
+
+        let (calls, received) = mpsc::channel();
+        let _second = screen_saver(&bus, calls, Gate::default(), Gate::default());
+        assert_eq!(next(&received), "Inhibit org.example.Player: a film");
+    }
+
+    #[test]
+    fn calls_left_with_a_former_screen_saver_do_not_count_against_its_successor() {
+        let bus = private_bus();
+        let (calls, asked) = mpsc::channel();
+        let former = serving(&bus, SilentScreenSaver(calls));
+        let portal = portal_on(&bus);
+        let frontend = connect(&bus).build().unwrap();
+        for number in 0..MOST_UNANSWERED {
+            let handle = format!("{HANDLE}{number}");
+            inhibit_at(&frontend, &portal, &handle, IDLE).unwrap();
+        }
+        for _ in 0..MOST_UNANSWERED {
+            asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        former.release_name(SAVER).unwrap();
+
+        let (calls, received) = mpsc::channel();
+        let _successor = screen_saver(&bus, calls, Gate::default(), Gate::default());
+        inhibit_at(&frontend, &portal, HANDLE, IDLE).unwrap();
+        assert_eq!(next(&received), "Inhibit org.example.Player: a film");
+    }
+
+    #[test]
+    fn unanswered_releases_stop_further_holds_being_taken() {
+        let bus = private_bus();
+        let (calls, asked) = mpsc::channel();
+        let _saver = serving(&bus, KeepingScreenSaver(calls));
+        let portal = portal_on(&bus);
+        let frontend = connect(&bus).build().unwrap();
+        for number in 0..MOST_UNANSWERED {
+            let handle = format!("{HANDLE}{number}");
+            inhibit_at(&frontend, &portal, &handle, IDLE).unwrap();
+            asked.recv_timeout(Duration::from_secs(10)).unwrap();
+            close_at(&frontend, &portal, &handle).unwrap();
+        }
+        inhibit_at(&frontend, &portal, HANDLE, IDLE).unwrap();
+        assert!(asked.recv_timeout(Duration::from_millis(500)).is_err());
     }
 
     #[test]
