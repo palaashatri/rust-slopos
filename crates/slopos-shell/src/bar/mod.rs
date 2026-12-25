@@ -466,6 +466,17 @@ impl TopBar {
         } else {
             self.toasts.push(toast.clone());
         }
+        // Drop from the waiting ones, the oldest that would expire anyway first,
+        // so a flood neither grows the queue nor clears the screen.
+        while self.toasts.len() > notifications::MAX_TOASTS {
+            let waiting = notifications::VISIBLE..self.toasts.len() - 1;
+            let index = waiting
+                .clone()
+                .find(|&i| self.toasts[i].timeout_ms.is_some())
+                .unwrap_or(waiting.start);
+            let id = self.toasts[index].id;
+            self.remove_toast(id, notifications::Reason::Expired, control);
+        }
         if let Some(timeout) = toast.timeout_ms {
             control.start_timer(
                 Duration::from_millis(u64::from(timeout)),
@@ -2312,6 +2323,24 @@ mod tests {
     use super::*;
     use slopos_ui::event::Key;
     use slopos_ui::foundation::geometry::Scale;
+
+    #[test]
+    fn a_flood_of_notifications_cannot_grow_the_queue_without_limit() {
+        let mut bar = bar();
+        let mut control = Control::default();
+        let toast = |id: u32, critical: bool| {
+            notifications::toast(id, "App", "Hello", "", &[], critical, -1)
+        };
+        // The fifth is critical and still waiting when the flood arrives.
+        for id in 1..=1000 {
+            bar.show_toast(toast(id, id == 5), &mut control);
+        }
+        let ids: Vec<u32> = bar.toasts.iter().map(|t| t.id).collect();
+        assert_eq!(ids.len(), notifications::MAX_TOASTS);
+        assert_eq!(ids[..3], [1, 2, 3], "what is on screen stays");
+        assert!(ids.contains(&5), "a waiting critical notice stays");
+        assert_eq!(ids.last(), Some(&1000), "the newest is kept");
+    }
 
     fn bar() -> TopBar {
         TopBar::new(

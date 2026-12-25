@@ -55,6 +55,8 @@ It writes screenshots and logs to `artifacts/smoke/` and is safe to run on a des
 
 `--deb FILE` runs the same checks on a package's desktop entry and binary, extracted into a throwaway root. `CALC_QA_BASELINE_BIN` compares renders with an earlier build and writes a diff image for review. Output goes to `artifacts/calculator-qa/`. It needs `at-spi2-core`, `python3-gi` and `gir1.2-atspi-2.0`; it picks whichever `python3*` loads the AT-SPI bindings.
 
+`slopos-text-editor`'s `permission_denied_is_reported_for_a_read_only_folder_and_an_unreadable_file` fails when the tests run as root, because root ignores file permissions. Run the tests as an ordinary user, as CI does.
+
 ### Dependency audit
 
 `.github/workflows/audit.yml` runs when a manifest, a lockfile or `deny.toml` changes, and weekly. To run it here (the version is the one the workflow installs):

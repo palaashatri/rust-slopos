@@ -8,14 +8,16 @@ url="https://github.com/palaashatri/rust-slopos"
 license=('MIT')
 depends=(
   xorg-server openbox gtk3 dbus gstreamer gst-plugins-base gst-plugins-good
-  pcmanfm xfce4-terminal mousepad ristretto zathura zathura-pdf-mupdf mpv galculator supertux
-  networkmanager network-manager-applet pavucontrol pipewire pipewire-pulse wireplumber
-  blueman upower xfce4-power-manager xfce4-settings lxappearance arandr xorg-xrandr xorg-xsetroot
-  xdotool wmctrl adwaita-icon-theme librsvg ttf-liberation ttf-dejavu inter-font ttf-jetbrains-mono feh
+  xfce4-terminal mousepad zathura zathura-pdf-mupdf
+  networkmanager pipewire pipewire-pulse wireplumber
+  bluez upower xfce4-power-manager xorg-xrandr xorg-xsetroot
+  xdotool wmctrl adwaita-icon-theme librsvg ttf-liberation ttf-dejavu inter-font ttf-jetbrains-mono
   udisks2 polkit xdg-desktop-portal ibus gvfs
 )
 makedepends=(cargo pkgconf rust git openssl gstreamer gst-plugins-base-libs pam clang)
-optdepends=('firefox: web browser' 'lightdm: graphical display manager')
+optdepends=('firefox: web browser' 'lightdm: graphical display manager'
+  'pcmanfm: the legacy desktop (SLOPOS_DESKTOP_MANAGER=pcmanfm)'
+  'feh: wallpaper images behind the legacy desktop' 'supertux: a game')
 provides=('slopos-i')
 conflicts=('slopos-i-git')
 options=(!debug)

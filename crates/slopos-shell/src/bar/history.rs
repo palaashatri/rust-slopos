@@ -74,7 +74,7 @@ impl History {
 }
 
 /// `text` cut to `FIELD_CHARS` characters, with an ellipsis when it was cut.
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     if text.chars().count() <= FIELD_CHARS {
         return text.to_owned();
     }
