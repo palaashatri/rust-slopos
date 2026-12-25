@@ -17,7 +17,7 @@ use std::pin::pin;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_io::Timer;
 use futures::future::select;
@@ -31,8 +31,9 @@ const PATH: &str = "/org/freedesktop/ScreenSaver";
 enum Event {
     /// A release has been answered, or given up on.
     Released,
-    /// The reply to `Inhibit`: the hold, or none if it was refused.
-    Answered(Option<Hold>),
+    /// The reply to the numbered `Inhibit`: the hold, or none if it was
+    /// refused.
+    Answered(u64, Option<Hold>),
     /// Whether playback wants the idle lock held off.
     Wanted(bool),
     /// The owner of the screen saver name changed. Carries the owner that
@@ -147,30 +148,58 @@ fn inhibit(connection: &Connection, destination: &str) -> Option<Hold> {
 /// Ask for a hold on a thread of its own, so that a screen saver that never
 /// answers does not keep the worker from events. A late cookie is not lost: the
 /// reply comes back as an event.
-fn ask_for_hold(connection: &Connection, owner: &str, notify: Sender<Event>) -> bool {
+fn ask_for_hold(connection: &Connection, owner: &str, number: u64, notify: Sender<Event>) -> bool {
     let (connection, owner) = (connection.clone(), owner.to_owned());
     thread::Builder::new()
         .name("media-inhibit-ask".into())
         .spawn(move || {
-            let _ = notify.send(Event::Answered(inhibit(&connection, &owner)));
+            let _ = notify.send(Event::Answered(number, inhibit(&connection, &owner)));
         })
         .map_err(|error| eprintln!("slopos-media: cannot hold off the screen lock: {error}"))
         .is_ok()
+}
+
+/// How long a question stands in the way of another one.
+const INHIBIT_WAIT: Duration = Duration::from_secs(2);
+
+/// The most questions left waiting for a reply at once.
+const MOST_UNANSWERED: u32 = 4;
+
+/// An `Inhibit` that the worker is waiting on, on a thread of its own.
+struct Question {
+    owner: String,
+    number: u64,
+    at: Instant,
 }
 
 fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) {
     let mut session: Option<Connection> = None;
     let mut wanted = false;
     let mut hold: Option<Hold> = None;
-    // The owner of the name that an `Inhibit` is waiting on, on a thread of
-    // its own.
-    let mut asking: Option<String> = None;
+    let mut asking: Option<Question> = None;
+    let mut questions = 0;
+    let mut unanswered = 0;
+    // Playback resumed while asking: a refusal may be out of date.
+    let mut resumed = false;
     // A release finished while asking: a refusal may be out of date.
     let mut released = false;
     for event in events {
         let mut ask = true;
         match event {
-            Event::Wanted(now) => wanted = now,
+            Event::Wanted(now) => {
+                wanted = now;
+                if now {
+                    // A screen saver that has not answered in time is not
+                    // waited for any longer. Its reply is still acted on.
+                    if asking
+                        .as_ref()
+                        .is_some_and(|q| q.at.elapsed() >= INHIBIT_WAIT)
+                    {
+                        asking = None;
+                    }
+                    resumed = asking.is_some();
+                }
+            }
             // The name moved away from the issuer of the cookie. The issuer may
             // still be connected, so the cookie is given back to it; the hold
             // is then asked again of the replacement below. A cookie from the
@@ -179,7 +208,7 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
             Event::Released => released = asking.is_some(),
             Event::OwnerChanged(departed) => {
                 // An unanswered question to the old owner is not waited for.
-                if asking.is_some() && asking == departed {
+                if asking.as_ref().map(|q| &q.owner) == departed.as_ref() {
                     asking = None;
                 }
                 if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
@@ -188,11 +217,15 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                     }
                 }
             }
-            Event::Answered(answer) => {
-                asking = None;
+            Event::Answered(number, answer) => {
+                unanswered -= 1;
+                let awaited = asking.as_ref().is_some_and(|q| q.number == number);
+                if awaited {
+                    asking = None;
+                }
                 // Ask again only if something has changed since the question;
                 // a plain refusal is left until something does.
-                ask = released;
+                ask = awaited && (released || resumed);
                 match answer {
                     Some(answer)
                         if wanted
@@ -213,7 +246,7 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
             }
         }
         if wanted {
-            if hold.is_none() && asking.is_none() && ask {
+            if hold.is_none() && asking.is_none() && ask && unanswered < MOST_UNANSWERED {
                 if session.is_none() {
                     session = connect(address).ok();
                     if let Some(connection) = &session {
@@ -225,9 +258,17 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 // No screen saver to ask: there is nothing that would lock.
                 // Asked again when the owner of the name changes.
                 if let Some(connection) = &session {
+                    questions += 1;
                     asking = owner(connection)
-                        .filter(|owner| ask_for_hold(connection, owner, notify.clone()));
+                        .filter(|owner| ask_for_hold(connection, owner, questions, notify.clone()))
+                        .map(|owner| Question {
+                            owner,
+                            number: questions,
+                            at: Instant::now(),
+                        });
+                    unanswered += u32::from(asking.is_some());
                     released = false;
+                    resumed = false;
                 }
             }
         } else if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
@@ -529,13 +570,31 @@ mod tests {
             .build()
             .unwrap();
         let next = || received.recv_timeout(Duration::from_secs(5));
-        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
-        inhibitor.set(true);
+        // The test carries the worker's own notices to it, to know when the
+        // reply to the first question is ahead of everything sent after.
+        let (events, queue) = mpsc::channel();
+        let (notify, notices) = mpsc::channel();
+        let (answered, stored) = mpsc::channel();
+        let address = bus.1.clone();
+        let echo = notify.clone();
+        std::thread::spawn(move || run(Some(&address), &queue, &echo));
+        let forward = events.clone();
+        std::thread::spawn(move || {
+            for notice in notices {
+                let reply = matches!(notice, Event::Answered(..));
+                if forward.send(notice).is_err() {
+                    break;
+                }
+                if reply {
+                    let _ = answered.send(());
+                }
+            }
+        });
+        events.send(Event::Wanted(true)).unwrap();
         assert_eq!(next().unwrap(), "held");
-        // Let the reply reach the worker, so that there is a cookie to release.
-        std::thread::sleep(Duration::from_millis(300));
-        inhibitor.set(false);
-        inhibitor.set(true);
+        stored.recv_timeout(Duration::from_secs(5)).unwrap();
+        events.send(Event::Wanted(false)).unwrap();
+        events.send(Event::Wanted(true)).unwrap();
         // The new request may arrive while the old hold is still counted.
         loop {
             if next().expect("a hold after the release") == "released" {
@@ -655,6 +714,73 @@ mod tests {
         assert!(
             first.recv_timeout(Duration::from_secs(1)).is_err(),
             "the new hold is kept, not given back and asked again"
+        );
+    }
+
+    /// Answers the first `Inhibit` with a refusal, or not at all, and grants
+    /// the ones after it.
+    struct FirstFails {
+        calls: mpsc::Sender<String>,
+        asked: std::sync::atomic::AtomicUsize,
+        first_wait: Duration,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl FirstFails {
+        async fn inhibit(&self, _application: String, _reason: String) -> zbus::fdo::Result<u32> {
+            let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = self.calls.send("asked".into());
+            if asked > 0 {
+                return Ok(7);
+            }
+            Timer::after(self.first_wait).await;
+            Err(zbus::fdo::Error::LimitsExceeded("full".into()))
+        }
+    }
+
+    fn first_fails(address: &str, calls: mpsc::Sender<String>, first_wait: Duration) -> Connection {
+        connection::Builder::address(address)
+            .unwrap()
+            .serve_at(
+                PATH,
+                FirstFails {
+                    calls,
+                    asked: 0.into(),
+                    first_wait,
+                },
+            )
+            .unwrap()
+            .name(NAME)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    /// Pause and resume `after` the first question, and expect a second one.
+    fn asked_again_after_pause_and_resume(first_wait: Duration, after: Duration) {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let _service = first_fails(&bus.1, calls, first_wait);
+        let next = || received.recv_timeout(Duration::from_secs(10));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        inhibitor.set(true);
+        assert_eq!(next().unwrap(), "asked");
+        std::thread::sleep(after);
+        inhibitor.set(false);
+        inhibitor.set(true);
+        assert_eq!(next().expect("asked again"), "asked");
+    }
+
+    #[test]
+    fn a_resume_during_a_question_that_is_then_refused_asks_again() {
+        asked_again_after_pause_and_resume(Duration::from_millis(600), Duration::ZERO);
+    }
+
+    #[test]
+    fn an_unanswered_question_is_given_up_so_a_resume_asks_again() {
+        asked_again_after_pause_and_resume(
+            Duration::from_secs(600),
+            RELEASE_WAIT + Duration::from_secs(1),
         );
     }
 

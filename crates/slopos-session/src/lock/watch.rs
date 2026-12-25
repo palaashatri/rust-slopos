@@ -299,10 +299,6 @@ pub fn display_key(display: &str) -> String {
     key.chars().take(128).collect()
 }
 
-/// Changes display sleep on a thread of its own. Each change is a round trip
-/// to the X server, which can be slow, and the watcher loop must stay free to
-/// start the locker when logind asks for it. The returned sender takes
-/// whether something holds the lock off.
 /// Settle what a watcher that died left behind, but only as the watcher that
 /// owns the screen saver name. Without it, the record may be that of a running
 /// watcher whose hold is still on.
@@ -329,23 +325,40 @@ fn serve_display_power(
     }
 }
 
-fn spawn_display_power(record: PathBuf, owns_name: bool) -> Sender<bool> {
+/// Serve the screen saver name and apply its holds to the display, both on a
+/// thread of their own. Setting up the name talks to the session bus and each
+/// display change to the X server, either of which can be slow, and the watcher
+/// loop must stay free to start the locker when logind asks for it. The
+/// returned sender takes whether something holds the lock off.
+fn spawn_idle_hold(
+    serve: impl FnOnce() -> zbus::Result<inhibit::Service> + Send + 'static,
+    record: PathBuf,
+) -> Sender<bool> {
     let (sender, receiver) = mpsc::channel::<bool>();
     let spawned = thread::Builder::new()
         .name("display-power".into())
         .spawn(move || {
-            let keep_awake = KeepAwake::new(record);
+            // Served for as long as this thread runs.
+            let screen_saver = serve()
+                .map_err(|error| log::warn!("videos cannot hold off the idle lock: {error}"))
+                .ok();
             // A server without DPMS answers with an error on each change,
             // which is logged and otherwise harmless.
             match XDisplayPower::connect() {
-                Ok(display) => {
-                    serve_display_power(owns_name, &keep_awake, &display, receiver);
+                Ok(display) => serve_display_power(
+                    screen_saver.is_some(),
+                    &KeepAwake::new(record),
+                    &display,
+                    receiver,
+                ),
+                Err(error) => {
+                    log::warn!("display sleep is not changed: {error}");
+                    for _ in receiver {}
                 }
-                Err(error) => log::warn!("display sleep is not changed: {error}"),
             }
         });
     if let Err(error) = spawned {
-        log::warn!("display sleep is not changed: {error}");
+        log::warn!("videos cannot hold off the idle lock: {error}");
     }
     sender
 }
@@ -418,14 +431,8 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
     };
     // Players and browsers hold the idle lock off through this. It is left to
     // another screen saver that already owns the name.
-    let screen_saver = match inhibit::serve(None, sender) {
-        Ok(service) => Some(service),
-        Err(error) => {
-            log::warn!("videos cannot hold off the idle lock: {error}");
-            None
-        }
-    };
-    let display_power = spawn_display_power(display_sleep_record(), screen_saver.is_some());
+    let display_power =
+        spawn_idle_hold(move || inhibit::serve(None, sender), display_sleep_record());
     let mut inbox = Inbox::new(receiver);
     loop {
         let wait = if watcher.locker_running {
@@ -1126,7 +1133,7 @@ mod tests {
     }
 
     #[test]
-    fn a_watcher_without_thescreen_saver_name_leaves_the_record_alone() {
+    fn a_watcher_without_the_screen_saver_name_leaves_the_record_alone() {
         let record = Record::new("not-owner");
         let display = FakeDisplay::default();
         display.sleeps.set(true);
@@ -1152,6 +1159,20 @@ mod tests {
         serve_display_power(false, &KeepAwake::new(record.0.clone()), &display, received);
         assert!(!display.sleeps.get(), "the owner's hold is still on");
         assert!(record.0.exists());
+    }
+
+    #[test]
+    fn the_watcher_does_not_wait_for_the_screen_saver_name() {
+        let record = Record::new("slow-bus");
+        let started = std::time::Instant::now();
+        let _holds = spawn_idle_hold(
+            || {
+                std::thread::sleep(Duration::from_secs(3));
+                Err(zbus::Error::Failure("no session bus".into()))
+            },
+            record.0.clone(),
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
