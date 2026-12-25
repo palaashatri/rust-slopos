@@ -226,14 +226,53 @@ impl KeepAwake {
 }
 
 /// Where the obligation to restore display sleep is recorded: the session's
-/// runtime directory, which belongs to the login and goes with it.
+/// runtime directory, which belongs to the login and goes with it. One record
+/// per X display, because sessions on different displays of one user share
+/// that directory and must not restore each other's display.
 pub fn display_sleep_record() -> PathBuf {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     // SAFETY: getuid(2) takes no arguments and cannot fail.
     let uid = unsafe { libc::getuid() };
-    dir.join(format!("slopos-display-sleep-{uid}"))
+    let display = std::env::var("DISPLAY").unwrap_or_default();
+    display_sleep_record_in(&dir, uid, &display)
+}
+
+/// The record file for `display` of user `uid`, inside `dir`.
+pub fn display_sleep_record_in(dir: &Path, uid: u32, display: &str) -> PathBuf {
+    dir.join(format!(
+        "slopos-display-sleep-{uid}-{}",
+        display_key(display)
+    ))
+}
+
+/// A file-name-safe name for an X display's server. The screen number is
+/// dropped, and the local transport (`unix:N`) counts as the local host, so
+/// `:0`, `:0.0` and `unix:0` name the same server. Every other character is
+/// replaced, so no display name can reach another directory.
+pub fn display_key(display: &str) -> String {
+    if display.is_empty() {
+        return "unset".into();
+    }
+    let rest = display
+        .strip_prefix("unix")
+        .filter(|rest| rest.starts_with(':'))
+        .unwrap_or(display);
+    let (host, number) = rest.rsplit_once(':').unwrap_or(("", rest));
+    let number = number.split('.').next().unwrap_or("");
+    let host = if host.is_empty() { "local" } else { host };
+    format!("{host}-{number}")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(128)
+        .collect()
 }
 
 /// Changes display sleep on a thread of its own. Each change is a round trip
@@ -944,6 +983,54 @@ mod tests {
         KeepAwake::new(record.0.clone()).recover(&display);
         assert!(display.sleeps.get(), "display sleep is back on");
         assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn the_same_x_server_names_the_same_record() {
+        let key = |display: &str| display_sleep_record_in(Path::new("/run/u"), 1000, display);
+        assert_eq!(key(":0"), key(":0.0"), "a screen suffix is the same server");
+        assert_eq!(key(":0"), key("unix:0"), "the local transport is the same server");
+        assert_ne!(key(":0"), key(":1"), "another display has its own record");
+        assert_ne!(key(":0"), key("other-host:0"), "another host has its own record");
+        assert_ne!(key(":0"), display_sleep_record_in(Path::new("/run/u"), 1001, ":0"));
+    }
+
+    #[test]
+    fn a_display_name_cannot_leave_the_record_directory() {
+        for hostile in ["../../etc:0", "/tmp/x:0", "a/b:0.1", "..:0", "", "x\0y:0"] {
+            let path = display_sleep_record_in(Path::new("/run/u"), 1000, hostile);
+            assert_eq!(path.parent(), Some(Path::new("/run/u")), "{hostile:?}");
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(!name.contains(['/', '\0']), "{hostile:?} gave {name:?}");
+        }
+    }
+
+    #[test]
+    fn each_display_recovers_only_its_own_record() {
+        let dir = std::env::temp_dir().join(format!("slopos-displays-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let zero = Record::at(display_sleep_record_in(&dir, 4242, ":0"));
+        let one = Record::at(display_sleep_record_in(&dir, 4242, ":1"));
+        let zero_display = FakeDisplay::default();
+        zero_display.sleeps.set(true);
+        let one_display = FakeDisplay::default();
+        one_display.sleeps.set(true);
+
+        // Two watchers on two displays of the same user both turn sleep off,
+        // then the display 1 watcher dies and its successor starts.
+        KeepAwake::new(zero.0.clone()).set(true, &zero_display);
+        KeepAwake::new(one.0.clone()).set(true, &one_display);
+        KeepAwake::new(one.0.clone()).recover(&one_display);
+        assert!(one_display.sleeps.get(), "display 1 is restored");
+        assert!(!one.0.exists());
+        assert!(!zero_display.sleeps.get(), "display 0 is not touched");
+        assert!(zero.0.exists(), "display 0's obligation survives");
+
+        // A successor on display 0 finds and settles its own record.
+        KeepAwake::new(zero.0.clone()).recover(&zero_display);
+        assert!(zero_display.sleeps.get());
+        assert!(!zero.0.exists());
+        let _ = fs::remove_dir(&dir);
     }
 
     #[test]
