@@ -10,7 +10,9 @@
 use super::button::paint_focus_ring;
 use crate::event::{AccessibilityRequest, Event, Key, PointerButton};
 use crate::foundation::geometry::Rect;
+use crate::primitives::surface::paint_flat_frame;
 use crate::render::{RasterSurface, RenderError};
+use crate::style::{style, Surface};
 use crate::text::{measure, Font};
 use crate::theme::palette;
 
@@ -199,8 +201,12 @@ impl TabStrip {
             } else {
                 colors.surface
             };
-            surface.fill_rect(rect, fill)?;
-            surface.stroke_rect(rect, colors.bevel_shadow)?;
+            if style().surface == Surface::Flat {
+                paint_flat_frame(surface, rect, style(), colors.bevel_shadow, Some(fill))?;
+            } else {
+                surface.fill_rect(rect, fill)?;
+                surface.stroke_rect(rect, colors.bevel_shadow)?;
+            }
             let ink = if !self.enabled {
                 colors.ink_disabled
             } else {
