@@ -446,7 +446,30 @@ impl ListView {
         let colors = palette();
         let area = self.scroll.content_area();
         let active = self.focused || self.driven_by_field;
-        surface.fill_rect(self.scroll.area, colors.content)?;
+        let border = Rect {
+            x: self.scroll.area.x - 1,
+            y: self.scroll.area.y - 1,
+            width: self.scroll.area.width + 2,
+            height: self.scroll.area.height + 2,
+        };
+        let flat = crate::style::style().surface == crate::style::Surface::Flat;
+        let frame_outline = if self.focused {
+            colors.focus
+        } else {
+            colors.bevel_shadow
+        };
+        if flat {
+            // The flat frame draws the content fill too, rounded at the corners.
+            crate::primitives::surface::paint_flat_frame(
+                surface,
+                border,
+                crate::style::style(),
+                frame_outline,
+                Some(colors.content),
+            )?;
+        } else {
+            surface.fill_rect(self.scroll.area, colors.content)?;
+        }
         surface.with_clip(area, || {
             for index in self.visible_rows() {
                 let rect = self.row_rect(index);
@@ -475,20 +498,10 @@ impl ListView {
             Ok(())
         })?;
         self.scroll.paint(surface)?;
-        let border = Rect {
-            x: self.scroll.area.x - 1,
-            y: self.scroll.area.y - 1,
-            width: self.scroll.area.width + 2,
-            height: self.scroll.area.height + 2,
-        };
-        surface.stroke_rect(
-            border,
-            if self.focused {
-                colors.focus
-            } else {
-                colors.bevel_shadow
-            },
-        )
+        if flat {
+            return Ok(());
+        }
+        surface.stroke_rect(border, frame_outline)
     }
 
     /// The accessibility id of row `index`'s node. Rows beyond the 16-bit id
