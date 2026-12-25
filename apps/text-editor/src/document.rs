@@ -2,11 +2,14 @@
 //! atomic saving and search. Nothing here touches a window, so it is tested
 //! directly.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fmt;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use slopos_fileops::ops::rename_no_replace;
 use slopos_ui::controls::text_area::{unit_count, TextEdit};
 
 /// The largest file the editor opens or saves: 1 MiB. Every edit is checked
@@ -32,6 +35,8 @@ pub enum DocumentError {
     NotRegular,
     /// The edit's range does not lie on char boundaries of the text.
     Invalid,
+    /// Another program changed the file since it was read or written here.
+    ChangedOnDisk,
     Io(io::Error),
 }
 
@@ -48,6 +53,7 @@ impl fmt::Display for DocumentError {
             ),
             Self::NotRegular => write!(f, "it is not a regular file"),
             Self::Invalid => write!(f, "the edit does not match the text"),
+            Self::ChangedOnDisk => write!(f, "another program changed it"),
             Self::Io(error) => write!(f, "{error}"),
         }
     }
@@ -78,6 +84,37 @@ impl DocumentError {
     }
 }
 
+/// What a file held when it was read or written: enough to tell whether it
+/// still does. The contents are compared rather than the time stamp, which
+/// can be as coarse as two seconds (FAT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Contents {
+    len: u64,
+    hash: u64,
+}
+
+impl Contents {
+    fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Self {
+            len: bytes.len() as u64,
+            hash: hasher.finish(),
+        }
+    }
+}
+
+/// What a save may do with a file that is already there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overwrite {
+    /// The name must be free.
+    Never,
+    /// Replace whatever is there: the user said so.
+    Always,
+    /// Replace the file only if it still holds this.
+    IfUnchanged(Contents),
+}
+
 /// One applied edit, kept so it can be undone and redone. Undo puts `removed`
 /// back where `inserted` now is.
 #[derive(Debug, Clone)]
@@ -104,6 +141,8 @@ pub struct Document {
     /// The history position of the last load or save. `None` once that point
     /// can no longer be reached, so the document counts as modified.
     saved_at: Option<usize>,
+    /// What the file held at the last load or save.
+    on_disk: Option<Contents>,
 }
 
 impl Default for Document {
@@ -121,6 +160,7 @@ impl Document {
             history: Vec::new(),
             applied: 0,
             saved_at: Some(0),
+            on_disk: None,
         }
     }
 
@@ -149,12 +189,14 @@ impl Document {
             return Err(DocumentError::NotText);
         }
         let text = String::from_utf8(bytes).map_err(|_| DocumentError::NotText)?;
+        let on_disk = Some(Contents::of(text.as_bytes()));
         Ok(Self {
             path: Some(path.to_owned()),
             text,
             history: Vec::new(),
             applied: 0,
             saved_at: Some(0),
+            on_disk,
         })
     }
 
@@ -318,8 +360,8 @@ impl Document {
             Some(path) => path,
             None => return Err(io::Error::from(io::ErrorKind::InvalidInput).into()),
         };
-        write_atomic(&path, self.text.as_bytes(), true)?;
-        self.saved_at = Some(self.applied);
+        write_atomic(&path, self.text.as_bytes(), self.own_file())?;
+        self.commit_save(path);
         Ok(())
     }
 
@@ -329,9 +371,8 @@ impl Document {
     // run the same write in tests, so they exist only for them.
     #[cfg(test)]
     pub fn save_as(&mut self, path: PathBuf) -> Result<(), DocumentError> {
-        write_atomic(&path, self.text.as_bytes(), true)?;
-        self.path = Some(path);
-        self.saved_at = Some(self.applied);
+        write_atomic(&path, self.text.as_bytes(), Overwrite::Always)?;
+        self.commit_save(path);
         Ok(())
     }
 
@@ -342,10 +383,16 @@ impl Document {
     // run the same write in tests, so they exist only for them.
     #[cfg(test)]
     pub fn save_as_new(&mut self, path: PathBuf) -> Result<(), DocumentError> {
-        write_atomic(&path, self.text.as_bytes(), false)?;
-        self.path = Some(path);
-        self.saved_at = Some(self.applied);
+        write_atomic(&path, self.text.as_bytes(), Overwrite::Never)?;
+        self.commit_save(path);
         Ok(())
+    }
+
+    /// How a plain save may treat the document's own file: replace it only if
+    /// no other program has changed it.
+    pub fn own_file(&self) -> Overwrite {
+        self.on_disk
+            .map_or(Overwrite::Always, Overwrite::IfUnchanged)
     }
 
     /// A copy of the text as bytes, for writing on a worker thread. The
@@ -360,6 +407,7 @@ impl Document {
     pub fn commit_save(&mut self, path: PathBuf) {
         self.path = Some(path);
         self.saved_at = Some(self.applied);
+        self.on_disk = Some(Contents::of(self.text.as_bytes()));
     }
 
     /// The 1-based line and column of byte `caret`. The column counts the
@@ -392,16 +440,19 @@ pub fn find(text: &str, needle: &str, from: usize) -> Option<(usize, usize)> {
 /// at `path`. The file is either the old one or the complete new one, never a
 /// partial write.
 ///
-/// With `replace`, the temporary file is renamed over `path`. Without it, the
-/// temporary file is hard-linked to `path`, which fails if anything is already
-/// there, so an existing file is never replaced.
+/// `overwrite` says what may happen to a file already there. With
+/// [`Overwrite::Never`] the temporary file is renamed without replacing
+/// anything, which fails if something is there. With
+/// [`Overwrite::IfUnchanged`] the target is read again just before the rename,
+/// and a file another program changed is left alone; one that was deleted is
+/// written again.
 ///
 /// A symbolic link at `path` is followed: its target is replaced and the link
 /// is kept. The temporary file is created owner-only, so its contents are not
 /// readable by others while they are written; it takes the target's mode (or
 /// 0644 for a new file) before it is published. Permissions of an existing
 /// file are kept.
-fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8], overwrite: Overwrite) -> Result<(), DocumentError> {
     let target = resolve_save_target(path)?;
     let name = target
         .file_name()
@@ -411,7 +462,7 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
         _ => Path::new("."),
     };
     let (temp, file) = create_staging_file(folder, name)?;
-    let result = (|| {
+    let result = (|| -> Result<(), DocumentError> {
         let mut file = file;
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -423,12 +474,20 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
             file.set_permissions(mode)?;
         }
         drop(file);
+        let replace = match overwrite {
+            Overwrite::Never => false,
+            Overwrite::Always => true,
+            Overwrite::IfUnchanged(expected) => match still_holds(&target, expected) {
+                Ok(true) => true,
+                Ok(false) => return Err(DocumentError::ChangedOnDisk),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.into()),
+            },
+        };
         if replace {
             fs::rename(&temp, &target)?;
         } else {
-            fs::hard_link(&temp, &target)?;
-            // The new name now holds the file; the temporary name is spare.
-            let _ = fs::remove_file(&temp);
+            rename_no_replace(&temp, &target)?;
         }
         // Make the rename itself durable. Best effort: not every filesystem
         // allows syncing a folder.
@@ -444,10 +503,24 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     result
 }
 
+/// Whether the file at `path` still holds `expected`.
+fn still_holds(path: &Path, expected: Contents) -> io::Result<bool> {
+    let metadata = fs::metadata(path)?;
+    // Only a regular file of the same size can match; a pipe is never opened.
+    if !metadata.is_file() || metadata.len() != expected.len {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(expected.len + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(Contents::of(&bytes) == expected)
+}
+
 /// Write `bytes` to `path` as a save does: atomically, and replacing an
-/// existing file only when `replace` is set. Safe to call on a worker thread.
-pub fn write_file(path: &Path, bytes: &[u8], replace: bool) -> Result<(), DocumentError> {
-    write_atomic(path, bytes, replace).map_err(DocumentError::from)
+/// existing file only as `overwrite` allows. Safe to call on a worker thread.
+pub fn write_file(path: &Path, bytes: &[u8], overwrite: Overwrite) -> Result<(), DocumentError> {
+    write_atomic(path, bytes, overwrite)
 }
 
 /// Where a save should write: the file a symbolic link at `path` points to, or
@@ -928,6 +1001,18 @@ mod tests {
         document.save_as_new(path.clone()).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
         assert!(!document.is_modified());
+    }
+
+    #[test]
+    fn a_file_deleted_since_it_was_opened_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.txt");
+        fs::write(&path, "one").unwrap();
+        let mut document = Document::open(&path).unwrap();
+        typed(&mut document, 3, " two");
+        fs::remove_file(&path).unwrap();
+        document.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one two");
     }
 
     #[cfg(unix)]

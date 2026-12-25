@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
-use document::{find, Document, DocumentError};
+use document::{find, Document, DocumentError, Overwrite};
 use slopos_ui::accessibility::{text_label, window_tree};
 use slopos_ui::controls::dialog::{Dialog, DialogOutcome};
 use slopos_ui::controls::file_chooser::{ChooserOutcome, FileChooser};
@@ -325,7 +325,7 @@ impl TextEditorApp {
             self.save_as_dialog(next);
             return;
         };
-        self.start_save(path, next, true);
+        self.start_save(path, next, self.document.own_file());
     }
 
     /// Tell the user a save did not happen; the document keeps its file and
@@ -387,18 +387,31 @@ impl TextEditorApp {
         // Saving over the document's own file is a plain save. A new name
         // that is free when checked is still committed without replacing
         // anything, so a file created in the meantime is not overwritten.
-        self.finish_save_as(path, next, same_file);
+        if same_file {
+            self.save(next);
+        } else {
+            self.start_save(path, next, Overwrite::Never);
+        }
     }
 
-    /// Write the document to `path` and make it the document's file. With
-    /// `replace`, an existing file is overwritten; otherwise the save fails if
-    /// one has appeared.
-    fn finish_save_as(&mut self, path: PathBuf, next: Option<Next>, replace: bool) {
-        if replace {
-            self.start_save(path, next, true);
-        } else {
-            self.start_save_as_new(path, next);
-        }
+    /// Ask before writing over what another program put in the file.
+    fn ask_about_change(&mut self, path: PathBuf, next: Option<Next>) {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut dialog = Dialog::new(
+            DIALOG_ID,
+            "The file changed",
+            &format!(
+                "“{name}” was changed by another program. Overwriting it loses those changes."
+            ),
+            &["Cancel", "Overwrite"],
+        );
+        dialog.set_default(0);
+        self.status = "Not saved".into();
+        self.open_dialog(dialog, Ask::Overwrite(path, next));
     }
 
     /// Run `work` on a worker thread. Its result is sent back to the UI thread,
@@ -434,9 +447,9 @@ impl TextEditorApp {
     }
 
     /// Save the text to `path` on a worker thread. The text is copied first, so
-    /// the copy written is the text at the time of the request. `replace`
-    /// decides whether an existing file may be overwritten.
-    fn start_save(&mut self, path: PathBuf, next: Option<Next>, replace: bool) {
+    /// the copy written is the text at the time of the request. `overwrite`
+    /// says what may happen to a file already there.
+    fn start_save(&mut self, path: PathBuf, next: Option<Next>, overwrite: Overwrite) {
         if self.refuse_while_busy() {
             return;
         }
@@ -447,23 +460,7 @@ impl TextEditorApp {
             next,
         });
         self.area.read_only = true;
-        self.spawn_work(move || Done::Saved(document::write_file(&path, &bytes, replace)));
-    }
-
-    /// Save to a name that must be free: the file is created only if nothing is
-    /// there when the save commits.
-    fn start_save_as_new(&mut self, path: PathBuf, next: Option<Next>) {
-        if self.refuse_while_busy() {
-            return;
-        }
-        let bytes = self.document.text_bytes();
-        self.status = format!("Saving {}…", path.display());
-        self.busy = Some(Busy::Saving {
-            path: path.clone(),
-            next,
-        });
-        self.area.read_only = true;
-        self.spawn_work(move || Done::Saved(document::write_file(&path, &bytes, false)));
+        self.spawn_work(move || Done::Saved(document::write_file(&path, &bytes, overwrite)));
     }
 
     /// Apply a worker result on the UI thread. A result that does not match
@@ -498,6 +495,7 @@ impl TextEditorApp {
                             self.perform(next, control);
                         }
                     }
+                    Err(DocumentError::ChangedOnDisk) => self.ask_about_change(path, next),
                     Err(error) => self.save_failed(&path, &error),
                 }
             }
@@ -555,9 +553,10 @@ impl TextEditorApp {
                 }
             }
             Ask::Overwrite(path, next) => {
-                // Cancel keeps the existing file; Replace writes over it.
+                // Cancel keeps the existing file; the other button writes
+                // over it.
                 if index == 1 {
-                    self.finish_save_as(path, next, true);
+                    self.start_save(path, next, Overwrite::Always);
                 }
             }
             Ask::Find => {
@@ -1085,6 +1084,67 @@ mod tests {
         wait_for_work(&mut app, &mut control);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "draft!");
         assert!(!app.document.is_modified());
+    }
+
+    /// An editor with `shared.txt` open and "mine " typed at its start, after
+    /// which another program has rewritten the file.
+    fn edited_behind_its_back(dir: &tempfile::TempDir) -> (TextEditorApp, Control, PathBuf) {
+        let path = temp_file(dir, "shared.txt", "one\n");
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        app.start_open(path.clone());
+        wait_for_work(&mut app, &mut control);
+        type_text(&mut app, &mut control, "mine ");
+        // The same length, so only the contents tell them apart.
+        std::fs::write(&path, "two\n").unwrap();
+        (app, control, path)
+    }
+
+    #[test]
+    fn saving_asks_before_overwriting_another_programs_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut control, path) = edited_behind_its_back(&dir);
+        app.event(&press(Key::Character('s'), ctrl()), &mut control);
+        wait_for_work(&mut app, &mut control);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+        assert!(app.document.is_modified());
+        assert_eq!(app.status, "Not saved");
+        let (_, ask) = app.dialog.take().expect("the editor asks");
+        assert_eq!(ask, Ask::Overwrite(path.clone(), None));
+
+        // Overwrite is the second button.
+        app.answer(ask, 1, None, &mut control);
+        wait_for_work(&mut app, &mut control);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine one\n");
+        assert!(!app.document.is_modified());
+    }
+
+    #[test]
+    fn save_as_under_the_same_name_asks_about_the_change_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, mut control, path) = edited_behind_its_back(&dir);
+        app.save_as_name("shared.txt", None);
+        wait_for_work(&mut app, &mut control);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+        assert!(matches!(app.dialog, Some((_, Ask::Overwrite(..)))));
+    }
+
+    #[test]
+    fn saving_again_without_an_outside_change_does_not_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = temp_file(&dir, "own.txt", "one\n");
+        let mut app = TextEditorApp::new(None);
+        let mut control = Control::default();
+        app.start_open(path.clone());
+        wait_for_work(&mut app, &mut control);
+        for typed in ["a", "b"] {
+            type_text(&mut app, &mut control, typed);
+            app.event(&press(Key::Character('s'), ctrl()), &mut control);
+            wait_for_work(&mut app, &mut control);
+            assert!(app.dialog.is_none());
+            assert!(!app.document.is_modified());
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abone\n");
     }
 
     #[test]
