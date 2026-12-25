@@ -3,6 +3,7 @@ use crate::foundation::{
     geometry::{Rect, Size},
 };
 use crate::render::{RasterSurface, RenderError};
+use crate::style::{Surface, ThemeStyle};
 use crate::theme::palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,10 @@ pub fn paint_button_plate_in(
     variant: ButtonPlateVariant,
     state: ButtonPlateState,
 ) -> Result<(), RenderError> {
+    let style = crate::style::style();
+    if style.surface == Surface::Flat {
+        return paint_flat_plate(surface, bounds, state, style);
+    }
     let (origin_x, origin_y) = (bounds.x, bounds.y);
     let (width, height, corner_depth) = match variant {
         ButtonPlateVariant::Regular => (bounds.width, bounds.height, 3),
@@ -157,6 +162,53 @@ pub fn paint_button_plate_in(
         }
     }
 
+    Ok(())
+}
+
+/// A flat plate from the style: a rounded outline of `ink` (or the disabled
+/// outline), a rounded `card` fill inset by the style's border width, and the
+/// style's soft shadow beneath. Pressed, the plate is all `ink`. The corner
+/// radius and shadow come from [`ThemeStyle`], not from the variant, so every
+/// variant of a Modern theme shares one shape.
+fn paint_flat_plate(
+    surface: &RasterSurface,
+    bounds: Rect,
+    state: ButtonPlateState,
+    style: &ThemeStyle,
+) -> Result<(), RenderError> {
+    let colors = palette();
+    let outline = if state == ButtonPlateState::Disabled {
+        colors.border_disabled
+    } else {
+        colors.ink
+    };
+    if let Some(shadow) = style.shadow {
+        let mut shadow_color = colors.ink;
+        shadow_color.alpha = 0x40;
+        surface.draw_shadow(
+            bounds,
+            style.corner_radius,
+            shadow.blur,
+            shadow.offset_x,
+            shadow.offset_y,
+            shadow_color,
+        )?;
+    }
+    surface.fill_smooth_rounded_rect(bounds, style.corner_radius, outline)?;
+    if state != ButtonPlateState::Pressed {
+        let border = style.border_width;
+        let inner = Rect {
+            x: bounds.x + border as i32,
+            y: bounds.y + border as i32,
+            width: bounds.width.saturating_sub(border.saturating_mul(2)),
+            height: bounds.height.saturating_sub(border.saturating_mul(2)),
+        };
+        surface.fill_smooth_rounded_rect(
+            inner,
+            style.corner_radius.saturating_sub(border),
+            colors.card,
+        )?;
+    }
     Ok(())
 }
 
