@@ -12,7 +12,6 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionPackagingLayout {
     pub wayland_session_desktop: PathBuf,
-    pub xsession_desktop: PathBuf,
     pub start_script: PathBuf,
     pub user_service: PathBuf,
 }
@@ -23,7 +22,6 @@ impl SessionPackagingLayout {
         let p = prefix.as_ref();
         Self {
             wayland_session_desktop: p.join("share/wayland-sessions/slopos-i.desktop"),
-            xsession_desktop: p.join("share/xsessions/slopos-i.desktop"),
             start_script: p.join("bin/start-slopos-i"),
             user_service: p.join("lib/systemd/user/slopos-i.service"),
         }
@@ -34,7 +32,6 @@ impl SessionPackagingLayout {
         let r = repo_root.as_ref();
         Self {
             wayland_session_desktop: r.join("packaging/slopos-i-wayland.desktop"),
-            xsession_desktop: r.join("packaging/slopos-i.desktop"),
             start_script: r.join("scripts/start-slopos-i"),
             user_service: r.join("packaging/slopos-i.service"),
         }
@@ -45,29 +42,25 @@ impl SessionPackagingLayout {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PackagingHealth {
     pub wayland_session_ok: bool,
-    pub xsession_ok: bool,
     pub start_script_ok: bool,
     pub user_service_ok: bool,
 }
 
 impl PackagingHealth {
     pub fn all_ok(&self) -> bool {
-        self.wayland_session_ok && self.xsession_ok && self.start_script_ok && self.user_service_ok
+        self.wayland_session_ok && self.start_script_ok && self.user_service_ok
     }
 
     pub fn score_points(&self) -> u8 {
         let mut n = 0u8;
         if self.wayland_session_ok {
-            n += 25;
-        }
-        if self.xsession_ok {
-            n += 25;
+            n += 40;
         }
         if self.start_script_ok {
-            n += 25;
+            n += 30;
         }
         if self.user_service_ok {
-            n += 25;
+            n += 30;
         }
         n
     }
@@ -77,7 +70,6 @@ impl PackagingHealth {
 pub fn check_packaging_health(layout: &SessionPackagingLayout) -> PackagingHealth {
     PackagingHealth {
         wayland_session_ok: layout.wayland_session_desktop.is_file(),
-        xsession_ok: layout.xsession_desktop.is_file(),
         start_script_ok: layout.start_script.is_file(),
         user_service_ok: layout.user_service.is_file(),
     }
@@ -88,7 +80,6 @@ pub fn check_packaging_health(layout: &SessionPackagingLayout) -> PackagingHealt
 pub struct GreeterSessionReadiness {
     pub packaging: PackagingHealth,
     pub wayland_desktop_valid: bool,
-    pub xsession_desktop_valid: bool,
     pub start_script_executable_bit: bool,
     pub desktop_names_ok: bool,
     pub notes: Vec<String>,
@@ -101,7 +92,6 @@ impl GreeterSessionReadiness {
     pub fn install_ready(&self) -> bool {
         self.packaging.all_ok()
             && self.wayland_desktop_valid
-            && self.xsession_desktop_valid
             && self.desktop_names_ok
             && self.start_script_executable_bit
     }
@@ -109,10 +99,7 @@ impl GreeterSessionReadiness {
     pub fn score_points(&self) -> u8 {
         let mut n = 0u8;
         if self.packaging.wayland_session_ok {
-            n += 15;
-        }
-        if self.packaging.xsession_ok {
-            n += 15;
+            n += 20;
         }
         if self.packaging.start_script_ok {
             n += 15;
@@ -121,16 +108,13 @@ impl GreeterSessionReadiness {
             n += 10;
         }
         if self.wayland_desktop_valid {
-            n += 15;
-        }
-        if self.xsession_desktop_valid {
-            n += 15;
+            n += 25;
         }
         if self.desktop_names_ok {
-            n += 10;
+            n += 20;
         }
         if self.start_script_executable_bit {
-            n += 5;
+            n += 10;
         }
         n
     }
@@ -184,14 +168,10 @@ pub fn check_greeter_session_readiness(layout: &SessionPackagingLayout) -> Greet
     let mut notes = Vec::new();
 
     let wayland_desktop_valid = read_and_validate(&layout.wayland_session_desktop, &mut notes);
-    let xsession_desktop_valid = read_and_validate(&layout.xsession_desktop, &mut notes);
 
-    let desktop_names_ok = desktop_names_present(&layout.wayland_session_desktop)
-        && desktop_names_present(&layout.xsession_desktop);
+    let desktop_names_ok = desktop_names_present(&layout.wayland_session_desktop);
     if !desktop_names_ok {
-        notes.push(
-            "DesktopNames=SLOPOS-I required on both wayland-sessions and xsessions entries".into(),
-        );
+        notes.push("DesktopNames=SLOPOS-I required on the wayland-sessions entry".into());
     }
 
     let start_script_executable_bit = is_executable(&layout.start_script);
@@ -215,7 +195,6 @@ pub fn check_greeter_session_readiness(layout: &SessionPackagingLayout) -> Greet
 
     if packaging.all_ok()
         && wayland_desktop_valid
-        && xsession_desktop_valid
         && desktop_names_ok
         && start_script_executable_bit
     {
@@ -223,7 +202,7 @@ pub fn check_greeter_session_readiness(layout: &SessionPackagingLayout) -> Greet
             "Install artifacts OK — live greeter login still requires DM + seat on target host"
                 .into(),
         );
-    } else if packaging.all_ok() && wayland_desktop_valid && xsession_desktop_valid {
+    } else if packaging.all_ok() && wayland_desktop_valid {
         notes.push(
             "Packaging present and desktops validate; check DesktopNames / executable bit for full install_ready"
                 .into(),
@@ -233,7 +212,6 @@ pub fn check_greeter_session_readiness(layout: &SessionPackagingLayout) -> Greet
     GreeterSessionReadiness {
         packaging,
         wayland_desktop_valid,
-        xsession_desktop_valid,
         start_script_executable_bit,
         desktop_names_ok,
         notes,
@@ -396,14 +374,20 @@ mod tests {
         assert!(debian.contains("@include common-account"));
         assert!(arch.contains("@include system-auth"));
         for file in [&debian, &arch] {
-            assert!(!file.contains("pam_permit"), "the lock must not be permissive");
+            assert!(
+                !file.contains("pam_permit"),
+                "the lock must not be permissive"
+            );
         }
     }
 
     #[test]
     fn the_install_script_installs_the_pam_service_for_the_chosen_distro() {
         let script = repo_root().join("scripts/install-session-files.sh");
-        for (flavor, file) in [("arch", "slopos-lock.arch"), ("debian", "slopos-lock.debian")] {
+        for (flavor, file) in [
+            ("arch", "slopos-lock.arch"),
+            ("debian", "slopos-lock.debian"),
+        ] {
             let out = std::process::Command::new("bash")
                 .arg(&script)
                 .args(["--dry-run", "--pam-flavor", flavor])
@@ -411,7 +395,10 @@ mod tests {
                 .expect("run install script");
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success(), "{flavor}: {stdout}");
-            assert!(stdout.contains(&format!("packaging/pam/{file}")), "{stdout}");
+            assert!(
+                stdout.contains(&format!("packaging/pam/{file}")),
+                "{stdout}"
+            );
             assert!(stdout.contains("/etc/pam.d/slopos-lock"), "{stdout}");
         }
     }
@@ -425,6 +412,16 @@ mod tests {
             .output()
             .expect("run install script");
         assert!(!out.status.success());
+    }
+
+    /// The install script does not install the X11 session entry, so the
+    /// Wayland packaging layout must not expect it (see #233).
+    #[test]
+    fn the_layout_expects_no_x11_session_entry() {
+        let prefixed = SessionPackagingLayout::under_prefix("/usr");
+        let repo = SessionPackagingLayout::from_repo_packaging(repo_root());
+        assert!(!format!("{prefixed:?}").contains("xsession"));
+        assert!(!format!("{repo:?}").contains("xsession"));
     }
 
     #[test]
@@ -552,13 +549,12 @@ Type=Application
         let health = check_packaging_health(&layout);
         assert!(health.all_ok(), "layout incomplete: {health:?}");
 
-        for path in [&layout.wayland_session_desktop, &layout.xsession_desktop] {
-            let content =
-                fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-            validate_session_desktop(&content).unwrap_or_else(|errs| {
-                panic!("{} failed validate: {errs:?}", path.display());
-            });
-        }
+        let path = &layout.wayland_session_desktop;
+        let content =
+            fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        validate_session_desktop(&content).unwrap_or_else(|errs| {
+            panic!("{} failed validate: {errs:?}", path.display());
+        });
     }
 
     #[test]
