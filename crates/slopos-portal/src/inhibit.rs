@@ -156,10 +156,27 @@ async fn replaced(connection: &Connection, issuer: &str) -> bool {
     current.is_some_and(|owner| owner.as_deref() != Some(issuer))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Told when this thread is about to wait for [`OBJECTS`].
+    static AT_OBJECTS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+async fn objects() -> futures::lock::MutexGuard<'static, ()> {
+    #[cfg(test)]
+    AT_OBJECTS.with(|told| {
+        if let Some(told) = told.borrow_mut().take() {
+            let _ = told.send(());
+        }
+    });
+    OBJECTS.lock().await
+}
+
 /// Take the Request object at `handle` down, but only if it is the one that
 /// `serial` made. A successor exported at the same handle is left alone.
 async fn unexport(connection: &Connection, handle: &OwnedObjectPath, serial: u64) {
-    let _objects = OBJECTS.lock().await;
+    let _objects = objects().await;
     let object_server = connection.object_server();
     let ours = match object_server
         .interface::<_, InhibitRequest>(handle.as_ref())
@@ -623,7 +640,7 @@ impl InhibitPortal {
             serial,
         };
         let added = {
-            let _objects = OBJECTS.lock().await;
+            let _objects = objects().await;
             connection
                 .object_server()
                 .at(handle.as_ref(), request)
@@ -831,11 +848,15 @@ mod tests {
         // Another cleanup of request 1 is in the middle of its removal.
         let removing = zbus::block_on(OBJECTS.lock());
         let (cleaning, target) = (connection.inner().clone(), handle.clone());
+        let (told, reached) = mpsc::channel();
         let late = std::thread::spawn(move || {
+            AT_OBJECTS.with(|slot| slot.replace(Some(told)));
             zbus::block_on(unexport(&cleaning, &target, 1));
         });
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!late.is_finished(), "a second removal waits for the first");
+        // It has arrived at the lock, so it is waiting before the swap below.
+        reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the second removal takes the lock");
         server.remove::<InhibitRequest, _>(HANDLE).unwrap();
         server.at(HANDLE, request(2)).unwrap();
         drop(removing);
