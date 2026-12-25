@@ -487,8 +487,19 @@ impl Inbox {
     }
 
     /// The next message, waiting at most `wait` (for ever when `None`). Messages
-    /// read ahead come first. `Err` when the channel is closed.
+    /// read ahead come first, except that a logind event goes before hold
+    /// reports: session bus callers must not delay the lock before sleep.
+    /// `Err` when the channel is closed.
     fn next(&mut self, wait: Option<Duration>) -> Result<Option<Message>, String> {
+        self.read_waiting();
+        let behind_reports = self
+            .read_ahead
+            .iter()
+            .position(|message| !matches!(message, Message::Inhibited(_)))
+            .filter(|&at| matches!(self.read_ahead[at], Message::Logind(_)));
+        if let Some(at) = behind_reports {
+            return Ok(self.read_ahead.remove(at));
+        }
         if let Some(message) = self.read_ahead.pop_front() {
             return Ok(Some(message));
         }
@@ -502,12 +513,17 @@ impl Inbox {
         }
     }
 
-    /// Reads what has already arrived, without waiting. Says whether a hold or
-    /// release is among the messages not yet handled.
-    fn hold_pending(&mut self) -> bool {
+    /// Reads what has already arrived, without waiting.
+    fn read_waiting(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             self.read_ahead.push_back(message);
         }
+    }
+
+    /// Reads what has already arrived, without waiting. Says whether a hold or
+    /// release is among the messages not yet handled.
+    fn hold_pending(&mut self) -> bool {
+        self.read_waiting();
         self.read_ahead
             .iter()
             .any(|message| matches!(message, Message::Inhibited(_)))
@@ -982,6 +998,45 @@ mod tests {
             inbox.next(Some(Duration::ZERO)),
             Ok(Some(Message::Inhibited(true)))
         );
+    }
+
+    #[test]
+    fn a_logind_event_is_not_queued_behind_hold_reports() {
+        let (watcher, receiver) = watcher_with("/bin/true");
+        let mut inbox = Inbox::new(receiver);
+        let lock = Message::Logind(LogindEvent::PrepareForSleep(true));
+        for held in [true, false, true] {
+            watcher.sender.send(Message::Inhibited(held)).unwrap();
+        }
+        watcher.sender.send(lock).unwrap();
+        assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(lock)));
+        // The reports are all still there, in order.
+        for held in [true, false, true] {
+            assert_eq!(
+                inbox.next(Some(Duration::ZERO)),
+                Ok(Some(Message::Inhibited(held)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_logind_event_does_not_pass_the_end_of_the_locker() {
+        let (watcher, receiver) = watcher_with("/bin/true");
+        let mut inbox = Inbox::new(receiver);
+        let exited = Message::LockerExited {
+            clean: true,
+            lived: Duration::ZERO,
+        };
+        let lock = Message::Logind(LogindEvent::Lock);
+        for message in [Message::Inhibited(true), exited, lock] {
+            watcher.sender.send(message).unwrap();
+        }
+        assert_eq!(
+            inbox.next(Some(Duration::ZERO)),
+            Ok(Some(Message::Inhibited(true)))
+        );
+        assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(exited)));
+        assert_eq!(inbox.next(Some(Duration::ZERO)), Ok(Some(lock)));
     }
 
     #[test]
