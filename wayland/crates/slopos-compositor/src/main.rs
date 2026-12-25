@@ -3670,6 +3670,11 @@ mod linux {
                         "application menu request reached compositor without an app endpoint"
                     );
                 }
+                SessionControlRequest::LockSession => {
+                    tracing::warn!(
+                        "session lock is unavailable on the nested compositor: it has no ext-session-lock global"
+                    );
+                }
             }
         }
 

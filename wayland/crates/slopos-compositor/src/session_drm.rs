@@ -124,7 +124,9 @@ use smithay::{
 
 use crate::frame_timing::{FrameScheduler, RefreshRate};
 use crate::hdr::HdrCapabilities;
-use crate::session_lock_policy::{client_is_trusted, LockOwnership};
+use crate::session_lock_policy::{
+    active_lock_index, client_is_trusted, locker_needed, LockOwnership,
+};
 use crate::session_lock_refusal::{refuse_lock_request, InertLockSurface};
 use crate::work_area::{compute_exclusive_work_area, ExclusiveZoneReservation};
 use crate::{
@@ -2549,6 +2551,9 @@ impl DrmSessionState {
                     "application menu request reached compositor without an app endpoint"
                 );
             }
+            SessionControlRequest::LockSession => {
+                self.start_session_locker();
+            }
         }
     }
 
@@ -2676,10 +2681,16 @@ impl DrmSessionState {
         }
     }
 
+    /// The lock surface that takes input: the first one whose client is alive.
+    /// A dead client's surface never takes focus (the selection is pure, see
+    /// `session_lock_policy::active_lock_index`).
     fn active_lock_surface(&self) -> Option<WlSurface> {
-        self.lock_surfaces
-            .first()
-            .map(|(_, lock)| lock.wl_surface().clone())
+        let alive: Vec<bool> = self
+            .lock_surfaces
+            .iter()
+            .map(|(_, lock)| lock.alive())
+            .collect();
+        active_lock_index(&alive).map(|idx| self.lock_surfaces[idx].1.wl_surface().clone())
     }
 
     /// Spawn a first-party binary as a Wayland client of this compositor.
@@ -2689,20 +2700,30 @@ impl DrmSessionState {
 
     /// Start `slopos-lock` as the trusted lock client. Its pid is recorded so
     /// the lock manager can be bound by it, and forgotten when it exits.
+    ///
+    /// Does nothing while a locker started here is still tracked. The pid lock
+    /// is held across the spawn and the store: the reaper thread's
+    /// `forget_trusted_pid` waits for it, so a locker that exits at once is
+    /// forgotten and cannot leave a dead pid that blocks every later lock.
     fn start_session_locker(&self) {
-        let trusted = Arc::clone(&self.session_lock_client_pid);
+        let Ok(mut trusted) = self.session_lock_client_pid.lock() else {
+            tracing::warn!("lock client pid is unavailable; not starting the locker");
+            return;
+        };
+        if !locker_needed(*trusted) {
+            return;
+        }
+        let forget = Arc::clone(&self.session_lock_client_pid);
         let pid = crate::client_spawn::spawn_client_with_exit(
             &self.wayland_socket_name,
             "slopos-lock",
             Some(Box::new(move |exited: i32, _status: Option<i32>| {
-                if let Ok(mut trusted) = trusted.lock() {
+                if let Ok(mut trusted) = forget.lock() {
                     crate::session_lock_policy::forget_trusted_pid(&mut trusted, exited);
                 }
             })),
         );
-        if let Ok(mut trusted) = self.session_lock_client_pid.lock() {
-            *trusted = pid;
-        }
+        *trusted = pid;
     }
 
     /// Super+workspace (or other key) entry points — full redraw + focus rebind.
@@ -4218,6 +4239,8 @@ impl SessionLockHandler for DrmSessionState {
             drop(confirmation);
             return;
         }
+        // A dead client's surface from the previous lock must not keep focus.
+        self.lock_surfaces.retain(|(_, lock)| lock.alive());
         confirmation.lock();
         if let Some(surf) = self.active_lock_surface() {
             self.focus_surface(Some(surf));
