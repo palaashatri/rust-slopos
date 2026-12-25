@@ -308,7 +308,7 @@ fn plates_draw_the_style_shadow_of_their_theme() {
             .unwrap();
             // Just below the plate's bottom edge, centred.
             let plate = ButtonPlateVariant::Regular.dimensions();
-            let below_y = 10 + plate.height as u32 + 1;
+            let below_y = 10 + plate.height + 1;
             let below = surface.pixel(50 * factor, below_y * factor).unwrap();
             let surface_argb = opaque(colors.surface);
             if modern {
@@ -743,9 +743,7 @@ fn tree_disclosure_follows_the_style() {
                 height: 60,
             });
             tree.paint(&surface, |_, _, _, _| Ok(())).unwrap();
-            let corner = surface
-                .pixel((13 * factor) as u32, (14 * factor) as u32)
-                .unwrap();
+            let corner = surface.pixel(13 * factor, 14 * factor).unwrap();
             let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
             if flat {
                 assert_ne!(
