@@ -3399,7 +3399,9 @@ name = "slopos-media"
 version = "0.1.0"
 dependencies = [
  "accesskit",
+ "async-io",
  "env_logger",
+ "futures",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",

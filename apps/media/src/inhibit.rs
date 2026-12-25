@@ -13,8 +13,13 @@
 //! wants the hold, asked again of the new owner. The same happens when
 //! playback starts before any service is on the bus.
 
+use std::pin::pin;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
+use std::time::Duration;
+
+use async_io::Timer;
+use futures::future::select;
 
 use zbus::blocking::{connection, fdo::DBusProxy, Connection};
 
@@ -140,7 +145,7 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
             Event::OwnerChanged(departed) => {
                 if hold.as_ref().map(|hold| &hold.owner) == departed.as_ref() {
                     if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
-                        release(connection, held);
+                        let _ = release(connection, held);
                     }
                 }
             }
@@ -160,32 +165,36 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                 hold = session.as_ref().and_then(inhibit);
             }
         } else if let (Some(held), Some(connection)) = (hold.take(), session.as_ref()) {
-            release(connection, held);
+            let _ = release(connection, held);
         }
     }
 }
+
+/// How long an instance has to answer a release.
+const RELEASE_WAIT: Duration = Duration::from_secs(2);
 
 /// Give `held` back to the instance that issued its cookie, and to no other.
 ///
 /// The call runs on its own thread. An instance that stays connected but never
 /// answers must not keep the worker from asking whoever owns the name now. The
-/// worker does not wait for the answer, and a failed release is not retried.
-fn release(connection: &Connection, held: Hold) {
+/// worker does not wait; the thread gives up after [`RELEASE_WAIT`], and a
+/// failed release is not retried.
+fn release(connection: &Connection, held: Hold) -> Option<thread::JoinHandle<()>> {
     let connection = connection.clone();
-    let spawned = thread::Builder::new()
+    thread::Builder::new()
         .name("media-inhibit-release".into())
         .spawn(move || {
-            let _ = connection.call_method(
+            let call = connection.inner().call_method(
                 Some(held.owner.as_str()),
                 PATH,
                 Some(NAME),
                 "UnInhibit",
                 &held.cookie,
             );
-        });
-    if let Err(error) = spawned {
-        eprintln!("slopos-media: cannot release the idle lock hold: {error}");
-    }
+            zbus::block_on(select(pin!(call), Timer::after(RELEASE_WAIT)));
+        })
+        .map_err(|error| eprintln!("slopos-media: cannot release the idle lock hold: {error}"))
+        .ok()
 }
 
 #[cfg(test)]
@@ -194,7 +203,6 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
     use std::sync::Mutex;
-    use std::time::Duration;
     use zbus::fdo::RequestNameFlags;
 
     struct Bus(Child, String);
@@ -361,6 +369,40 @@ mod tests {
             .request_name_with_flags(NAME, RequestNameFlags::ReplaceExisting.into())
             .unwrap();
         service
+    }
+
+    #[test]
+    fn a_release_that_is_never_answered_is_given_up() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let (let_go, gate) = mpsc::channel();
+        let _service = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .name(NAME)
+            .unwrap()
+            .serve_at(
+                PATH,
+                StuckRelease {
+                    calls,
+                    gate: Mutex::new(gate),
+                },
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        let client = connection::Builder::address(bus.1.as_str())
+            .unwrap()
+            .build()
+            .unwrap();
+        let held = inhibit(&client).expect("a hold");
+        let releasing = release(&client, held).expect("a release thread");
+        let started = std::time::Instant::now();
+        while !releasing.is_finished() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let gave_up = releasing.is_finished();
+        drop((let_go, received));
+        assert!(gave_up, "the release is still waiting for an answer");
     }
 
     #[test]
