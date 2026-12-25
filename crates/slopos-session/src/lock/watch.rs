@@ -6,6 +6,7 @@
 //! idle check, the end of a quiet period, or a message from a signal thread,
 //! a locker's exit or a locker's readiness.
 
+use std::fs;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -137,31 +138,111 @@ pub trait DisplayPower {
 
 /// Turns display sleep off while something holds off the lock, and back on
 /// only if this turned it off.
-#[derive(Debug, Default)]
+///
+/// Display sleep belongs to the X server, not to this process, so turning it
+/// off outlives a watcher that is terminated or crashes. The obligation to
+/// turn it back on is therefore written to `record` before the display is
+/// changed, and removed only once it is on again. A watcher that dies leaves
+/// the record behind, and its successor settles it in [`KeepAwake::recover`].
+#[derive(Debug)]
 pub struct KeepAwake {
-    turned_off: bool,
+    record: PathBuf,
 }
 
 impl KeepAwake {
-    pub fn set(&mut self, awake: bool, display: &dyn DisplayPower) {
-        let result = if awake && !self.turned_off {
-            display.sleeps().and_then(|sleeps| {
-                if sleeps {
-                    display.set_sleeps(false)?;
-                    self.turned_off = true;
-                }
-                Ok(())
-            })
-        } else if !awake && self.turned_off {
-            self.turned_off = false;
-            display.set_sleeps(true)
-        } else {
-            Ok(())
-        };
-        if let Err(error) = result {
-            log::warn!("cannot change display sleep: {error}");
+    pub fn new(record: PathBuf) -> Self {
+        Self { record }
+    }
+
+    /// Turn back on what an earlier watcher turned off and did not restore.
+    pub fn recover(&self, display: &dyn DisplayPower) {
+        if self.record.exists() {
+            log::warn!("restoring display sleep that an earlier watcher turned off");
+            self.restore(display);
         }
     }
+
+    pub fn set(&self, awake: bool, display: &dyn DisplayPower) {
+        if awake {
+            self.hold(display);
+        } else if self.record.exists() {
+            self.restore(display);
+        }
+    }
+
+    fn hold(&self, display: &dyn DisplayPower) {
+        if self.record.exists() {
+            return;
+        }
+        match display.sleeps() {
+            Ok(true) => {}
+            // Already off, or not known to be on: not this watcher's to change.
+            Ok(false) => return,
+            Err(error) => {
+                log::warn!("cannot read display sleep: {error}");
+                return;
+            }
+        }
+        // The record comes first: a crash after the change must leave it.
+        if let Err(error) = fs::write(&self.record, b"") {
+            log::warn!("cannot record display sleep for recovery: {error}");
+            return;
+        }
+        if let Err(error) = display.set_sleeps(false) {
+            log::warn!("cannot turn display sleep off: {error}");
+            let _ = fs::remove_file(&self.record);
+        }
+    }
+
+    /// Turn display sleep back on. The obligation stays until that succeeds,
+    /// and the next change of the hold tries again.
+    fn restore(&self, display: &dyn DisplayPower) {
+        match display.set_sleeps(true) {
+            Ok(()) => {
+                let _ = fs::remove_file(&self.record);
+            }
+            Err(error) => log::warn!("cannot turn display sleep back on, will retry: {error}"),
+        }
+    }
+}
+
+/// Where the obligation to restore display sleep is recorded: the session's
+/// runtime directory, which belongs to the login and goes with it.
+pub fn display_sleep_record() -> PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    // SAFETY: getuid(2) takes no arguments and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    dir.join(format!("slopos-display-sleep-{uid}"))
+}
+
+/// Changes display sleep on a thread of its own. Each change is a round trip
+/// to the X server, which can be slow, and the watcher loop must stay free to
+/// start the locker when logind asks for it. The returned sender takes
+/// whether something holds the lock off.
+fn spawn_display_power(record: PathBuf) -> Sender<bool> {
+    let (sender, receiver) = mpsc::channel::<bool>();
+    let spawned = thread::Builder::new()
+        .name("display-power".into())
+        .spawn(move || {
+            let keep_awake = KeepAwake::new(record);
+            // A server without DPMS answers with an error on each change,
+            // which is logged and otherwise harmless.
+            match XDisplayPower::connect() {
+                Ok(display) => {
+                    keep_awake.recover(&display);
+                    for awake in receiver {
+                        keep_awake.set(awake, &display);
+                    }
+                }
+                Err(error) => log::warn!("display sleep is not changed: {error}"),
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("display sleep is not changed: {error}");
+    }
+    sender
 }
 
 /// DPMS on the X server this process talks to.
@@ -239,10 +320,7 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
             None
         }
     };
-    // A server without DPMS answers with an error, which is logged once per
-    // inhibition and otherwise harmless.
-    let display = XDisplayPower::connect().ok();
-    let mut keep_awake = KeepAwake::default();
+    let display_power = spawn_display_power(display_sleep_record());
     loop {
         let wait = if watcher.locker_running {
             None
@@ -278,9 +356,7 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
             Message::LockerReady => {}
             Message::Inhibited(inhibited) => {
                 watcher.set_inhibited(inhibited);
-                if let Some(display) = &display {
-                    keep_awake.set(inhibited, display);
-                }
+                let _ = display_power.send(inhibited);
             }
         }
     }
@@ -735,6 +811,7 @@ mod tests {
     #[derive(Default)]
     struct FakeDisplay {
         sleeps: std::cell::Cell<bool>,
+        refuse_on: std::cell::Cell<bool>,
     }
 
     impl DisplayPower for FakeDisplay {
@@ -742,24 +819,76 @@ mod tests {
             Ok(self.sleeps.get())
         }
         fn set_sleeps(&self, on: bool) -> Result<(), String> {
+            if on && self.refuse_on.get() {
+                return Err("the X server refused".into());
+            }
             self.sleeps.set(on);
             Ok(())
+        }
+    }
+
+    /// A record file of one test, removed when the test ends.
+    struct Record(PathBuf);
+
+    impl Record {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("slopos-{}-{name}", std::process::id()));
+            let _ = fs::remove_file(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for Record {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
         }
     }
 
     #[test]
     fn display_sleep_is_off_while_held_and_restored_only_if_it_was_on() {
         for was_on in [true, false] {
+            let record = Record::new("held");
             let display = FakeDisplay::default();
             display.sleeps.set(was_on);
-            let mut awake = KeepAwake::default();
+            let awake = KeepAwake::new(record.0.clone());
             awake.set(true, &display);
             assert!(!display.sleeps.get());
             // A second holder changes nothing to restore.
             awake.set(true, &display);
             awake.set(false, &display);
             assert_eq!(display.sleeps.get(), was_on);
+            assert!(!record.0.exists(), "nothing is owed once restored");
         }
+    }
+
+    #[test]
+    fn a_watcher_that_dies_with_display_sleep_off_leaves_it_to_its_successor() {
+        let record = Record::new("crash");
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        // The watcher is terminated while the hold is on: no restore runs.
+        KeepAwake::new(record.0.clone()).set(true, &display);
+        assert!(!display.sleeps.get());
+        KeepAwake::new(record.0.clone()).recover(&display);
+        assert!(display.sleeps.get(), "display sleep is back on");
+        assert!(!record.0.exists());
+    }
+
+    #[test]
+    fn a_failed_restore_is_tried_again_until_it_succeeds() {
+        let record = Record::new("retry");
+        let display = FakeDisplay::default();
+        display.sleeps.set(true);
+        let awake = KeepAwake::new(record.0.clone());
+        awake.set(true, &display);
+        display.refuse_on.set(true);
+        awake.set(false, &display);
+        assert!(record.0.exists(), "the restore is still owed");
+        assert!(!display.sleeps.get());
+        display.refuse_on.set(false);
+        awake.set(false, &display);
+        assert!(display.sleeps.get());
+        assert!(!record.0.exists());
     }
 
     #[test]

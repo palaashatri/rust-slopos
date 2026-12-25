@@ -66,6 +66,11 @@ impl Inhibitors {
         self.held.len() != before
     }
 
+    /// Release everything, whoever held it.
+    pub fn clear(&mut self) {
+        self.held.clear();
+    }
+
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
     }
@@ -191,6 +196,10 @@ pub fn serve(address: Option<&str>, watcher: Sender<Message>) -> zbus::Result<Se
                     shared.change(|held| held.owner_gone(&owner));
                 }
             }
+            // The stream ends only when the bus connection does. Nothing can
+            // release what is still held now, so it is all let go, and the
+            // watcher is told the hold is over.
+            shared.change(Inhibitors::clear);
         })
         .map_err(zbus::Error::from)?;
     connection.request_name_with_flags(BUS_NAME, zbus::fdo::RequestNameFlags::DoNotQueue.into())?;
@@ -311,6 +320,20 @@ mod tests {
             last = Some(now);
         }
         assert_eq!(last, Some(false));
+    }
+
+    #[test]
+    fn holds_end_with_the_bus_connection() {
+        let mut bus = private_bus();
+        let (watcher, messages) = mpsc::channel();
+        let _service = serve(Some(&bus.1), watcher).unwrap();
+        let playing = player(&bus);
+        inhibit(&playing, OBJECT_PATHS[0]);
+        reported(&messages, true);
+        // The session bus goes away while the video still plays.
+        let _ = bus.0.kill();
+        let _ = bus.0.wait();
+        reported(&messages, false);
     }
 
     #[test]
