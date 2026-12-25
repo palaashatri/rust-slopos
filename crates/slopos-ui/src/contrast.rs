@@ -168,6 +168,27 @@ mod tests {
         },
     ];
 
+    /// Pairs only the Classic (bevelled) themes are held to. A Classic control
+    /// outline is the palette's `border` or the `bevel_shadow` edge; Modern
+    /// outlines are soft and use `ink`, `input` and `ring` instead.
+    const CLASSIC_PAIRS: &[Pair] = &[
+        Pair {
+            label: "border on surface",
+            kind: Kind::Component,
+            pick: |p| (p.border, p.surface),
+        },
+        Pair {
+            label: "border on content",
+            kind: Kind::Component,
+            pick: |p| (p.border, p.content),
+        },
+        Pair {
+            label: "bevel_shadow on content",
+            kind: Kind::Component,
+            pick: |p| (p.bevel_shadow, p.content),
+        },
+    ];
+
     fn bar(kind: Kind, high_contrast: bool) -> f64 {
         match (kind, high_contrast) {
             (Kind::Text, false) => 4.5,
@@ -180,9 +201,15 @@ mod tests {
     /// Pairs a theme does not meet. Each entry pins the measured ratio to two
     /// decimals, so the list can neither grow nor go stale unnoticed: a
     /// changed ratio, or a pair that now passes, fails the test until the
-    /// entry is updated or removed. It is empty: Platinum's disabled ink and
-    /// scroll thumb were darkened (2026-12-15) to clear the component bar.
-    const KNOWN_BELOW_BAR: &[(&str, &str, f64)] = &[];
+    /// entry is updated or removed. Platinum's disabled ink and scroll thumb
+    /// were darkened (2026-12-15) to clear the component bar.
+    const KNOWN_BELOW_BAR: &[(&str, &str, f64)] = &[
+        // The bevel's dark edge doubles as the field and list outline. Raising
+        // it to 3:1 would repaint every Classic Light control and flatten the
+        // Classic Dark bevel, so it is left for an owner decision.
+        ("Classic Light", "bevel_shadow on content", 2.46),
+        ("Classic Dark", "bevel_shadow on content", 1.12),
+    ];
 
     fn is_high_contrast(name: &str) -> bool {
         name.to_ascii_lowercase().contains("high contrast")
@@ -212,7 +239,9 @@ mod tests {
         let mut failures = Vec::new();
         for theme in builtin_themes() {
             let high = is_high_contrast(&theme.name);
-            for pair in PAIRS {
+            let classic = theme.style.surface == crate::style::Surface::Bevel;
+            let pairs = PAIRS.iter().chain(CLASSIC_PAIRS.iter().filter(|_| classic));
+            for pair in pairs {
                 let (a, b) = (pair.pick)(&theme.palette);
                 let ratio = contrast_ratio(a, b);
                 let needed = bar(pair.kind, high);
@@ -256,7 +285,10 @@ mod tests {
                 "unknown theme {name}"
             );
             assert!(
-                PAIRS.iter().any(|pair| pair.label == *label),
+                PAIRS
+                    .iter()
+                    .chain(CLASSIC_PAIRS)
+                    .any(|pair| pair.label == *label),
                 "unknown pair {label}"
             );
         }
