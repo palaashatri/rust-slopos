@@ -6,9 +6,16 @@
 //! answered as if it were honoured.
 //!
 //! The Request exported at `handle` stays until the frontend closes it, or
-//! until the frontend itself leaves the bus.
+//! until the frontend itself leaves the bus. Nothing waits on the screen saver
+//! on the serving connection: `Inhibit` only records and exports the request,
+//! and the screen saver is asked in the background. A cookie is remembered
+//! with the unique name of the instance that issued it, and given back only to
+//! that instance, so a watcher that was replaced never releases a hold made by
+//! its successor.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -26,78 +33,145 @@ pub const IDLE: u32 = 8;
 
 const SAVER: &str = "org.freedesktop.ScreenSaver";
 const SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
-/// How long the screen saver may take. Nothing else is dispatched meanwhile.
+/// How long the screen saver may take to answer a call. Past that the call is
+/// left to finish in the background and nothing waits for it.
+#[cfg(not(test))]
 const SAVER_WAIT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const SAVER_WAIT: Duration = Duration::from_millis(800);
+/// How long the bus may take to answer a question asked during `Inhibit`.
+const BUS_WAIT: Duration = Duration::from_secs(2);
+
+/// Tells one exported Request from an earlier one at the same handle.
+static SERIALS: AtomicU64 = AtomicU64::new(1);
+
+fn next_serial() -> u64 {
+    SERIALS.fetch_add(1, Ordering::Relaxed)
+}
+
+/// A cookie and the unique bus name of the instance that issued it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cookie {
+    value: u32,
+    owner: String,
+}
 
 /// One request that has not been closed.
 struct Holding {
     /// The bus name that asked: only it may close, and leaving the bus closes.
     creator: String,
+    serial: u64,
     /// The screen saver's cookie, once it has answered.
-    cookie: Option<u32>,
+    cookie: Option<Cookie>,
 }
 
-type Held = Arc<Mutex<HashMap<OwnedObjectPath, Holding>>>;
+type Table = HashMap<OwnedObjectPath, Holding>;
+type Held = Arc<Mutex<Table>>;
 
-fn lock(held: &Held) -> MutexGuard<'_, HashMap<OwnedObjectPath, Holding>> {
+fn lock(held: &Held) -> MutexGuard<'_, Table> {
     held.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Remove the holding at `handle`, but only if it is the one with `serial`.
+fn take(table: &mut Table, handle: &OwnedObjectPath, serial: u64) -> Option<Holding> {
+    if table
+        .get(handle)
+        .is_some_and(|holding| holding.serial == serial)
+    {
+        table.remove(handle)
+    } else {
+        None
+    }
+}
+
+/// The requests `creator` has open, each with its serial.
+fn opened_by(table: &Table, creator: &str) -> Vec<(OwnedObjectPath, u64)> {
+    table
+        .iter()
+        .filter(|(_, holding)| holding.creator == creator)
+        .map(|(handle, holding)| (handle.clone(), holding.serial))
+        .collect()
 }
 
 pub struct InhibitPortal {
     held: Held,
-    /// A connection of its own for calling the screen saver. `Inhibit` is
-    /// dispatched inline, and a reply arriving on the serving connection
-    /// could be stuck behind the calls queued up meanwhile.
+    /// A connection of its own for calling the screen saver. Replies to those
+    /// calls must not queue behind the portal calls on the serving connection.
     saver: Connection,
 }
 
-/// End the request at `handle`: unexport it and give the cookie back.
+/// Answer `call` if it comes within `wait`; past that it is dropped.
+async fn within_deadline<T>(
+    wait: Duration,
+    call: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    match select(call.boxed(), async_io::Timer::after(wait)).await {
+        Either::Left((value, _)) => Some(value),
+        Either::Right(_) => None,
+    }
+}
+
+/// Whether `name` has an owner on the bus, answered within [`BUS_WAIT`].
+async fn bus_has_owner(connection: &Connection, name: &str) -> bool {
+    let connection = connection.clone();
+    let name = name.to_owned();
+    within_deadline(BUS_WAIT, async move {
+        let Ok(name) = BusName::try_from(name) else {
+            return false;
+        };
+        match fdo::DBusProxy::new(&connection).await {
+            Ok(bus) => bus.name_has_owner(name).await.unwrap_or(false),
+            Err(_) => false,
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// Take the Request object at `handle` down, but only if it is the one that
+/// `serial` made. A successor exported at the same handle is left alone.
+async fn unexport(connection: &Connection, handle: &OwnedObjectPath, serial: u64) {
+    let object_server = connection.object_server();
+    let ours = match object_server
+        .interface::<_, InhibitRequest>(handle.as_ref())
+        .await
+    {
+        Ok(request) => request.get().await.serial == serial,
+        Err(_) => false,
+    };
+    if ours {
+        let _ = object_server
+            .remove::<InhibitRequest, _>(handle.as_ref())
+            .await;
+    }
+}
+
+/// End the request made as `serial` at `handle`: unexport it and give the
+/// cookie back, if it has one.
 async fn release(
     connection: &Connection,
     saver: &Connection,
     held: &Held,
     handle: &OwnedObjectPath,
+    serial: u64,
 ) {
-    let Some(holding) = lock(held).remove(handle) else {
-        return;
-    };
-    let _ = connection
-        .object_server()
-        .remove::<InhibitRequest, _>(handle.as_ref())
-        .await;
-    if let Some(cookie) = holding.cookie {
-        un_inhibit(saver, cookie).await;
+    let holding = take(&mut lock(held), handle, serial);
+    unexport(connection, handle, serial).await;
+    if let Some(Holding {
+        cookie: Some(cookie),
+        ..
+    }) = holding
+    {
+        un_inhibit(saver, &cookie).await;
     }
 }
 
-async fn is_on_the_bus(connection: &Connection, name: &str) -> bool {
-    let Ok(name) = BusName::try_from(name) else {
-        return false;
-    };
-    match zbus::fdo::DBusProxy::new(connection).await {
-        Ok(bus) => bus.name_has_owner(name).await.unwrap_or(false),
-        Err(_) => false,
-    }
-}
-
-/// Ask the screen saver for a cookie, waiting at most [`SAVER_WAIT`].
-async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<u32, String> {
-    let (connection, app_id, reason) = (saver.clone(), app_id.to_owned(), reason.to_owned());
-    let call = async move {
-        connection
-            .call_method(
-                Some(SAVER),
-                SAVER_PATH,
-                Some(SAVER),
-                "Inhibit",
-                &(app_id, reason),
-            )
-            .await
-            .and_then(|reply| reply.body().deserialize::<u32>())
-    }
-    .boxed();
+/// Ask the screen saver for a cookie, waiting at most [`SAVER_WAIT`]. A reply
+/// that comes later is given back at once.
+async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<Cookie, String> {
+    let call = inhibit_call(saver.clone(), app_id.to_owned(), reason.to_owned()).boxed();
     match select(call, async_io::Timer::after(SAVER_WAIT)).await {
-        Either::Left((reply, _)) => reply.map_err(|error| error.to_string()),
+        Either::Left((reply, _)) => reply,
         Either::Right((_, late)) => {
             // Nobody is waiting for it any more: give it back if it comes.
             let connection = saver.clone();
@@ -106,7 +180,7 @@ async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<u32, Stri
                 .spawn(
                     async move {
                         if let Ok(cookie) = late.await {
-                            un_inhibit(&connection, cookie).await;
+                            un_inhibit(&connection, &cookie).await;
                         }
                     },
                     "late inhibition",
@@ -117,12 +191,66 @@ async fn ask(saver: &Connection, app_id: &str, reason: &str) -> Result<u32, Stri
     }
 }
 
-async fn un_inhibit(connection: &Connection, cookie: u32) {
-    if let Err(error) = connection
-        .call_method(Some(SAVER), SAVER_PATH, Some(SAVER), "UnInhibit", &cookie)
+/// The `Inhibit` call itself. The cookie is tagged with the unique name of
+/// whichever instance answered.
+async fn inhibit_call(
+    connection: Connection,
+    app_id: String,
+    reason: String,
+) -> Result<Cookie, String> {
+    let reply = connection
+        .call_method(
+            Some(SAVER),
+            SAVER_PATH,
+            Some(SAVER),
+            "Inhibit",
+            &(app_id, reason),
+        )
         .await
-    {
-        log::warn!("cannot release the idle lock: {error}");
+        .map_err(|error| error.to_string())?;
+    let owner = reply
+        .header()
+        .sender()
+        .map(ToString::to_string)
+        .ok_or_else(|| "the screen saver has no bus name".to_owned())?;
+    let value = reply
+        .body()
+        .deserialize::<u32>()
+        .map_err(|error| error.to_string())?;
+    Ok(Cookie { value, owner })
+}
+
+/// Give `cookie` back to the instance that issued it, and to no other. The
+/// call is bounded by [`SAVER_WAIT`]: past that it finishes in the background,
+/// and the caller moves on.
+async fn un_inhibit(connection: &Connection, cookie: &Cookie) {
+    let (saver, owner, value) = (connection.clone(), cookie.owner.clone(), cookie.value);
+    let call = async move {
+        saver
+            .call_method(
+                Some(owner.as_str()),
+                SAVER_PATH,
+                Some(SAVER),
+                "UnInhibit",
+                &value,
+            )
+            .await
+            .map(drop)
+    }
+    .boxed();
+    let report = |result: zbus::Result<()>| {
+        if let Err(error) = result {
+            log::warn!("cannot release the idle lock: {error}");
+        }
+    };
+    match select(call, async_io::Timer::after(SAVER_WAIT)).await {
+        Either::Left((result, _)) => report(result),
+        Either::Right((_, late)) => {
+            connection
+                .executor()
+                .spawn(async move { report(late.await) }, "late release")
+                .detach();
+        }
     }
 }
 
@@ -132,6 +260,7 @@ struct InhibitRequest {
     saver: Connection,
     handle: OwnedObjectPath,
     creator: String,
+    serial: u64,
 }
 
 #[interface(name = "org.freedesktop.impl.portal.Request")]
@@ -146,14 +275,21 @@ impl InhibitRequest {
                 "only the application that made the request may close it".into(),
             ));
         }
-        release(connection, &self.saver, &self.held, &self.handle).await;
+        release(
+            connection,
+            &self.saver,
+            &self.held,
+            &self.handle,
+            self.serial,
+        )
+        .await;
         Ok(())
     }
 }
 
 /// Release what a caller held when it leaves the bus without closing.
 fn watch_callers(connection: &Connection, saver: Connection, held: Held) -> zbus::Result<()> {
-    let connection = connection.clone();
+    let serving = connection.clone();
     let blocking = zbus::blocking::Connection::from(connection.clone());
     let changes = zbus::blocking::fdo::DBusProxy::new(&blocking)?.receive_name_owner_changed()?;
     std::thread::Builder::new()
@@ -167,13 +303,21 @@ fn watch_callers(connection: &Connection, saver: Connection, held: Held) -> zbus
                     continue;
                 }
                 let gone = change.name().to_string();
-                let handles: Vec<OwnedObjectPath> = lock(&held)
-                    .iter()
-                    .filter(|(_, holding)| holding.creator == gone)
-                    .map(|(handle, _)| handle.clone())
-                    .collect();
-                for handle in handles {
-                    zbus::block_on(release(&connection, &saver, &held, &handle));
+                let opened = opened_by(&lock(&held), &gone);
+                // Each release runs on the executor: a slow screen saver
+                // delays only its own release, not the next departure.
+                for (handle, serial) in opened {
+                    let (serving, saver, held) = (serving.clone(), saver.clone(), held.clone());
+                    let runner = serving.clone();
+                    runner
+                        .executor()
+                        .spawn(
+                            async move {
+                                release(&serving, &saver, &held, &handle, serial).await;
+                            },
+                            "release for a departed caller",
+                        )
+                        .detach();
                 }
             }
         })
@@ -200,7 +344,10 @@ pub fn serve_on(connection: &Connection, saver: Connection) -> zbus::Result<()> 
 // Dispatched inline, in message order: the frontend sends Request.Close right
 // behind Inhibit, and a spawned Inhibit would not have exported the Request by
 // the time Close looks for it. zbus 4.4 has this attribute inverted (`true`
-// means inline; 5.x fixed it). The back-to-back test below holds it.
+// means inline; 5.x fixed it). Inline work here is bounded: bus questions
+// and the export. The screen saver is asked afterwards, in the background, so
+// a slow screen saver never holds up the other calls the serving connection
+// carries. The back-to-back test below holds the ordering.
 #[interface(name = "org.freedesktop.impl.portal.Inhibit", spawn = true)]
 impl InhibitPortal {
     // The argument list is fixed by the Inhibit interface.
@@ -224,6 +371,7 @@ impl InhibitPortal {
             .sender()
             .map(ToString::to_string)
             .ok_or_else(|| fdo::Error::Failed("the caller has no bus name".into()))?;
+        let serial = next_serial();
         {
             let mut held = lock(&self.held);
             if held.contains_key(&handle) {
@@ -235,15 +383,22 @@ impl InhibitPortal {
                 handle.clone(),
                 Holding {
                     creator: creator.clone(),
+                    serial,
                     cookie: None,
                 },
             );
         }
         // The caller's departure can have been seen before it was recorded
         // above. Asked after recording: a later departure is reported.
-        if !is_on_the_bus(&self.saver, &creator).await {
-            lock(&self.held).remove(&handle);
+        if !bus_has_owner(&self.saver, &creator).await {
+            release(connection, &self.saver, &self.held, &handle, serial).await;
             return Err(fdo::Error::Failed("the caller has left".into()));
+        }
+        if !bus_has_owner(&self.saver, SAVER).await {
+            release(connection, &self.saver, &self.held, &handle, serial).await;
+            return Err(fdo::Error::Failed(
+                "nothing here can hold off the idle lock: no screen saver is running".into(),
+            ));
         }
         // Exported before the screen saver is asked, so that a Close which
         // arrives meanwhile is not lost.
@@ -251,39 +406,62 @@ impl InhibitPortal {
             held: self.held.clone(),
             saver: self.saver.clone(),
             handle: handle.clone(),
-            creator,
+            creator: creator.clone(),
+            serial,
         };
         let added = connection
             .object_server()
             .at(handle.as_ref(), request)
             .await;
         if !matches!(added, Ok(true)) {
-            lock(&self.held).remove(&handle);
+            release(connection, &self.saver, &self.held, &handle, serial).await;
             return Err(fdo::Error::Failed(format!("cannot export {handle}")));
+        }
+        // Cleanup for a departed caller may have run between the checks above
+        // and the export. Then nothing would ever take this Request down.
+        let still_ours = lock(&self.held)
+            .get(&handle)
+            .is_some_and(|holding| holding.serial == serial);
+        if !still_ours {
+            unexport(connection, &handle, serial).await;
+            return Err(fdo::Error::Failed("the caller has left".into()));
         }
         let reason = options
             .get("reason")
             .and_then(|value| value.downcast_ref::<&str>().ok())
-            .unwrap_or_default();
-        let cookie = match ask(&self.saver, app_id, reason).await {
-            Ok(cookie) => cookie,
-            Err(error) => {
-                release(connection, &self.saver, &self.held, &handle).await;
-                return Err(fdo::Error::Failed(format!(
-                    "nothing here can hold off the idle lock: {error}"
-                )));
-            }
-        };
-        let still_wanted = match lock(&self.held).get_mut(&handle) {
-            Some(holding) => {
-                holding.cookie = Some(cookie);
-                true
-            }
-            None => false,
-        };
-        if !still_wanted {
-            un_inhibit(&self.saver, cookie).await;
-        }
+            .unwrap_or_default()
+            .to_owned();
+        let app_id = app_id.to_owned();
+        let (held, saver, connection) = (self.held.clone(), self.saver.clone(), connection.clone());
+        let runner = saver.clone();
+        runner
+            .executor()
+            .spawn(
+                async move {
+                    match ask(&saver, &app_id, &reason).await {
+                        Ok(cookie) => {
+                            let kept = match lock(&held).get_mut(&handle) {
+                                Some(holding) if holding.serial == serial => {
+                                    holding.cookie = Some(cookie.clone());
+                                    true
+                                }
+                                _ => false,
+                            };
+                            if !kept {
+                                un_inhibit(&saver, &cookie).await;
+                            }
+                        }
+                        Err(error) => {
+                            // The application learns of it only as a Request
+                            // that goes away: the hold never began.
+                            log::warn!("cannot hold off the idle lock: {error}");
+                            release(&connection, &saver, &held, &handle, serial).await;
+                        }
+                    }
+                },
+                "idle inhibition",
+            )
+            .detach();
         Ok(())
     }
 }
@@ -295,12 +473,13 @@ mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{self, Receiver};
-    use std::time::Duration;
+    use std::time::Instant;
     use zbus::blocking::{connection, Connection as Blocking};
     use zbus::zvariant::{ObjectPath, Value};
 
     const INTERFACE: &str = "org.freedesktop.impl.portal.Inhibit";
     const HANDLE: &str = "/org/freedesktop/portal/desktop/request/t/one";
+    const OTHER_HANDLE: &str = "/org/freedesktop/portal/desktop/request/t/two";
 
     struct Bus(Child, String);
 
@@ -329,41 +508,73 @@ mod tests {
         connection::Builder::address(bus.1.as_str()).unwrap()
     }
 
-    /// Records its calls; `Inhibit` waits at the gate when one is set.
-    struct FakeScreenSaver(mpsc::Sender<String>, Gate);
-
+    /// A gate that a call waits at until the test opens it. Taken by the first
+    /// call that finds it, so only one call is held.
     type Gate = Arc<Mutex<Option<Receiver<()>>>>;
+
+    /// Records its calls; `Inhibit` and `UnInhibit` wait at their gates when
+    /// one is set.
+    struct FakeScreenSaver {
+        calls: mpsc::Sender<String>,
+        inhibit_gate: Gate,
+        release_gate: Gate,
+    }
+
+    fn wait_at(gate: &Gate) {
+        let gate = gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(Duration::from_secs(10));
+        }
+    }
 
     #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
     impl FakeScreenSaver {
         fn inhibit(&self, application: String, reason: String) -> u32 {
-            let _ = self.0.send(format!("Inhibit {application}: {reason}"));
-            if let Some(gate) = self.1.lock().unwrap().take() {
-                let _ = gate.recv_timeout(Duration::from_secs(10));
-            }
+            let _ = self.calls.send(format!("Inhibit {application}: {reason}"));
+            wait_at(&self.inhibit_gate);
             7
         }
 
         fn un_inhibit(&self, cookie: u32) {
-            let _ = self.0.send(format!("UnInhibit {cookie}"));
+            wait_at(&self.release_gate);
+            let _ = self.calls.send(format!("UnInhibit {cookie}"));
         }
     }
 
-    /// The bus, a screen saver that records its calls, and the portal.
-    fn setup() -> (Bus, Blocking, Blocking, Receiver<String>) {
-        setup_gated(Gate::default())
-    }
-
-    fn setup_gated(gate: Gate) -> (Bus, Blocking, Blocking, Receiver<String>) {
-        let bus = private_bus();
-        let (calls, received) = mpsc::channel();
-        let saver = connect(&bus)
-            .serve_at("/org/freedesktop/ScreenSaver", FakeScreenSaver(calls, gate))
+    fn screen_saver(
+        bus: &Bus,
+        calls: mpsc::Sender<String>,
+        inhibit_gate: Gate,
+        release_gate: Gate,
+    ) -> Blocking {
+        connect(bus)
+            .serve_at(
+                "/org/freedesktop/ScreenSaver",
+                FakeScreenSaver {
+                    calls,
+                    inhibit_gate,
+                    release_gate,
+                },
+            )
             .unwrap()
             .name("org.freedesktop.ScreenSaver")
             .unwrap()
             .build()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// The bus, a screen saver that records its calls, and the portal.
+    fn setup() -> (Bus, Blocking, Blocking, Receiver<String>) {
+        setup_gated(Gate::default(), Gate::default())
+    }
+
+    fn setup_gated(
+        inhibit_gate: Gate,
+        release_gate: Gate,
+    ) -> (Bus, Blocking, Blocking, Receiver<String>) {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let saver = screen_saver(&bus, calls, inhibit_gate, release_gate);
         let portal = connect(&bus).build().unwrap();
         let saver_side = connect(&bus).build().unwrap();
         serve_on(portal.inner(), saver_side.into_inner()).unwrap();
@@ -376,7 +587,12 @@ mod tests {
             .expect("the screen saver was called")
     }
 
-    fn inhibit(frontend: &Blocking, portal: &Blocking, flags: u32) -> zbus::Result<()> {
+    fn inhibit_at(
+        frontend: &Blocking,
+        portal: &Blocking,
+        handle: &str,
+        flags: u32,
+    ) -> zbus::Result<()> {
         let mut options: HashMap<&str, Value<'_>> = HashMap::new();
         options.insert("reason", Value::from("a film"));
         frontend
@@ -386,7 +602,7 @@ mod tests {
                 Some(INTERFACE),
                 "Inhibit",
                 &(
-                    ObjectPath::try_from(HANDLE).unwrap(),
+                    ObjectPath::try_from(handle).unwrap(),
                     "org.example.Player",
                     "",
                     flags,
@@ -396,16 +612,24 @@ mod tests {
             .map(drop)
     }
 
-    fn close(frontend: &Blocking, portal: &Blocking) -> zbus::Result<()> {
+    fn inhibit(frontend: &Blocking, portal: &Blocking, flags: u32) -> zbus::Result<()> {
+        inhibit_at(frontend, portal, HANDLE, flags)
+    }
+
+    fn close_at(frontend: &Blocking, portal: &Blocking, handle: &str) -> zbus::Result<()> {
         frontend
             .call_method(
                 portal.unique_name(),
-                HANDLE,
+                handle,
                 Some(REQUEST_INTERFACE),
                 "Close",
                 &(),
             )
             .map(drop)
+    }
+
+    fn close(frontend: &Blocking, portal: &Blocking) -> zbus::Result<()> {
+        close_at(frontend, portal, HANDLE)
     }
 
     #[test]
@@ -448,8 +672,26 @@ mod tests {
         assert!(calls.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
+    #[test]
+    fn an_idle_hold_is_refused_when_no_screen_saver_is_running() {
+        let bus = private_bus();
+        let portal = connect(&bus).build().unwrap();
+        let saver_side = connect(&bus).build().unwrap();
+        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
+        let frontend = connect(&bus).build().unwrap();
+        assert!(inhibit(&frontend, &portal, IDLE).is_err());
+        assert!(
+            close(&frontend, &portal).is_err(),
+            "no Request is left exported for a hold that never began"
+        );
+    }
+
     /// `Inhibit` sent without waiting for its reply, as the frontend does.
     fn send_inhibit(frontend: &Blocking, portal: &Blocking) {
+        send_inhibit_at(frontend, portal, HANDLE);
+    }
+
+    fn send_inhibit_at(frontend: &Blocking, portal: &Blocking, handle: &str) {
         let options: HashMap<&str, Value<'_>> = HashMap::new();
         let message = zbus::message::Message::method(OBJECT_PATH, "Inhibit")
             .unwrap()
@@ -458,7 +700,7 @@ mod tests {
             .interface(INTERFACE)
             .unwrap()
             .build(&(
-                ObjectPath::try_from(HANDLE).unwrap(),
+                ObjectPath::try_from(handle).unwrap(),
                 "org.example.Player",
                 "",
                 IDLE,
@@ -496,12 +738,16 @@ mod tests {
             }
         }
         assert_eq!(taken, given_back);
+        // Nothing was left exported at the handle they all shared.
+        let frontend = connect(&bus).build().unwrap();
+        inhibit(&frontend, &portal, IDLE).expect("the handle is free again");
     }
 
     #[test]
     fn a_frontend_that_leaves_before_the_screen_saver_answers_releases() {
         let (open, gate) = mpsc::channel();
-        let (bus, _saver, portal, calls) = setup_gated(Arc::new(Mutex::new(Some(gate))));
+        let (bus, _saver, portal, calls) =
+            setup_gated(Arc::new(Mutex::new(Some(gate))), Gate::default());
         let frontend = connect(&bus).build().unwrap();
         send_inhibit(&frontend, &portal);
         next(&calls);
@@ -509,5 +755,92 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         open.send(()).unwrap();
         assert_eq!(next(&calls), "UnInhibit 7");
+    }
+
+    #[test]
+    fn a_slow_screen_saver_does_not_hold_up_other_calls() {
+        let (open, gate) = mpsc::channel();
+        let (bus, _saver, portal, calls) =
+            setup_gated(Arc::new(Mutex::new(Some(gate))), Gate::default());
+        let frontend = connect(&bus).build().unwrap();
+        let started = Instant::now();
+        inhibit_at(&frontend, &portal, HANDLE, IDLE).unwrap();
+        // The first hold is still waiting for the screen saver ...
+        let other = connect(&bus).build().unwrap();
+        inhibit_at(&other, &portal, OTHER_HANDLE, IDLE).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "Inhibit returns without waiting for the screen saver"
+        );
+        open.send(()).unwrap();
+        assert!(next(&calls).starts_with("Inhibit"));
+        assert!(next(&calls).starts_with("Inhibit"));
+    }
+
+    #[test]
+    fn a_release_gives_up_on_a_screen_saver_that_never_answers() {
+        let (open, gate) = mpsc::channel();
+        let (bus, _saver, portal, calls) =
+            setup_gated(Gate::default(), Arc::new(Mutex::new(Some(gate))));
+        let frontend = connect(&bus).build().unwrap();
+        inhibit(&frontend, &portal, IDLE).unwrap();
+        next(&calls);
+        let started = Instant::now();
+        close(&frontend, &portal).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "Close does not wait for a release that is never answered"
+        );
+        open.send(()).unwrap();
+    }
+
+    #[test]
+    fn a_cookie_is_given_back_only_to_the_instance_that_issued_it() {
+        let bus = private_bus();
+        let (portal, saver_side) = (
+            connect(&bus).build().unwrap(),
+            connect(&bus).build().unwrap(),
+        );
+        serve_on(portal.inner(), saver_side.into_inner()).unwrap();
+        let (first_calls, first_received) = mpsc::channel();
+        let first = screen_saver(&bus, first_calls, Gate::default(), Gate::default());
+        let frontend = connect(&bus).build().unwrap();
+        inhibit(&frontend, &portal, IDLE).unwrap();
+        assert!(next(&first_received).starts_with("Inhibit"));
+        // The reply reaches the portal, which keeps the cookie.
+        std::thread::sleep(Duration::from_millis(300));
+
+        // The watcher is replaced. Its successor issues cookie 7 as well.
+        drop(first);
+        let (second_calls, second_received) = mpsc::channel();
+        let _second = screen_saver(&bus, second_calls, Gate::default(), Gate::default());
+        close(&frontend, &portal).unwrap();
+        assert!(
+            second_received
+                .recv_timeout(Duration::from_millis(800))
+                .is_err(),
+            "the old cookie is not sent to the replacement"
+        );
+    }
+
+    #[test]
+    fn a_stale_request_never_takes_down_a_successor_at_the_same_handle() {
+        let mut table = Table::new();
+        let handle = OwnedObjectPath::try_from(HANDLE).unwrap();
+        table.insert(
+            handle.clone(),
+            Holding {
+                creator: ":1.5".into(),
+                serial: 2,
+                cookie: None,
+            },
+        );
+        // A cleanup that collected the first request (serial 1) finds the
+        // successor's holding instead.
+        assert!(take(&mut table, &handle, 1).is_none());
+        assert!(table.contains_key(&handle));
+        assert_eq!(opened_by(&table, ":1.5"), vec![(handle.clone(), 2)]);
+        assert!(take(&mut table, &handle, 2).is_some());
+        assert!(table.is_empty());
     }
 }
