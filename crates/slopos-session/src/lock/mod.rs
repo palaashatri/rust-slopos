@@ -5,6 +5,7 @@
 pub mod auth;
 pub mod clock;
 pub mod idle;
+pub mod inhibit;
 pub mod logind;
 pub mod screen;
 pub mod state;

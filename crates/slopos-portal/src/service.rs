@@ -423,13 +423,18 @@ impl FileChooserPortal {
 /// Register the backend on the session bus and serve it. The returned
 /// connection keeps the service alive.
 pub fn serve(backend: Arc<dyn Backend>) -> zbus::Result<Connection> {
-    zbus::block_on(async {
+    let connection = zbus::block_on(async {
         zbus::connection::Builder::session()?
-            .name(BUS_NAME)?
             .serve_at(OBJECT_PATH, FileChooserPortal::new(backend))?
             .build()
             .await
-    })
+    })?;
+    // Every object is exported before the name is taken: D-Bus activation
+    // delivers the first call as soon as the name has an owner.
+    let saver = zbus::block_on(async { zbus::connection::Builder::session()?.build().await })?;
+    crate::inhibit::serve_on(&connection, saver)?;
+    zbus::block_on(connection.request_name(BUS_NAME))?;
+    Ok(connection)
 }
 
 #[cfg(test)]

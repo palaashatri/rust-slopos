@@ -15,10 +15,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::dpms::ConnectionExt as _;
 use x11rb::protocol::screensaver::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 use super::idle::{next_idle_action, IdleAction};
+use super::inhibit;
 use super::logind::{self, EventSink, LogindEvent};
 
 /// How long a locker has to show its window before sleep goes ahead.
@@ -48,6 +50,8 @@ pub enum Message {
     },
     /// The locker shows its window, or it ended, or it did not answer in time.
     LockerReady,
+    /// Whether anything is holding off the idle lock.
+    Inhibited(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,86 @@ impl IdleSource {
     }
 }
 
+/// Where the idle time comes from.
+pub trait IdleClock {
+    fn idle_for(&self) -> Result<Duration, String>;
+}
+
+impl IdleClock for IdleSource {
+    fn idle_for(&self) -> Result<Duration, String> {
+        IdleSource::idle_for(self)
+    }
+}
+
+/// The display's own power saving (DPMS), which would blank a video that
+/// holds off the lock.
+pub trait DisplayPower {
+    fn sleeps(&self) -> Result<bool, String>;
+    fn set_sleeps(&self, on: bool) -> Result<(), String>;
+}
+
+/// Turns display sleep off while something holds off the lock, and back on
+/// only if this turned it off.
+#[derive(Debug, Default)]
+pub struct KeepAwake {
+    turned_off: bool,
+}
+
+impl KeepAwake {
+    pub fn set(&mut self, awake: bool, display: &dyn DisplayPower) {
+        let result = if awake && !self.turned_off {
+            display.sleeps().and_then(|sleeps| {
+                if sleeps {
+                    display.set_sleeps(false)?;
+                    self.turned_off = true;
+                }
+                Ok(())
+            })
+        } else if !awake && self.turned_off {
+            self.turned_off = false;
+            display.set_sleeps(true)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            log::warn!("cannot change display sleep: {error}");
+        }
+    }
+}
+
+/// DPMS on the X server this process talks to.
+pub struct XDisplayPower(RustConnection);
+
+impl XDisplayPower {
+    pub fn connect() -> Result<Self, String> {
+        let (conn, _) = x11rb::connect(None).map_err(|error| error.to_string())?;
+        Ok(Self(conn))
+    }
+}
+
+impl DisplayPower for XDisplayPower {
+    fn sleeps(&self) -> Result<bool, String> {
+        let reply = self
+            .0
+            .dpms_info()
+            .map_err(|error| error.to_string())?
+            .reply()
+            .map_err(|error| error.to_string())?;
+        Ok(reply.state)
+    }
+
+    fn set_sleeps(&self, on: bool) -> Result<(), String> {
+        let sent = if on {
+            self.0.dpms_enable()
+        } else {
+            self.0.dpms_disable()
+        };
+        sent.map_err(|error| error.to_string())?
+            .check()
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Run until the channel machinery fails. Returns an error only when the
 /// watcher cannot run at all.
 pub fn run(options: WatchOptions) -> Result<(), String> {
@@ -142,14 +226,28 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
         idle_timeout: options.idle_timeout,
         locker_running: false,
         must_lock: false,
+        inhibited: false,
         quiet_until: None,
-        sender,
+        sender: sender.clone(),
     };
+    // Players and browsers hold the idle lock off through this. It is left to
+    // another screen saver that already owns the name.
+    let _screen_saver = match inhibit::serve(None, sender) {
+        Ok(service) => Some(service),
+        Err(error) => {
+            log::warn!("videos cannot hold off the idle lock: {error}");
+            None
+        }
+    };
+    // A server without DPMS answers with an error, which is logged once per
+    // inhibition and otherwise harmless.
+    let display = XDisplayPower::connect().ok();
+    let mut keep_awake = KeepAwake::default();
     loop {
         let wait = if watcher.locker_running {
             None
         } else {
-            watcher.idle_wait(idle.as_ref())
+            watcher.idle_wait(idle.as_ref().map(|source| source as &dyn IdleClock))
         };
         let message = match wait {
             None => receiver.recv().ok(),
@@ -178,6 +276,12 @@ pub fn run(options: WatchOptions) -> Result<(), String> {
             }
             Message::LockerExited { clean, lived } => watcher.locker_ended(clean, lived),
             Message::LockerReady => {}
+            Message::Inhibited(inhibited) => {
+                watcher.set_inhibited(inhibited);
+                if let Some(display) = &display {
+                    keep_awake.set(inhibited, display);
+                }
+            }
         }
     }
 }
@@ -189,6 +293,8 @@ struct Watcher {
     /// The session is covered by a lock that has not been unlocked, but no
     /// locker runs: the last one died. Set until a clean unlock.
     must_lock: bool,
+    /// Something is holding off the idle lock.
+    inhibited: bool,
     /// No idle lock before this time (after an unlock or a failed start).
     quiet_until: Option<Instant>,
     sender: Sender<Message>,
@@ -218,9 +324,18 @@ impl Watcher {
         }
     }
 
+    /// The idle lock is held off, or no longer. Someone who was watching was
+    /// not typing, so the timeout starts again when the last holder lets go.
+    fn set_inhibited(&mut self, inhibited: bool) {
+        if self.inhibited && !inhibited && !self.must_lock {
+            self.quiet_until = self.idle_timeout.map(|t| Instant::now() + t);
+        }
+        self.inhibited = inhibited;
+    }
+
     /// How long the loop may block before it must look at the idle time
     /// again; `None` when the idle lock is off.
-    fn idle_wait(&mut self, idle: Option<&IdleSource>) -> Option<Duration> {
+    fn idle_wait(&mut self, idle: Option<&dyn IdleClock>) -> Option<Duration> {
         let now = Instant::now();
         if let Some(until) = self.quiet_until {
             if now < until {
@@ -236,6 +351,9 @@ impl Watcher {
             } else {
                 Some(RETRY_AFTER_FAILURE)
             };
+        }
+        if self.inhibited {
+            return None;
         }
         let (Some(source), Some(timeout)) = (idle, self.idle_timeout) else {
             return None;
@@ -499,6 +617,7 @@ mod tests {
             idle_timeout: Some(Duration::from_secs(300)),
             locker_running: false,
             must_lock: false,
+            inhibited: false,
             quiet_until: Some(Instant::now() + Duration::from_secs(120)),
             sender,
         };
@@ -514,6 +633,7 @@ mod tests {
             idle_timeout: Some(Duration::from_secs(300)),
             locker_running: false,
             must_lock: false,
+            inhibited: false,
             quiet_until: None,
             sender,
         };
@@ -528,6 +648,7 @@ mod tests {
             idle_timeout: Some(Duration::from_secs(300)),
             locker_running: false,
             must_lock: false,
+            inhibited: false,
             quiet_until: None,
             sender,
         };
@@ -570,10 +691,75 @@ mod tests {
             idle_timeout: Some(Duration::from_secs(300)),
             locker_running: false,
             must_lock: false,
+            inhibited: false,
             quiet_until: None,
             sender,
         };
         (watcher, receiver)
+    }
+
+    /// An idle time long past any timeout.
+    struct LongIdle;
+
+    impl IdleClock for LongIdle {
+        fn idle_for(&self) -> Result<Duration, String> {
+            Ok(Duration::from_secs(3600))
+        }
+    }
+
+    #[test]
+    fn nothing_locks_for_idleness_while_something_holds_it_off() {
+        let (mut watcher, _receiver) = watcher_with("/bin/true");
+        watcher.set_inhibited(true);
+        assert_eq!(watcher.idle_wait(Some(&LongIdle)), None);
+        assert!(!watcher.locker_running);
+        // The last holder lets go: the whole timeout again, not at once.
+        watcher.set_inhibited(false);
+        let wait = watcher.idle_wait(Some(&LongIdle)).expect("waits");
+        assert!(wait > Duration::from_secs(290) && !watcher.locker_running);
+        // Without a holder the same idle time locks.
+        watcher.quiet_until = None;
+        watcher.idle_wait(Some(&LongIdle));
+        assert!(watcher.locker_running);
+    }
+
+    #[test]
+    fn holding_off_idleness_does_not_delay_a_lock_that_is_owed() {
+        let (mut watcher, _receiver) = watcher_with("/bin/true");
+        watcher.set_inhibited(true);
+        watcher.must_lock = true;
+        watcher.idle_wait(Some(&LongIdle));
+        assert!(watcher.locker_running);
+    }
+
+    #[derive(Default)]
+    struct FakeDisplay {
+        sleeps: std::cell::Cell<bool>,
+    }
+
+    impl DisplayPower for FakeDisplay {
+        fn sleeps(&self) -> Result<bool, String> {
+            Ok(self.sleeps.get())
+        }
+        fn set_sleeps(&self, on: bool) -> Result<(), String> {
+            self.sleeps.set(on);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn display_sleep_is_off_while_held_and_restored_only_if_it_was_on() {
+        for was_on in [true, false] {
+            let display = FakeDisplay::default();
+            display.sleeps.set(was_on);
+            let mut awake = KeepAwake::default();
+            awake.set(true, &display);
+            assert!(!display.sleeps.get());
+            // A second holder changes nothing to restore.
+            awake.set(true, &display);
+            awake.set(false, &display);
+            assert_eq!(display.sleeps.get(), was_on);
+        }
     }
 
     #[test]

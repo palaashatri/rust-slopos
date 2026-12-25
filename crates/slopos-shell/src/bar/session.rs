@@ -196,7 +196,8 @@ pub fn can_lock_screen() -> bool {
     }
 
     // Check if session bus has an active ScreenSaver provider
-    if has_dbus_screensaver() {
+    let bus = zbus::blocking::Connection::session();
+    if bus.is_ok_and(|bus| has_dbus_screensaver(&bus)) {
         return true;
     }
 
@@ -204,27 +205,31 @@ pub fn can_lock_screen() -> bool {
     resolve_first_command(CONCRETE_LOCKER_COMMANDS).is_some()
 }
 
-fn has_dbus_screensaver() -> bool {
-    let Ok(connection) = zbus::blocking::Connection::session() else {
-        return false;
-    };
-
-    let dbus_proxy = match zbus::blocking::fdo::DBusProxy::new(&connection) {
+fn has_dbus_screensaver(connection: &zbus::blocking::Connection) -> bool {
+    let dbus_proxy = match zbus::blocking::fdo::DBusProxy::new(connection) {
         Ok(proxy) => proxy,
         Err(_) => return false,
     };
 
-    for service in &["org.freedesktop.ScreenSaver", "org.gnome.ScreenSaver"] {
-        if let Ok(service_name) = (*service).try_into() {
-            if let Ok(has_owner) = dbus_proxy.name_has_owner(service_name) {
-                if has_owner {
-                    return true;
-                }
-            }
-        }
-    }
-
-    false
+    // Owning the name is not enough: the idle watcher owns it to let videos
+    // hold off the lock, and cannot lock. A screen saver answers `GetActive`.
+    [
+        (
+            "org.freedesktop.ScreenSaver",
+            "/org/freedesktop/ScreenSaver",
+        ),
+        ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
+    ]
+    .into_iter()
+    .any(|(name, path)| {
+        let owned = name
+            .try_into()
+            .is_ok_and(|name| dbus_proxy.name_has_owner(name).unwrap_or(false));
+        owned
+            && zbus::blocking::Proxy::new(connection, name, path, name)
+                .and_then(|proxy| proxy.call::<_, _, bool>("GetActive", &()))
+                .is_ok()
+    })
 }
 
 fn lock_via_dbus(service: &str, path: &str, interface: &str, method: &str) -> bool {
@@ -505,6 +510,67 @@ mod tests {
             Some(PathBuf::from("/usr/bin/slopos-lock"))
         );
         assert_eq!(own_locker(None, &pam), None, "no program");
+    }
+
+    struct ScreenSaver;
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl ScreenSaver {
+        fn get_active(&self) -> bool {
+            false
+        }
+    }
+
+    /// The name alone, as the idle watcher's inhibit service holds it.
+    struct InhibitOnly;
+
+    #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
+    impl InhibitOnly {
+        fn inhibit(&self, _application: String, _reason: String) -> u32 {
+            1
+        }
+    }
+
+    #[test]
+    fn only_a_service_that_is_a_screen_saver_counts_as_a_locker() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+        let mut daemon = Command::new("dbus-daemon")
+            .args(["--session", "--nofork", "--print-address=1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon is installed");
+        let mut address = String::new();
+        BufReader::new(daemon.stdout.as_mut().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let connect = || zbus::blocking::connection::Builder::address(address.trim()).unwrap();
+        let bar = connect().build().unwrap();
+        let serve = |builder: zbus::blocking::connection::Builder<'static>| {
+            builder
+                .name("org.freedesktop.ScreenSaver")
+                .unwrap()
+                .build()
+                .unwrap()
+        };
+
+        assert!(!has_dbus_screensaver(&bar), "nothing owns the name");
+        let inhibit_only = serve(
+            connect()
+                .serve_at("/org/freedesktop/ScreenSaver", InhibitOnly)
+                .unwrap(),
+        );
+        assert!(!has_dbus_screensaver(&bar), "it cannot lock anything");
+        drop(inhibit_only);
+        let _saver = serve(
+            connect()
+                .serve_at("/org/freedesktop/ScreenSaver", ScreenSaver)
+                .unwrap(),
+        );
+        assert!(has_dbus_screensaver(&bar));
+        let _ = daemon.kill();
+        let _ = daemon.wait();
     }
 
     #[test]
