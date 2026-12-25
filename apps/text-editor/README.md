@@ -12,6 +12,14 @@ I/O, search) and the window uses the toolkit's multi-line `TextArea` control
   Names with a slash, and names of folders, are refused with a message.
   Saves are atomic (a temporary file in the same folder, then a rename), and
   an existing file keeps its permissions.
+- **Changes by other programs:** Save asks first when the file no longer holds
+  what was last read or written: Cancel keeps the other program's text,
+  Overwrite replaces it, and asks again if the file or the link leading to it
+  changed while the question was open. A file deleted meanwhile is written
+  again. The new file is swapped in and the displaced one checked, so a change
+  that lands during the save is put back. Not covered: a program writing into
+  a file it already holds open, and, on a filesystem that cannot swap
+  names, a change in the instant between the check and the rename.
 - **Errors:** a failed open or save names the file and the reason, for example
   "you do not have permission to use it" or "it does not exist". Files over
   1 MiB and files that are not UTF-8 text are refused on open.
