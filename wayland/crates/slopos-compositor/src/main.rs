@@ -5851,10 +5851,10 @@ mod linux {
                             return FilterResult::Intercept(());
                         }
                         if sym == Keysym::l || sym == Keysym::L {
-                            slopos_compositor::client_spawn::spawn_client(
-                                &data.wayland_socket_name,
-                                "slopos-lock",
-                            );
+                            // No screen lock on the nested backend: it has no
+                            // ext-session-lock global. Starting a locker here
+                            // would only fail (#233), so Super+L does nothing.
+                            tracing::warn!("screen lock is unavailable on the nested backend");
                             return FilterResult::Intercept(());
                         }
                         if sym == Keysym::Right || sym == Keysym::Page_Down {
