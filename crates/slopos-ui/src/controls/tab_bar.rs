@@ -371,7 +371,7 @@ impl Tabs {
             };
             // The plate and label are clipped to the tab's rectangle, so a label
             // wider than a capped tab cannot paint past its edge.
-            surface.with_clip(*rect, || {
+            surface.with_clip(plate_clip(*rect), || {
                 paint_button_plate_in(surface, plate, variant, ButtonPlateState::Rest)?;
                 let extent = measure(label, font);
                 let x = rect.x + (rect.width as i32 - extent.width as i32) / 2;
@@ -423,6 +423,27 @@ impl Tabs {
 /// renderer returns a geometry error. A narrower tab is drawn with a plate of
 /// this width, clipped to the tab.
 const MIN_TAB_PLATE_WIDTH: u32 = 14;
+
+/// The area a tab's plate may paint into. The tab's rectangle, grown
+/// vertically by the style's shadow reach, so a flat tab's soft shadow shows
+/// above and below it. A Classic style casts no shadow, so its clip is the
+/// tab's rectangle and its output does not change.
+fn plate_clip(rect: Rect) -> Rect {
+    match style().shadow {
+        Some(shadow) => {
+            let reach = shadow
+                .blur
+                .min(crate::render::MAX_SHADOW_BLUR)
+                .saturating_add(shadow.offset_y.unsigned_abs());
+            Rect {
+                y: rect.y - reach as i32,
+                height: rect.height.saturating_add(reach.saturating_mul(2)),
+                ..rect
+            }
+        }
+        None => rect,
+    }
+}
 
 /// The width of tabs `first..end` placed side by side with their gaps.
 fn run_width(widths: &[u32], first: usize, end: usize) -> u32 {

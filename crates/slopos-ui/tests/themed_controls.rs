@@ -861,8 +861,8 @@ const TAB_BAR_GOLDEN: &[u64] = &[
 ];
 
 /// Tabs are button plates, so an unselected tab's outline is square in
-/// Classic and rounded in a flat style. Its shadow is clipped to the tab
-/// rectangle (the tab bar's capped-tab clip rule), so only the outline is
+/// Classic and rounded in a flat style. The shadow is checked separately
+/// (`tab_bar_tab_shadow_is_not_clipped_to_the_tab`), so only the outline is
 /// checked here: the top edge, 4px in from the tab's left side.
 #[test]
 fn tab_bar_tabs_follow_the_style() {
@@ -944,6 +944,38 @@ fn flat_focus_ring_corners_follow_the_style_radius() {
                 straight,
                 opaque(colors.focus),
                 "{} focus ring top edge is solid at {factor}x",
+                theme.name
+            );
+        }
+    }
+    assert!(activate("Platinum"));
+}
+
+/// The tab bar's shadow is not cut off at the tab's rectangle: a flat style's
+/// selected tab casts its soft shadow just below its bottom edge, at 1x and 2x.
+#[test]
+fn tab_bar_tab_shadow_is_not_clipped_to_the_tab() {
+    let _turn = lock();
+    let font = Font::system(12.0);
+    for theme in builtin_themes() {
+        if theme.style.shadow.is_none() {
+            continue;
+        }
+        assert!(activate(&theme.name));
+        let colors = palette();
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(280, 60, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let bar = sample_tab_bar(&font);
+            let tab = bar.tab_bounds(0).unwrap();
+            bar.paint(&surface, &font).unwrap();
+            let x = (tab.x + tab.width as i32 / 2) * factor as i32;
+            let y = (tab.y + tab.height as i32 + 1) * factor as i32;
+            let below = surface.pixel(x as u32, y as u32).unwrap();
+            assert_ne!(
+                below,
+                opaque(colors.surface),
+                "{} tab casts no shadow below its edge at {factor}x",
                 theme.name
             );
         }
