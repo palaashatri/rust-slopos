@@ -1,7 +1,11 @@
 //! `ext-session-lock-v1` lock client for SLOPOS-I.
 //!
-//! Password auth uses `SLOPOS_LOCK_PASSWORD` or `lock_password` in
-//! `~/.config/slopos-i/settings.conf` only — no PAM in this cycle.
+//! Password auth is PAM, service `slopos-lock` (see `auth.rs`). No environment
+//! variable or settings file can supply a password.
+
+#[cfg(target_os = "linux")]
+#[path = "slopos-lock/auth.rs"]
+mod auth;
 
 #[allow(dead_code)]
 mod lock_geometry {
@@ -18,6 +22,7 @@ mod lock_geometry {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use super::auth::{self, Attempts, PamCheck, Verdict};
     use super::lock_geometry::{centered_bitmap_text_x, BITMAP_GLYPH_ADVANCE};
     use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
     use smithay_client_toolkit::delegate_compositor;
@@ -57,8 +62,10 @@ mod linux {
         lock_surfaces: Vec<SessionLockSurface>,
         keyboard: Option<wl_keyboard::WlKeyboard>,
         last_configure: Option<SessionLockSurfaceConfigure>,
-        expected_password: String,
         entered_password: String,
+        user: String,
+        pam: PamCheck,
+        attempts: Attempts,
         exit: bool,
     }
 
@@ -68,10 +75,6 @@ mod linux {
             globals: &wayland_client::globals::GlobalList,
             qh: &QueueHandle<Self>,
         ) -> Self {
-            let expected_password = std::env::var("SLOPOS_LOCK_PASSWORD")
-                .ok()
-                .or_else(read_settings_password)
-                .unwrap_or_else(|| "slopos-i".to_string());
             Self {
                 conn,
                 compositor_state: CompositorState::bind(globals, qh).expect("wl_compositor"),
@@ -84,21 +87,36 @@ mod linux {
                 lock_surfaces: Vec::new(),
                 keyboard: None,
                 last_configure: None,
-                expected_password,
                 entered_password: String::new(),
+                user: current_user_name().unwrap_or_default(),
+                pam: PamCheck::new(),
+                attempts: Attempts::new(),
                 exit: false,
             }
         }
 
+        /// Check the typed password with PAM. While a wrong-password wait is
+        /// running the attempt is not checked and the typed text stays.
         fn try_unlock(&mut self) {
-            if self.entered_password == self.expected_password {
-                if let Some(lock) = self.session_lock.take() {
-                    lock.unlock();
+            if self.user.is_empty() {
+                return;
+            }
+            let now = std::time::Instant::now();
+            if self.attempts.blocked_for(now).is_some() {
+                return;
+            }
+            let verdict = self.pam.check(&self.user, &self.entered_password);
+            self.attempts.record(verdict, std::time::Instant::now());
+            match verdict {
+                Verdict::Accepted => {
+                    if let Some(lock) = self.session_lock.take() {
+                        lock.unlock();
+                    }
+                    let _ = self.conn.roundtrip();
+                    self.exit = true;
                 }
-                let _ = self.conn.roundtrip();
-                self.exit = true;
-            } else {
-                self.entered_password.clear();
+                Verdict::Rejected => self.entered_password.clear(),
+                Verdict::Unavailable => {}
             }
         }
 
@@ -121,14 +139,19 @@ mod linux {
         }
     }
 
-    fn read_settings_password() -> Option<String> {
-        let home = std::env::var("HOME").ok()?;
-        let path = std::path::Path::new(&home).join(".config/slopos-i/settings.conf");
-        let text = std::fs::read_to_string(path).ok()?;
-        text.lines()
-            .find_map(|line| line.strip_prefix("lock_password=").map(str::trim))
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+    /// The account the lock checks the password for: the real user of this
+    /// process, not a name taken from the environment.
+    fn current_user_name() -> Option<String> {
+        // SAFETY: getpwuid returns a pointer into static storage or null; the
+        // name is copied out before any other libc user-database call.
+        unsafe {
+            let entry = libc::getpwuid(libc::getuid());
+            if entry.is_null() {
+                return None;
+            }
+            let name = std::ffi::CStr::from_ptr((*entry).pw_name);
+            name.to_str().ok().map(str::to_owned)
+        }
     }
 
     fn paint_lock_surface(
@@ -510,6 +533,13 @@ mod linux {
     wayland_client::delegate_noop!(LockApp: ignore wl_buffer::WlBuffer);
 
     pub fn main() -> anyhow::Result<()> {
+        // Without the PAM service no password can be checked. Refuse to cover
+        // the screen rather than fall back to some other check.
+        if let Err(message) =
+            auth::require_password_service(std::path::Path::new(auth::PAM_SERVICE_FILE))
+        {
+            anyhow::bail!(message);
+        }
         let conn = Connection::connect_to_env()?;
         let (globals, event_queue) = registry_queue_init(&conn)?;
         let qh = event_queue.handle();

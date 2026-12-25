@@ -45,3 +45,6 @@ wayland-backend = "0.3"
 smithay-client-toolkit = "0.19"
 calloop = "0.13"
 calloop-wayland-source = "0.3"
+# PAM password check for slopos-lock (service /etc/pam.d/slopos-lock); needs libpam-dev.
+pam = "0.8"
+zeroize = "1"
