@@ -1575,3 +1575,80 @@ fn open_with_frame_follows_the_style() {
     }
     assert!(activate("Platinum"));
 }
+
+fn sample_file_chooser() -> slopos_ui::controls::file_chooser::FileChooser {
+    use slopos_ui::controls::file_chooser::FileChooser;
+    // A directory that does not exist lists nothing, so the output is fixed.
+    let mut chooser = FileChooser::new(
+        1,
+        "Open File",
+        std::path::Path::new("/slopos-theme-test-no-such-dir"),
+        None,
+    );
+    chooser.layout((320, 200));
+    chooser
+}
+
+#[test]
+fn file_chooser_classic_output_is_unchanged() {
+    let _turn = lock();
+    let hashes = golden_hashes(320, 200, |surface, _| {
+        let mut chooser = sample_file_chooser();
+        chooser.paint(surface).unwrap();
+    });
+    assert_eq!(
+        hashes, FILE_CHOOSER_GOLDEN,
+        "Classic file chooser output changed"
+    );
+}
+const FILE_CHOOSER_GOLDEN: &[u64] = &[
+    3320094906334886953,
+    1456239118996161047,
+    18147908434165417005,
+    14690219625964177268,
+    500449903943141779,
+    11955838460499766992,
+    2336755929071969702,
+    11411376930841994192,
+];
+
+/// The file chooser sheet has the dialog frame: square with a hard shadow in
+/// Classic, one rounded frame with the soft shadow in a flat style.
+#[test]
+fn file_chooser_frame_follows_the_style() {
+    let _turn = lock();
+    for theme in builtin_themes() {
+        assert!(activate(&theme.name));
+        let colors = palette();
+        if colors.border == colors.surface {
+            continue;
+        }
+        let flat = theme.style.surface == slopos_ui::style::Surface::Flat;
+        for factor in [1u32, 2] {
+            let surface = RasterSurface::new(320, 200, Scale::new(factor).unwrap()).unwrap();
+            surface.clear(colors.surface).unwrap();
+            let mut chooser = sample_file_chooser();
+            let bounds = chooser.bounds();
+            chooser.paint(&surface).unwrap();
+            let corner = surface
+                .pixel((bounds.x as u32) * factor, (bounds.y as u32) * factor)
+                .unwrap();
+            if flat {
+                assert_ne!(
+                    corner,
+                    opaque(colors.border),
+                    "{} sheet corner is rounded at {factor}x",
+                    theme.name
+                );
+            } else {
+                assert_eq!(
+                    corner,
+                    opaque(colors.border),
+                    "{} sheet corner is square at {factor}x",
+                    theme.name
+                );
+            }
+        }
+    }
+    assert!(activate("Platinum"));
+}
