@@ -153,7 +153,9 @@ fn ask_for_hold(connection: &Connection, owner: &str, number: u64, notify: Sende
     thread::Builder::new()
         .name("media-inhibit-ask".into())
         .spawn(move || {
-            let _ = notify.send(Event::Answered(number, inhibit(&connection, &owner)));
+            let reply = inhibit(&connection, &owner);
+
+            let _ = notify.send(Event::Answered(number, reply));
         })
         .map_err(|error| eprintln!("slopos-media: cannot hold off the screen lock: {error}"))
         .is_ok()
@@ -164,6 +166,9 @@ const INHIBIT_WAIT: Duration = Duration::from_secs(2);
 
 /// The most questions left waiting for a reply from one owner at once.
 const MOST_UNANSWERED: usize = 4;
+
+/// The most questions left waiting for a reply in all.
+const MOST_PENDING: usize = 8;
 
 /// An `Inhibit` that the worker is waiting on, on a thread of its own.
 struct Question {
@@ -180,6 +185,8 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
     let mut questions = 0;
     // The questions without a reply yet, and who was asked.
     let mut unanswered: Vec<(u64, String)> = Vec::new();
+    // The first question asked on the present connection.
+    let mut first = 1;
     // Playback resumed while asking: a refusal may be out of date.
     let mut resumed = false;
     // A release finished while asking: a refusal may be out of date.
@@ -218,6 +225,8 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
                     }
                 }
             }
+            // From a connection since closed: the bus has dropped the hold.
+            Event::Answered(number, _) if number < first => continue,
             Event::Answered(number, answer) => {
                 unanswered.retain(|(asked, _)| *asked != number);
                 let awaited = asking.as_ref().is_some_and(|q| q.number == number);
@@ -248,6 +257,16 @@ fn run(address: Option<&str>, events: &Receiver<Event>, notify: &Sender<Event>) 
         }
         if wanted {
             if hold.is_none() && asking.is_none() && ask {
+                // Too many threads wait, on owners that have come and gone:
+                // closing the connection ends them, and the bus drops whatever
+                // they would have been granted.
+                if unanswered.len() >= MOST_PENDING {
+                    if let Some(old) = session.take() {
+                        let _ = old.close();
+                    }
+                    unanswered.clear();
+                    first = questions + 1;
+                }
                 if session.is_none() {
                     session = connect(address).ok();
                     if let Some(connection) = &session {
@@ -749,8 +768,13 @@ mod tests {
 
     #[zbus::interface(name = "org.freedesktop.ScreenSaver")]
     impl NeverAnswers {
-        async fn inhibit(&self, _application: String, _reason: String) -> u32 {
-            let _ = self.0.send("asked".into());
+        async fn inhibit(
+            &self,
+            _application: String,
+            _reason: String,
+            #[zbus(header)] header: zbus::message::Header<'_>,
+        ) -> u32 {
+            let _ = self.0.send(header.sender().unwrap().to_string());
             std::future::pending().await
         }
     }
@@ -820,12 +844,12 @@ mod tests {
         let next = || received.recv_timeout(Duration::from_secs(10));
         let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
         inhibitor.set(true);
-        assert_eq!(next().unwrap(), "asked");
+        next().unwrap();
         for _ in 1..MOST_UNANSWERED {
             std::thread::sleep(INHIBIT_WAIT + Duration::from_millis(100));
             inhibitor.set(false);
             inhibitor.set(true);
-            assert_eq!(next().unwrap(), "asked");
+            next().unwrap();
         }
         // The silent one gives up the name but stays connected.
         silent.release_name(NAME).unwrap();
@@ -835,6 +859,39 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .expect("the successor is asked")
             .starts_with("Inhibit"));
+    }
+
+    #[test]
+    fn silent_screen_savers_in_turn_do_not_pile_up_questions() {
+        let bus = private_bus();
+        let (calls, received) = mpsc::channel();
+        let next = || received.recv_timeout(Duration::from_secs(10));
+        let mut inhibitor = IdleInhibitor::at(Some(bus.1.clone()));
+        let mut silent = Vec::new();
+        let mut askers = Vec::new();
+        for turn in 0..=MOST_PENDING {
+            let service = never_answers(&bus.1, calls.clone());
+            if turn == 0 {
+                inhibitor.set(true);
+            }
+            askers.push(next().expect("each new owner is asked"));
+            // It gives up the name but stays connected.
+            service.release_name(NAME).unwrap();
+            silent.push(service);
+        }
+        let last = askers.pop().unwrap();
+        assert!(askers.iter().all(|asker| *asker == askers[0]));
+        assert_ne!(last, askers[0], "the questions left are dropped");
+        // The bus sees the old connection go, and with it anything it held.
+        let daemon = DBusProxy::new(&silent[0]).unwrap();
+        let old = BusName::try_from(askers[0].as_str()).unwrap();
+        for _ in 0..500 {
+            if !daemon.name_has_owner(old.clone()).unwrap() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the old connection is still on the bus");
     }
 
     #[test]
