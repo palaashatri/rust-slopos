@@ -388,6 +388,46 @@ mod tests {
     }
 
     #[test]
+    fn the_wayland_session_ships_a_pam_service_for_the_lock_for_each_distro() {
+        let pam = repo_root().join("packaging/pam");
+        let debian = fs::read_to_string(pam.join("slopos-lock.debian")).expect("debian PAM file");
+        let arch = fs::read_to_string(pam.join("slopos-lock.arch")).expect("arch PAM file");
+        assert!(debian.contains("@include common-auth"));
+        assert!(debian.contains("@include common-account"));
+        assert!(arch.contains("@include system-auth"));
+        for file in [&debian, &arch] {
+            assert!(!file.contains("pam_permit"), "the lock must not be permissive");
+        }
+    }
+
+    #[test]
+    fn the_install_script_installs_the_pam_service_for_the_chosen_distro() {
+        let script = repo_root().join("scripts/install-session-files.sh");
+        for (flavor, file) in [("arch", "slopos-lock.arch"), ("debian", "slopos-lock.debian")] {
+            let out = std::process::Command::new("bash")
+                .arg(&script)
+                .args(["--dry-run", "--pam-flavor", flavor])
+                .output()
+                .expect("run install script");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{flavor}: {stdout}");
+            assert!(stdout.contains(&format!("packaging/pam/{file}")), "{stdout}");
+            assert!(stdout.contains("/etc/pam.d/slopos-lock"), "{stdout}");
+        }
+    }
+
+    #[test]
+    fn the_install_script_refuses_an_unknown_pam_flavor() {
+        let script = repo_root().join("scripts/install-session-files.sh");
+        let out = std::process::Command::new("bash")
+            .arg(&script)
+            .args(["--dry-run", "--pam-flavor", "bogus"])
+            .output()
+            .expect("run install script");
+        assert!(!out.status.success());
+    }
+
+    #[test]
     fn under_prefix_paths_are_fhs() {
         let l = SessionPackagingLayout::under_prefix("/usr");
         assert!(l
