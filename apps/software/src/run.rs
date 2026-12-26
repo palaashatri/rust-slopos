@@ -2,11 +2,13 @@
 //!
 //! The child's stdout and stderr are read on two scoped threads that hand
 //! each line to the caller as it arrives, so nothing polls. [`Cancel::cancel`]
-//! kills the child; the readers then reach end of file and the run reports
+//! kills the child and what it started; the readers then reach end of file and
+//! the run reports
 //! [`CANCELLED`] instead of an exit status. A child that finished on its own,
 //! or whose kill failed, reports its real exit status.
 
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +16,10 @@ use std::thread;
 
 /// The error text for a run that was cancelled.
 pub const CANCELLED: &str = "cancelled";
+
+/// The error when the child was stopped but a step it had started as another
+/// user could not be: what that step did is unknown.
+pub const OUTLIVED: &str = "cancelled while a step was running as administrator";
 
 /// Stops one running child. The window keeps one per job and the worker
 /// thread runs the job with it.
@@ -32,6 +38,11 @@ pub struct Cancel {
     /// it before and after a step to learn whether that step's command started.
     spawns: AtomicU64,
     child: Mutex<Option<Child>>,
+    /// Set when the group held another user's process at the kill.
+    outlived: AtomicBool,
+    /// Stands in for this process's user in a test.
+    #[cfg(test)]
+    own_uid: Option<u32>,
 }
 
 /// The error when a cancel arrives after [`Cancel::lock`].
@@ -74,11 +85,41 @@ impl Cancel {
     }
 
     fn kill(&self, child: &mut Child) -> Result<(), String> {
-        child
-            .kill()
+        self.kill_seen_by(child, self.own_uid())
+    }
+
+    fn kill_seen_by(&self, child: &mut Child, uid: u32) -> Result<(), String> {
+        // Looked at before the kill, while every process is still there.
+        let outlived = holds_another_users(child.id(), uid);
+        kill_group(child.id())
             .map_err(|error| format!("Could not stop the running command: {error}"))?;
+        // Kept: a later Cancel finds the step already gone.
+        self.outlived.fetch_or(outlived, Ordering::SeqCst);
         self.killed.store(true, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn own_uid(&self) -> u32 {
+        #[cfg(test)]
+        if let Some(uid) = self.own_uid {
+            return uid;
+        }
+        // SAFETY: getuid takes nothing and cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    #[cfg(test)]
+    fn own_uid_really(&self) -> u32 {
+        // SAFETY: getuid takes nothing and cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    /// Kill again as `uid`, as a later Cancel would.
+    #[cfg(test)]
+    fn cancel_as(&self, uid: u32) {
+        if let Some(child) = self.slot().as_mut() {
+            self.kill_seen_by(child, uid).unwrap();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -88,6 +129,46 @@ impl Cancel {
     fn slot(&self) -> MutexGuard<'_, Option<Child>> {
         self.child.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Kill the group a running child leads: itself and everything it started that
+/// this user may signal. A pkexec still waiting at its password dialog is one;
+/// a command already running as root is not.
+fn kill_group(leader: u32) -> std::io::Result<()> {
+    let group = libc::pid_t::try_from(leader).map_err(std::io::Error::other)?;
+    // SAFETY: killpg takes no pointers. The leader has not been waited for, so
+    // its number cannot name another group yet.
+    if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Whether a process of `group` has a real user id other than `uid`: one this
+/// user cannot signal, such as a command pkexec has already started as root.
+/// A pkexec still at its dialog keeps the user's real id and does not count.
+fn holds_another_users(group: u32, uid: u32) -> bool {
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    processes.flatten().any(|entry| {
+        let read = |name: &str| std::fs::read_to_string(entry.path().join(name)).ok();
+        // `pid (name) state ppid pgrp …`; the name may hold spaces.
+        let in_group = read("stat").is_some_and(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(2)?.parse().ok())
+                == Some(group)
+        });
+        in_group
+            && read("status").is_some_and(|status| {
+                status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("Uid:"))
+                    .and_then(|ids| ids.split_whitespace().next()?.parse().ok())
+                    .is_some_and(|real: u32| real != uid)
+            })
+    })
 }
 
 /// Which pipe a line came from.
@@ -121,6 +202,8 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own group, so that a cancel reaches what it starts as well.
+        .process_group(0)
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
     cancel.spawns.fetch_add(1, Ordering::SeqCst);
@@ -168,7 +251,11 @@ pub fn run(
     // finished on its own keeps its real status, even when a cancel came too
     // late to stop it.
     if cancel.killed.load(Ordering::SeqCst) && status.code().is_none() {
-        return Err(CANCELLED.into());
+        return Err(if cancel.outlived.load(Ordering::SeqCst) {
+            OUTLIVED.into()
+        } else {
+            CANCELLED.into()
+        });
     }
     Ok(status)
 }
@@ -259,6 +346,49 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "the child was not killed"
         );
+    }
+
+    /// A helper's own child, such as a pkexec waiting at its dialog, holds the
+    /// output open and must not outlive the cancel.
+    #[test]
+    fn cancelling_stops_what_the_child_started_too() {
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let stopper = cancel.clone();
+        let started = Instant::now();
+        let result = run(
+            &argv(&["sh", "-c", "sleep 30 & echo up; wait"]),
+            &[],
+            &cancel,
+            &mut |_, _| stopper.cancel().unwrap(),
+        );
+        assert_eq!(result, Err(CANCELLED.to_owned()));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a grandchild kept running"
+        );
+    }
+
+    /// A step running as another user cannot be signalled, so the run must not
+    /// claim the whole thing was stopped. Tests cannot start such a process
+    /// without root, so the run is told it is someone else instead.
+    #[test]
+    fn a_step_out_of_reach_is_not_reported_as_cancelled() {
+        let cancel = std::sync::Arc::new(Cancel {
+            own_uid: Some(u32::MAX),
+            ..Cancel::default()
+        });
+        let stopper = cancel.clone();
+        let result = run(
+            &argv(&["sh", "-c", "sleep 30 & echo up; wait"]),
+            &[],
+            &cancel,
+            &mut |_, _| {
+                stopper.cancel().unwrap();
+                // A second Cancel, after the step has gone, sees nothing.
+                stopper.cancel_as(stopper.own_uid_really());
+            },
+        );
+        assert_eq!(result, Err(OUTLIVED.to_owned()));
     }
 
     #[test]

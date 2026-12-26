@@ -7,6 +7,7 @@
 //! slopos-software verify TRUST.json CATALOGUE.json
 
 mod backends;
+mod elevate;
 mod install;
 mod packages;
 mod run;
@@ -114,6 +115,9 @@ fn main() -> ExitCode {
         let _ = env_logger::try_init();
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::var_os(elevate::AS_SUDO).is_some() {
+        return elevate::run(&args);
+    }
     let result = match args
         .iter()
         .map(String::as_str)

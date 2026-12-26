@@ -9,6 +9,7 @@ description = "SLOPOS Software: trusted, signed AppImage catalogue and installer
 slopos-ui = { path = "../../crates/slopos-ui" }
 slopos-core = { path = "../../crates/slopos-core" }
 accesskit = { workspace = true }
+libc = { workspace = true }
 env_logger = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

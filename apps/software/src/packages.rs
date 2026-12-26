@@ -12,8 +12,10 @@
 //! - AUR helpers refuse to run as root, so they run as the user and call
 //!   sudo themselves.
 
+use crate::elevate;
 use crate::run::{self, Cancel, Stream};
 use crate::sources::{Family, Source, Status, FLATHUB};
+use std::path::{Path, PathBuf};
 
 /// Where the Flathub remote is downloaded from.
 pub const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
@@ -45,8 +47,9 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
 /// Tools an install needs besides the tab's own search tool.
 pub fn extra_tools(source: Source) -> &'static [&'static str] {
     match source {
-        Source::Native | Source::Snap => &["pkexec"],
-        Source::Flatpak | Source::Aur | Source::Slopos | Source::Sources => &[],
+        // The AUR helper runs as the user and calls pkexec for pacman.
+        Source::Native | Source::Snap | Source::Aur => &["pkexec"],
+        Source::Flatpak | Source::Slopos | Source::Sources => &[],
     }
 }
 
@@ -58,7 +61,20 @@ pub fn install_argv(
     program: &str,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    argv_with(std::env::current_exe, source, family, program, name)
+}
+
+/// [`install_argv`], with `exe` naming Software's own binary. Only an AUR
+/// install asks for it.
+fn argv_with(
+    exe: impl FnOnce() -> std::io::Result<PathBuf>,
+    source: Source,
+    family: Option<Family>,
+    program: &str,
+    name: &str,
+) -> Result<Vec<String>, String> {
     let name = validate_name(name)?;
+    let sudo;
     let argv: Vec<&str> = match source {
         Source::Native => match family {
             Some(Family::Apt) => vec![
@@ -81,7 +97,32 @@ pub fn install_argv(
         Source::Flatpak => vec!["flatpak", "install", "--noninteractive", "-y", name],
         Source::Snap => vec!["pkexec", "snap", "install", name],
         Source::Aur => match program {
-            "yay" | "paru" => vec![program, "-S", "--needed", "--noconfirm", name],
+            // There is no terminal for sudo to ask in, so the helper elevates
+            // with pkexec and the session's password dialog answers. A "sudo
+            // loop" turned on in the user's settings would run `pkexec -v`
+            // forever, so it is turned off for this run.
+            "yay" | "paru" => {
+                // Software itself, which the helper runs as its `sudo`
+                // (`elevate`).
+                sudo = exe().map_err(|error| format!("unavailable: {error}"))?;
+                let sudo = sudo
+                    .to_str()
+                    .ok_or("unavailable: Software's path is not text")?;
+                vec![
+                    program,
+                    "-S",
+                    "--needed",
+                    "--noconfirm",
+                    "--sudo",
+                    sudo,
+                    if program == "yay" {
+                        "--sudoloop=false"
+                    } else {
+                        "--nosudoloop"
+                    },
+                    name,
+                ]
+            }
             other => return Err(format!("unavailable: {other} is not an AUR helper")),
         },
         Source::Slopos => return Err("the SLOPOS catalogue installs its own signed entries".into()),
@@ -384,7 +425,13 @@ pub fn run_install(
 ) -> Result<(), String> {
     let mut last_error = String::new();
     let mut last_line = String::new();
-    let status = run::run(argv, &[], cancel, &mut |stream: Stream, line: &str| {
+    let helper = Path::new(&argv[0]).file_name();
+    let env: &[(&str, &str)] = if helper.is_some_and(|name| name == "yay" || name == "paru") {
+        &[(elevate::AS_SUDO, "1")]
+    } else {
+        &[]
+    };
+    let status = run::run(argv, env, cancel, &mut |stream: Stream, line: &str| {
         let line = line.trim();
         if line.is_empty() {
             return;
@@ -483,6 +530,23 @@ mod tests {
     }
 
     #[test]
+    fn only_an_aur_install_needs_softwares_own_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let exe = || {
+            Ok(PathBuf::from(std::ffi::OsString::from_vec(
+                b"/opt/\xff/software".to_vec(),
+            )))
+        };
+        for (source, program) in [(Source::Flatpak, "flatpak"), (Source::Snap, "snap")] {
+            assert!(argv_with(exe, source, None, program, "vlc").is_ok());
+        }
+        assert!(argv_with(exe, Source::Native, Some(Family::Dnf), "dnf", "vlc").is_ok());
+        assert!(argv_with(exe, Source::Aur, None, "yay", "vlc")
+            .unwrap_err()
+            .contains("not text"));
+    }
+
+    #[test]
     fn snap_installs_through_pkexec() {
         assert_eq!(
             argv(Source::Snap, None, "snap", "vlc"),
@@ -491,14 +555,58 @@ mod tests {
     }
 
     #[test]
-    fn aur_uses_whichever_helper_is_present_and_never_pkexec() {
+    fn only_a_helper_run_makes_software_act_as_sudo() {
+        let dir = tempfile::tempdir().unwrap();
+        for (program, expected) in [("yay", "1"), ("paru", "1"), ("flatpak", "unset")] {
+            // A link rather than a script written here: running a file just
+            // written fails with "Text file busy" while another test's child
+            // still holds it open.
+            let path = dir.path().join(program);
+            std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+            let argv = [
+                path.to_str().unwrap(),
+                "-c",
+                "echo \"${SLOPOS_AUR_ELEVATE-unset}\"",
+            ]
+            .map(str::to_owned);
+            let mut lines = Vec::new();
+            run_install(&argv, &Cancel::default(), &mut |line| {
+                lines.push(line.to_owned())
+            })
+            .unwrap();
+            assert_eq!(lines[0], expected, "{program}");
+        }
+    }
+
+    #[test]
+    fn aur_helpers_run_as_the_user_and_elevate_with_pkexec() {
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_str().unwrap().to_owned();
         assert_eq!(
             argv(Source::Aur, None, "yay", "zen-browser-bin"),
-            words(&["yay", "-S", "--needed", "--noconfirm", "zen-browser-bin"])
+            words(&[
+                "yay",
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--sudo",
+                exe.as_str(),
+                "--sudoloop=false",
+                "zen-browser-bin"
+            ])
         );
         assert_eq!(
             argv(Source::Aur, None, "paru", "librewolf-bin"),
-            words(&["paru", "-S", "--needed", "--noconfirm", "librewolf-bin"])
+            words(&[
+                "paru",
+                "-S",
+                "--needed",
+                "--noconfirm",
+                "--sudo",
+                exe.as_str(),
+                "--nosudoloop",
+                "librewolf-bin"
+            ])
         );
         assert_eq!(
             install_argv(Source::Aur, None, "sudo", "x").unwrap_err(),
@@ -542,11 +650,13 @@ mod tests {
     }
 
     #[test]
-    fn only_native_and_snap_need_pkexec() {
+    fn native_snap_and_aur_need_pkexec() {
         assert_eq!(extra_tools(Source::Native), &["pkexec"]);
         assert_eq!(extra_tools(Source::Snap), &["pkexec"]);
         assert!(extra_tools(Source::Flatpak).is_empty());
-        assert!(extra_tools(Source::Aur).is_empty());
+        // The AUR helper elevates through pkexec, so without it an install
+        // could only fail at the password.
+        assert_eq!(extra_tools(Source::Aur), &["pkexec"]);
     }
 
     #[test]

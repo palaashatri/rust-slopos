@@ -3541,6 +3541,7 @@ dependencies = [
  "ed25519-dalek",
  "env_logger",
  "hex",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

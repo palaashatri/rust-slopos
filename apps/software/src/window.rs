@@ -1654,12 +1654,36 @@ impl SoftwareApp {
                 source,
                 result: Ok(()),
             } => self.notice(format!("{name} is installed from {source}.")),
+            // An AUR helper elevates from inside itself, and the look for a
+            // step that ran on can miss one, so nothing is promised.
+            Finished::Packaged {
+                name,
+                source,
+                result: Err(error),
+            } if error == run::CANCELLED && source == "AUR" => {
+                let warning =
+                    format!("Check whether {name} is installed: installing it was cancelled.");
+                self.warn_until_read(&warning);
+                self.notice(warning);
+            }
             Finished::Packaged {
                 name,
                 result: Err(error),
                 ..
             } if error == run::CANCELLED => {
                 self.notice(format!("Installing {name} was cancelled."))
+            }
+            Finished::Packaged {
+                name,
+                result: Err(error),
+                ..
+            } if error == run::OUTLIVED => {
+                let warning = format!(
+                    "Check whether {name} is installed: a step running as \
+                     administrator went on after Cancel."
+                );
+                self.warn_until_read(&warning);
+                self.fail(warning);
             }
             Finished::Packaged {
                 name,
@@ -1743,6 +1767,14 @@ impl SoftwareApp {
         }
         self.reload();
         true
+    }
+
+    /// Show `warning` until it is dismissed: the status line is rewritten by
+    /// later searches, and a closing window waits for the dialog.
+    fn warn_until_read(&mut self, warning: &str) {
+        let mut dialog = Dialog::new(DIALOG_ID, "Software", warning, &["Close"]);
+        dialog.layout(self.window);
+        self.dialog = Some((dialog, Prompt::Report));
     }
 
     /// Open the full report of a Flatpak setup in a dialog, and keep it for
@@ -3608,6 +3640,110 @@ mod tests {
             "no report opens, so the status must not point to one: {}",
             app.status
         );
+    }
+
+    #[test]
+    fn an_install_step_that_ran_on_after_cancel_is_said_to_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
+        let (sender, done) = mpsc::channel();
+        app.running = Some(Running {
+            id: "vlc".into(),
+            verb: "Installing",
+            title: "Installing vlc".into(),
+            progress: Arc::new(Progress::default()),
+            stop: Arc::new(Cancel::default()),
+            lines: None,
+            done,
+        });
+        sender
+            .send(Finished::Packaged {
+                name: "vlc".into(),
+                source: "AUR".into(),
+                result: Err(crate::run::OUTLIVED.to_owned()),
+            })
+            .unwrap();
+        app.event(&Event::Wake, &mut Control::default());
+        // First, so that a narrow window clips the explanation and not this.
+        assert!(
+            app.status.starts_with("Check whether vlc is installed"),
+            "{}",
+            app.status
+        );
+        // In a dialog: a search finishing meanwhile rewrites the status line.
+        assert!(matches!(app.dialog, Some((_, Prompt::Report))));
+    }
+
+    #[test]
+    fn a_step_that_ran_on_is_read_before_a_closing_window_quits() {
+        closing_window_shows_the_warning(crate::run::OUTLIVED);
+    }
+
+    #[test]
+    fn a_cancelled_aur_install_is_read_before_a_closing_window_quits() {
+        closing_window_shows_the_warning(crate::run::CANCELLED);
+    }
+
+    fn closing_window_shows_the_warning(error: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
+        let (sender, done) = mpsc::channel();
+        app.running = Some(Running {
+            id: "vlc".into(),
+            verb: "Installing",
+            title: "Installing vlc".into(),
+            progress: Arc::new(Progress::default()),
+            stop: Arc::new(Cancel::default()),
+            lines: None,
+            done,
+        });
+        let mut control = Control::default();
+        app.event(&Event::CloseRequested, &mut control);
+        sender
+            .send(Finished::Packaged {
+                name: "vlc".into(),
+                source: "AUR".into(),
+                result: Err(error.to_owned()),
+            })
+            .unwrap();
+        app.event(&Event::Wake, &mut control);
+        assert!(!control.quit_requested(), "the warning is read first");
+        assert!(matches!(app.dialog, Some((_, Prompt::Report))));
+        app.event(&key_event(Key::Enter), &mut control);
+        assert!(control.quit_requested());
+    }
+
+    #[test]
+    fn a_cancelled_aur_install_does_not_promise_nothing_was_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
+        let (sender, done) = mpsc::channel();
+        app.running = Some(Running {
+            id: "vlc".into(),
+            verb: "Installing",
+            title: "Installing vlc".into(),
+            progress: Arc::new(Progress::default()),
+            stop: Arc::new(Cancel::default()),
+            lines: None,
+            done,
+        });
+        sender
+            .send(Finished::Packaged {
+                name: "vlc".into(),
+                source: "AUR".into(),
+                result: Err(crate::run::CANCELLED.to_owned()),
+            })
+            .unwrap();
+        app.event(&Event::Wake, &mut Control::default());
+        assert!(
+            app.status.starts_with("Check whether vlc is installed"),
+            "{}",
+            app.status
+        );
+        // polkit may allow it without asking for one.
+        assert!(!app.status.contains("password"), "{}", app.status);
+        // In a dialog: a search finishing meanwhile rewrites the status line.
+        assert!(matches!(app.dialog, Some((_, Prompt::Report))));
     }
 
     #[test]
