@@ -451,15 +451,23 @@ mod tests {
             "#!/bin/sh\nprintf '%s' \"${SLOPOS_UI_THEME-unset}\" > \"$1\"\n",
         )
         .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        // Run through `sh`: executing a file just written fails with "Text file
+        // busy" while another test's child still holds it open.
+        let shell = Path::new("/bin/sh");
         let with = dir.join("with");
-        spawn_detached_with_theme(&script, [with.as_os_str()], Some("Modern Dark")).unwrap();
+        spawn_detached_with_theme(
+            shell,
+            [script.as_os_str(), with.as_os_str()],
+            Some("Modern Dark"),
+        )
+        .unwrap();
         assert_eq!(wait_for_contents(&with), "Modern Dark");
         // With no saved choice the variable is not added; the test process does
         // not set it, so the child sees it unset.
         if env::var_os(crate::appearance::THEME_ENV).is_none() {
             let without = dir.join("without");
-            spawn_detached_with_theme(&script, [without.as_os_str()], None).unwrap();
+            spawn_detached_with_theme(shell, [script.as_os_str(), without.as_os_str()], None)
+                .unwrap();
             assert_eq!(wait_for_contents(&without), "unset");
         }
     }
