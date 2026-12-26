@@ -121,14 +121,19 @@ pub fn install_argv(
 /// paru adds `--sudoflags` to the configured ones and has no way to clear
 /// them, and pkexec takes none of sudo's options. A user whose paru config
 /// sets them keeps their own sudo setup.
-pub fn keep_configured_sudo(mut argv: Vec<String>, configs: &[PathBuf]) -> Vec<String> {
-    if argv.first().is_some_and(|program| program == "paru") {
+fn keep_configured_sudo(mut argv: Vec<String>, configs: &[PathBuf]) -> Vec<String> {
+    let paru = argv
+        .first()
+        .and_then(|program| Path::new(program).file_name());
+    if paru.is_some_and(|name| name == "paru") {
         let mut set = false;
         for config in configs {
             read_sudo_flags(config, &mut Vec::new(), &mut set);
         }
-        if set {
-            argv.retain(|arg| !["--sudo", "pkexec", "--nosudoloop"].contains(&arg.as_str()));
+        // `--sudo pkexec --nosudoloop`, by position: a package may have
+        // any of these names.
+        if let Some(at) = argv.iter().position(|arg| arg == "--sudo").filter(|_| set) {
+            argv.drain(at..at + 3);
         }
     }
     argv
@@ -161,7 +166,7 @@ fn read_sudo_flags(path: &Path, reading: &mut Vec<PathBuf>, set: &mut bool) {
 
 /// The config files paru reads: `PARU_CONF` alone when it is set, else the
 /// system file and then the user's.
-pub fn paru_configs() -> Vec<PathBuf> {
+fn paru_configs() -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("PARU_CONF") {
         return vec![path.into()];
     }
@@ -466,9 +471,21 @@ pub fn run_install(
     cancel: &Cancel,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
+    run_install_with(argv, &paru_configs(), cancel, on_line)
+}
+
+/// [`run_install`] with paru's config files given. They are read here, on the
+/// worker thread and just before paru reads them itself.
+fn run_install_with(
+    argv: &[String],
+    paru_configs: &[PathBuf],
+    cancel: &Cancel,
+    on_line: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let argv = keep_configured_sudo(argv.to_vec(), paru_configs);
     let mut last_error = String::new();
     let mut last_line = String::new();
-    let status = run::run(argv, &[], cancel, &mut |stream: Stream, line: &str| {
+    let status = run::run(&argv, &[], cancel, &mut |stream: Stream, line: &str| {
         let line = line.trim();
         if line.is_empty() {
             return;
@@ -617,8 +634,37 @@ mod tests {
 
         // yay clears them on the command line, so it is left as built.
         std::fs::write(&system, "[bin]\nSudoFlags = -n\n").unwrap();
+        // A package that is itself called pkexec is still the one installed.
+        assert_eq!(
+            kept(&argv(Source::Aur, None, "paru", "pkexec")),
+            words(&["paru", "-S", "--needed", "--noconfirm", "pkexec"])
+        );
         let yay = argv(Source::Aur, None, "yay", "x");
         assert_eq!(kept(&yay), yay);
+    }
+
+    #[test]
+    fn paru_configs_are_read_when_the_install_runs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("paru.conf");
+        let paru = dir.path().join("paru");
+        std::fs::write(&paru, "#!/bin/sh\necho \"$*\"\n").unwrap();
+        std::fs::set_permissions(&paru, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut built = argv(Source::Aur, None, "paru", "x");
+        built[0] = paru.to_str().unwrap().to_owned();
+        // Written after the command was built, as an edit would be.
+        std::fs::write(&config, "[bin]\nSudoFlags = -n\n").unwrap();
+
+        let mut lines = Vec::new();
+        run_install_with(
+            &built,
+            std::slice::from_ref(&config),
+            &Cancel::default(),
+            &mut |line| lines.push(line.to_owned()),
+        )
+        .unwrap();
+        assert_eq!(lines[0], "-S --needed --noconfirm x");
     }
 
     #[test]
