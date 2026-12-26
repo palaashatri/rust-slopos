@@ -556,5 +556,9 @@ fn the_advice_to_switch_display_managers_says_what_to_check_and_how_to_go_back()
     machine.enable_display_manager("sddm.service");
     let said = stderr(&machine.greeter(&["check", "/usr/local"]));
     assert!(said.contains("tuigreet"), "{said}");
-    assert!(said.contains("systemctl enable sddm.service"), "{said}");
+    // greetd holds display-manager.service by then, so it has to let go first.
+    assert!(
+        said.contains("'systemctl disable greetd', then 'systemctl enable sddm.service'"),
+        "{said}"
+    );
 }

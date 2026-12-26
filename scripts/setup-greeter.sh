@@ -36,7 +36,8 @@ greeter at 'startx ${prefix:-/usr/local}/bin/start-slopos-i' there."
 SLOPOS-I appears in its session list without a greeter: rerun without --with-greeter.
 To switch anyway, first make sure your release packages tuigreet
 ('apt-cache show tuigreet', or 'pacman -Si greetd-tuigreet' on Arch), then run
-'systemctl disable $unit' and rerun. 'systemctl enable $unit' goes back."
+'systemctl disable $unit' and rerun. To go back, even after a run that failed
+part way, run 'systemctl disable greetd', then 'systemctl enable $unit'."
 }
 
 # Asked before the build, without installing: Debian's greetd enables itself as
