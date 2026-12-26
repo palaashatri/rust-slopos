@@ -125,7 +125,7 @@ pub fn keep_configured_sudo(mut argv: Vec<String>, configs: &[PathBuf]) -> Vec<S
     if argv.first().is_some_and(|program| program == "paru") {
         let mut set = false;
         for config in configs {
-            read_sudo_flags(config, 0, &mut set);
+            read_sudo_flags(config, &mut Vec::new(), &mut set);
         }
         if set {
             argv.retain(|arg| !["--sudo", "pkexec", "--nosudoloop"].contains(&arg.as_str()));
@@ -136,24 +136,27 @@ pub fn keep_configured_sudo(mut argv: Vec<String>, configs: &[PathBuf]) -> Vec<S
 
 /// Whether `SudoFlags` is set after reading `path` and what it includes. As in
 /// paru, a later empty assignment clears the earlier ones.
-fn read_sudo_flags(path: &Path, depth: usize, set: &mut bool) {
-    // Includes nested deeper than this are a loop.
-    if depth > 4 {
+fn read_sudo_flags(path: &Path, reading: &mut Vec<PathBuf>, set: &mut bool) {
+    let file = path.canonicalize().unwrap_or_else(|_| path.into());
+    // A file that includes itself, directly or not, is read once.
+    if reading.contains(&file) {
         return;
     }
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
+    reading.push(file);
     for line in text.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
         };
         match key.trim() {
             "SudoFlags" => *set = !value.trim().is_empty(),
-            "Include" => read_sudo_flags(Path::new(value.trim()), depth + 1, set),
+            "Include" => read_sudo_flags(Path::new(value.trim()), reading, set),
             _ => {}
         }
     }
+    reading.pop();
 }
 
 /// The config files paru reads: `PARU_CONF` alone when it is set, else the
@@ -597,6 +600,16 @@ mod tests {
         std::fs::write(&user, format!("Include = {}\n", included.display())).unwrap();
         std::fs::write(&system, "").unwrap();
         std::fs::write(&included, "[bin]\nSudoFlags=-n\n").unwrap();
+        assert_eq!(kept(&pkexec), own);
+        // However deeply the flags are included, paru reads them.
+        let chain: Vec<_> = (0..9)
+            .map(|n| dir.path().join(format!("chain{n}.conf")))
+            .collect();
+        for pair in chain.windows(2) {
+            std::fs::write(&pair[0], format!("Include = {}\n", pair[1].display())).unwrap();
+        }
+        std::fs::write(&chain[8], "[bin]\nSudoFlags = -n\n").unwrap();
+        std::fs::write(&user, format!("Include = {}\n", chain[0].display())).unwrap();
         assert_eq!(kept(&pkexec), own);
         // A file that includes itself ends.
         std::fs::write(&user, format!("Include = {}\n", user.display())).unwrap();
