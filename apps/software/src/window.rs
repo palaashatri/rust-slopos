@@ -1661,10 +1661,8 @@ impl SoftwareApp {
                 source,
                 result: Err(error),
             } if error == run::CANCELLED && source == "AUR" => {
-                let warning = format!(
-                    "Check whether {name} is installed if you had entered the password. \
-                     Installing it was cancelled."
-                );
+                let warning =
+                    format!("Check whether {name} is installed: installing it was cancelled.");
                 self.read_before_quitting(&warning);
                 self.notice(warning);
             }
@@ -3741,6 +3739,8 @@ mod tests {
             "{}",
             app.status
         );
+        // polkit may allow it without asking for one.
+        assert!(!app.status.contains("password"), "{}", app.status);
     }
 
     #[test]
