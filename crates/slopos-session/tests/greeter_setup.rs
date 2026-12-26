@@ -561,4 +561,27 @@ fn the_advice_to_switch_display_managers_says_what_to_check_and_how_to_go_back()
         said.contains("'systemctl disable greetd', then 'systemctl enable sddm.service'"),
         "{said}"
     );
+    assert!(
+        said.contains("'systemctl status display-manager'"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_failed_package_install_says_how_to_get_the_old_login_back() {
+    for (distro, installer) in [("arch", "pacman"), ("ubuntu", "apt-get")] {
+        let machine = Machine::new();
+        machine.stub(installer, 1);
+        let out = machine.greeter(&["packages", distro]);
+        assert!(!out.status.success(), "{distro}");
+        let said = stderr(&out);
+        assert!(
+            said.contains("'systemctl disable greetd', then 'systemctl enable' with its unit name"),
+            "{distro}: {said}"
+        );
+        assert!(
+            said.contains("'systemctl status display-manager'"),
+            "{said}"
+        );
+    }
 }

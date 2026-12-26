@@ -37,7 +37,8 @@ SLOPOS-I appears in its session list without a greeter: rerun without --with-gre
 To switch anyway, first make sure your release packages tuigreet
 ('apt-cache show tuigreet', or 'pacman -Si greetd-tuigreet' on Arch), then run
 'systemctl disable $unit' and rerun. To go back, even after a run that failed
-part way, run 'systemctl disable greetd', then 'systemctl enable $unit'."
+part way, run 'systemctl disable greetd', then 'systemctl enable $unit'.
+Before you reboot, 'systemctl status display-manager' should name the one you want."
 }
 
 # Asked before the build, without installing: Debian's greetd enables itself as
@@ -52,15 +53,21 @@ do not). Rerun without --with-greeter."
 }
 
 packages() {
+  # They may have turned their old login off to get here.
+  local back="If you turned another display manager off for this, run
+'systemctl disable greetd', then 'systemctl enable' with its unit name, and check
+that 'systemctl status display-manager' names it before you reboot."
   case "$1" in
     arch)
       pacman -S --needed --noconfirm greetd greetd-tuigreet xorg-server xorg-xinit ||
-        fail "could not install greetd-tuigreet; the login setup is unchanged."
+        fail "could not install greetd-tuigreet; SLOPOS-I did not change the login setup.
+$back"
       ;;
     ubuntu)
       apt-get install -y greetd tuigreet xinit xserver-xorg ||
         fail "could not install tuigreet (some Ubuntu and Debian releases do not package it);
-the login setup is unchanged. Rerun without --with-greeter."
+SLOPOS-I did not change the login setup. Rerun without --with-greeter.
+$back"
       ;;
     *) fail "unknown distribution: $1" ;;
   esac
