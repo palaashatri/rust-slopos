@@ -34,7 +34,9 @@ greeter at 'startx ${prefix:-/usr/local}/bin/start-slopos-i' there."
   [[ "$unit" == "greetd.service" ]] && return 0
   fail "$unit is this machine's display manager, so --with-greeter would break its login.
 SLOPOS-I appears in its session list without a greeter: rerun without --with-greeter.
-To switch anyway, run 'systemctl disable $unit' first."
+To switch anyway, first make sure your release packages tuigreet
+('apt-cache show tuigreet', or 'pacman -Si greetd-tuigreet' on Arch), then run
+'systemctl disable $unit' and rerun. 'systemctl enable $unit' goes back."
 }
 
 # Asked before the build, without installing: Debian's greetd enables itself as
@@ -70,7 +72,8 @@ the login setup is unchanged. Rerun without --with-greeter."
 keep() {
   local file="$1" copy="$1.before-slopos" n=0
   until [[ ! -e "$copy" ]] && ln "$file" "$copy" 2>/dev/null; do
-    [[ "$copy" -ef "$file" ]] && break
+    # -ef follows symbolic links, and a link to the file is no copy of it.
+    [[ ! -L "$copy" && "$copy" -ef "$file" ]] && break
     [[ -e "$copy" ]] || fail "could not back up $file"
     n=$((n + 1))
     copy="$file.before-slopos.$n"

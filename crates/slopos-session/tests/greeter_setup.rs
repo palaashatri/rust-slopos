@@ -530,3 +530,31 @@ fn a_second_run_waits_for_the_first() {
     assert!(child.0.wait().unwrap().success());
     assert!(machine.config().contains("startx"));
 }
+
+#[test]
+fn a_backup_name_that_links_back_to_the_config_is_not_a_backup() {
+    let machine = Machine::new();
+    let config = machine.path("etc/greetd/config.toml");
+    fs::write(&config, PACKAGED).unwrap();
+    symlink(
+        &config,
+        machine.path("etc/greetd/config.toml.before-slopos"),
+    )
+    .unwrap();
+
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        fs::read_to_string(machine.path("etc/greetd/config.toml.before-slopos.1")).unwrap(),
+        PACKAGED
+    );
+}
+
+#[test]
+fn the_advice_to_switch_display_managers_says_what_to_check_and_how_to_go_back() {
+    let machine = Machine::new();
+    machine.enable_display_manager("sddm.service");
+    let said = stderr(&machine.greeter(&["check", "/usr/local"]));
+    assert!(said.contains("tuigreet"), "{said}");
+    assert!(said.contains("systemctl enable sddm.service"), "{said}");
+}
