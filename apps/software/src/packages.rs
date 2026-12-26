@@ -15,7 +15,7 @@
 use crate::elevate;
 use crate::run::{self, Cancel, Stream};
 use crate::sources::{Family, Source, Status, FLATHUB};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where the Flathub remote is downloaded from.
 pub const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
@@ -61,12 +61,20 @@ pub fn install_argv(
     program: &str,
     name: &str,
 ) -> Result<Vec<String>, String> {
+    argv_with(std::env::current_exe, source, family, program, name)
+}
+
+/// [`install_argv`], with `exe` naming Software's own binary. Only an AUR
+/// install asks for it.
+fn argv_with(
+    exe: impl FnOnce() -> std::io::Result<PathBuf>,
+    source: Source,
+    family: Option<Family>,
+    program: &str,
+    name: &str,
+) -> Result<Vec<String>, String> {
     let name = validate_name(name)?;
-    // Software itself, which the AUR helper runs as its `sudo` (`elevate`).
-    let sudo = std::env::current_exe().map_err(|error| format!("unavailable: {error}"))?;
-    let sudo = sudo
-        .to_str()
-        .ok_or("unavailable: Software's path is not text")?;
+    let sudo;
     let argv: Vec<&str> = match source {
         Source::Native => match family {
             Some(Family::Apt) => vec![
@@ -93,20 +101,28 @@ pub fn install_argv(
             // with pkexec and the session's password dialog answers. A "sudo
             // loop" turned on in the user's settings would run `pkexec -v`
             // forever, so it is turned off for this run.
-            "yay" | "paru" => vec![
-                program,
-                "-S",
-                "--needed",
-                "--noconfirm",
-                "--sudo",
-                sudo,
-                if program == "yay" {
-                    "--sudoloop=false"
-                } else {
-                    "--nosudoloop"
-                },
-                name,
-            ],
+            "yay" | "paru" => {
+                // Software itself, which the helper runs as its `sudo`
+                // (`elevate`).
+                sudo = exe().map_err(|error| format!("unavailable: {error}"))?;
+                let sudo = sudo
+                    .to_str()
+                    .ok_or("unavailable: Software's path is not text")?;
+                vec![
+                    program,
+                    "-S",
+                    "--needed",
+                    "--noconfirm",
+                    "--sudo",
+                    sudo,
+                    if program == "yay" {
+                        "--sudoloop=false"
+                    } else {
+                        "--nosudoloop"
+                    },
+                    name,
+                ]
+            }
             other => return Err(format!("unavailable: {other} is not an AUR helper")),
         },
         Source::Slopos => return Err("the SLOPOS catalogue installs its own signed entries".into()),
@@ -511,6 +527,23 @@ mod tests {
                 "org.mozilla.firefox"
             ])
         );
+    }
+
+    #[test]
+    fn only_an_aur_install_needs_softwares_own_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let exe = || {
+            Ok(PathBuf::from(std::ffi::OsString::from_vec(
+                b"/opt/\xff/software".to_vec(),
+            )))
+        };
+        for (source, program) in [(Source::Flatpak, "flatpak"), (Source::Snap, "snap")] {
+            assert!(argv_with(exe, source, None, program, "vlc").is_ok());
+        }
+        assert!(argv_with(exe, Source::Native, Some(Family::Dnf), "dnf", "vlc").is_ok());
+        assert!(argv_with(exe, Source::Aur, None, "yay", "vlc")
+            .unwrap_err()
+            .contains("not text"));
     }
 
     #[test]

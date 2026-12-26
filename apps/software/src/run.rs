@@ -2,11 +2,13 @@
 //!
 //! The child's stdout and stderr are read on two scoped threads that hand
 //! each line to the caller as it arrives, so nothing polls. [`Cancel::cancel`]
-//! kills the child; the readers then reach end of file and the run reports
+//! kills the child and what it started; the readers then reach end of file and
+//! the run reports
 //! [`CANCELLED`] instead of an exit status. A child that finished on its own,
 //! or whose kill failed, reports its real exit status.
 
 use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard, PoisonError};
@@ -74,8 +76,7 @@ impl Cancel {
     }
 
     fn kill(&self, child: &mut Child) -> Result<(), String> {
-        child
-            .kill()
+        kill_group(child.id())
             .map_err(|error| format!("Could not stop the running command: {error}"))?;
         self.killed.store(true, Ordering::SeqCst);
         Ok(())
@@ -87,6 +88,20 @@ impl Cancel {
 
     fn slot(&self) -> MutexGuard<'_, Option<Child>> {
         self.child.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Kill the group a running child leads: itself and everything it started that
+/// this user may signal. A pkexec still waiting at its password dialog is one;
+/// a command already running as root is not.
+fn kill_group(leader: u32) -> std::io::Result<()> {
+    let group = libc::pid_t::try_from(leader).map_err(std::io::Error::other)?;
+    // SAFETY: killpg takes no pointers. The leader has not been waited for, so
+    // its number cannot name another group yet.
+    if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -121,6 +136,8 @@ pub fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // Its own group, so that a cancel reaches what it starts as well.
+        .process_group(0)
         .spawn()
         .map_err(|error| format!("{program}: {error}"))?;
     cancel.spawns.fetch_add(1, Ordering::SeqCst);
@@ -258,6 +275,26 @@ mod tests {
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "the child was not killed"
+        );
+    }
+
+    /// A helper's own child, such as a pkexec waiting at its dialog, holds the
+    /// output open and must not outlive the cancel.
+    #[test]
+    fn cancelling_stops_what_the_child_started_too() {
+        let cancel = std::sync::Arc::new(Cancel::default());
+        let stopper = cancel.clone();
+        let started = Instant::now();
+        let result = run(
+            &argv(&["sh", "-c", "sleep 30 & echo up; wait"]),
+            &[],
+            &cancel,
+            &mut |_, _| stopper.cancel().unwrap(),
+        );
+        assert_eq!(result, Err(CANCELLED.to_owned()));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "a grandchild kept running"
         );
     }
 
