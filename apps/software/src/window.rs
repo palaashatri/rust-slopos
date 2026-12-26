@@ -1663,7 +1663,7 @@ impl SoftwareApp {
             } if error == run::CANCELLED && source == "AUR" => {
                 let warning =
                     format!("Check whether {name} is installed: installing it was cancelled.");
-                self.read_before_quitting(&warning);
+                self.warn_until_read(&warning);
                 self.notice(warning);
             }
             Finished::Packaged {
@@ -1682,7 +1682,7 @@ impl SoftwareApp {
                     "Check whether {name} is installed: a step running as \
                      administrator went on after Cancel."
                 );
-                self.read_before_quitting(&warning);
+                self.warn_until_read(&warning);
                 self.fail(warning);
             }
             Finished::Packaged {
@@ -1769,13 +1769,12 @@ impl SoftwareApp {
         true
     }
 
-    /// Keep a closing window open until `warning` has been read.
-    fn read_before_quitting(&mut self, warning: &str) {
-        if self.quit_when_idle {
-            let mut dialog = Dialog::new(DIALOG_ID, "Software", warning, &["Close"]);
-            dialog.layout(self.window);
-            self.dialog = Some((dialog, Prompt::Report));
-        }
+    /// Show `warning` until it is dismissed: the status line is rewritten by
+    /// later searches, and a closing window waits for the dialog.
+    fn warn_until_read(&mut self, warning: &str) {
+        let mut dialog = Dialog::new(DIALOG_ID, "Software", warning, &["Close"]);
+        dialog.layout(self.window);
+        self.dialog = Some((dialog, Prompt::Report));
     }
 
     /// Open the full report of a Flatpak setup in a dialog, and keep it for
@@ -3671,6 +3670,8 @@ mod tests {
             "{}",
             app.status
         );
+        // In a dialog: a search finishing meanwhile rewrites the status line.
+        assert!(matches!(app.dialog, Some((_, Prompt::Report))));
     }
 
     #[test]
@@ -3741,6 +3742,8 @@ mod tests {
         );
         // polkit may allow it without asking for one.
         assert!(!app.status.contains("password"), "{}", app.status);
+        // In a dialog: a search finishing meanwhile rewrites the status line.
+        assert!(matches!(app.dialog, Some((_, Prompt::Report))));
     }
 
     #[test]
