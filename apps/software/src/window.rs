@@ -1654,6 +1654,16 @@ impl SoftwareApp {
                 source,
                 result: Ok(()),
             } => self.notice(format!("{name} is installed from {source}.")),
+            // An AUR helper elevates from inside itself, and the look for a
+            // step that ran on can miss one, so nothing is promised.
+            Finished::Packaged {
+                name,
+                source,
+                result: Err(error),
+            } if error == run::CANCELLED && source == "AUR" => self.notice(format!(
+                "Installing {name} was cancelled. If you had entered the password, \
+                 check whether {name} is installed."
+            )),
             Finished::Packaged {
                 name,
                 result: Err(error),
@@ -3642,6 +3652,35 @@ mod tests {
         app.event(&Event::Wake, &mut Control::default());
         assert!(
             app.status.contains("Check whether vlc is installed"),
+            "{}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn a_cancelled_aur_install_does_not_promise_nothing_was_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
+        let (sender, done) = mpsc::channel();
+        app.running = Some(Running {
+            id: "vlc".into(),
+            verb: "Installing",
+            title: "Installing vlc".into(),
+            progress: Arc::new(Progress::default()),
+            stop: Arc::new(Cancel::default()),
+            lines: None,
+            done,
+        });
+        sender
+            .send(Finished::Packaged {
+                name: "vlc".into(),
+                source: "AUR".into(),
+                result: Err(crate::run::CANCELLED.to_owned()),
+            })
+            .unwrap();
+        app.event(&Event::Wake, &mut Control::default());
+        assert!(
+            app.status.contains("check whether vlc is installed"),
             "{}",
             app.status
         );
