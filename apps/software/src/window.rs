@@ -1422,12 +1422,16 @@ impl SoftwareApp {
                 return Err(format!("unavailable: {tool} not found"));
             }
         }
-        packages::install_argv(
+        let argv = packages::install_argv(
             self.active,
             self.environment.machine.family,
             program,
             &row.id,
-        )
+        )?;
+        Ok(packages::keep_configured_sudo(
+            argv,
+            &packages::paru_configs(),
+        ))
     }
 
     /// Install the selected package through its source's tool on a worker
