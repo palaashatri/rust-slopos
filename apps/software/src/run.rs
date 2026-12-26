@@ -85,11 +85,16 @@ impl Cancel {
     }
 
     fn kill(&self, child: &mut Child) -> Result<(), String> {
+        self.kill_seen_by(child, self.own_uid())
+    }
+
+    fn kill_seen_by(&self, child: &mut Child, uid: u32) -> Result<(), String> {
         // Looked at before the kill, while every process is still there.
-        let outlived = holds_another_users(child.id(), self.own_uid());
+        let outlived = holds_another_users(child.id(), uid);
         kill_group(child.id())
             .map_err(|error| format!("Could not stop the running command: {error}"))?;
-        self.outlived.store(outlived, Ordering::SeqCst);
+        // Kept: a later Cancel finds the step already gone.
+        self.outlived.fetch_or(outlived, Ordering::SeqCst);
         self.killed.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -101,6 +106,20 @@ impl Cancel {
         }
         // SAFETY: getuid takes nothing and cannot fail.
         unsafe { libc::getuid() }
+    }
+
+    #[cfg(test)]
+    fn own_uid_really(&self) -> u32 {
+        // SAFETY: getuid takes nothing and cannot fail.
+        unsafe { libc::getuid() }
+    }
+
+    /// Kill again as `uid`, as a later Cancel would.
+    #[cfg(test)]
+    fn cancel_as(&self, uid: u32) {
+        if let Some(child) = self.slot().as_mut() {
+            self.kill_seen_by(child, uid).unwrap();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -363,7 +382,11 @@ mod tests {
             &argv(&["sh", "-c", "sleep 30 & echo up; wait"]),
             &[],
             &cancel,
-            &mut |_, _| stopper.cancel().unwrap(),
+            &mut |_, _| {
+                stopper.cancel().unwrap();
+                // A second Cancel, after the step has gone, sees nothing.
+                stopper.cancel_as(stopper.own_uid_really());
+            },
         );
         assert_eq!(result, Err(OUTLIVED.to_owned()));
     }

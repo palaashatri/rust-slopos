@@ -1661,8 +1661,8 @@ impl SoftwareApp {
                 source,
                 result: Err(error),
             } if error == run::CANCELLED && source == "AUR" => self.notice(format!(
-                "Installing {name} was cancelled. If you had entered the password, \
-                 check whether {name} is installed."
+                "Check whether {name} is installed if you had entered the password. \
+                 Installing it was cancelled."
             )),
             Finished::Packaged {
                 name,
@@ -1676,8 +1676,8 @@ impl SoftwareApp {
                 result: Err(error),
                 ..
             } if error == run::OUTLIVED => self.fail(format!(
-                "Cancelled, but a step running as administrator went on. \
-                 Check whether {name} is installed."
+                "Check whether {name} is installed: a step running as \
+                 administrator went on after Cancel."
             )),
             Finished::Packaged {
                 name,
@@ -3650,8 +3650,9 @@ mod tests {
             })
             .unwrap();
         app.event(&Event::Wake, &mut Control::default());
+        // First, so that a narrow window clips the explanation and not this.
         assert!(
-            app.status.contains("Check whether vlc is installed"),
+            app.status.starts_with("Check whether vlc is installed"),
             "{}",
             app.status
         );
@@ -3680,7 +3681,7 @@ mod tests {
             .unwrap();
         app.event(&Event::Wake, &mut Control::default());
         assert!(
-            app.status.contains("check whether vlc is installed"),
+            app.status.starts_with("Check whether vlc is installed"),
             "{}",
             app.status
         );

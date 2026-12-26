@@ -3,9 +3,8 @@
 //! yay and paru put the sudo flags their user configured in front of the
 //! command they elevate, and pkexec takes none of sudo's options. paru has no
 //! way to clear them from the command line. So the helper runs this binary as
-//! its `sudo`: options about prompting and the environment are dropped, ones
-//! that change who or where the command runs are refused, and the command goes
-//! to pkexec.
+//! its `sudo`: options about prompting and the environment are dropped, any
+//! other is refused, and the command goes to pkexec.
 
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode};
@@ -13,43 +12,30 @@ use std::process::{Command, ExitCode};
 /// Set for a helper run, so that this binary acts as the helper's `sudo`.
 pub const AS_SUDO: &str = "SLOPOS_AUR_ELEVATE";
 
-/// sudo's options that take a value, by letter and by name.
-const SHORT_WITH_VALUE: &str = "ugphCrtDRTU";
-const LONG_WITH_VALUE: [&str; 11] = [
-    "--user",
-    "--group",
-    "--prompt",
-    "--host",
-    "--close-from",
-    "--role",
-    "--type",
-    "--chdir",
-    "--chroot",
-    "--command-timeout",
-    "--other-user",
+/// sudo's options about prompting and the environment, which can be dropped:
+/// letters taking no value, letters taking one, and the long forms of each.
+const SHORT_DROPPED: &str = "nSEHABkN";
+const SHORT_DROPPED_WITH_VALUE: &str = "pC";
+const LONG_DROPPED: [&str; 8] = [
+    "--non-interactive",
+    "--stdin",
+    "--preserve-env",
+    "--set-home",
+    "--askpass",
+    "--bell",
+    "--reset-timestamp",
+    "--no-update",
 ];
-
-/// Options that run the command as someone, or somewhere, else.
-const REFUSED_SHORT: &str = "ugrtRDhUis";
-const REFUSED_LONG: [&str; 10] = [
-    "--user",
-    "--group",
-    "--role",
-    "--type",
-    "--chroot",
-    "--chdir",
-    "--host",
-    "--other-user",
-    "--login",
-    "--shell",
-];
+const LONG_DROPPED_WITH_VALUE: [&str; 2] = ["--prompt", "--close-from"];
 
 /// What follows sudo's own options and `NAME=value` assignments in `args`:
-/// the command to elevate. An option pkexec cannot honour is an error.
+/// the command to elevate. Any option not listed above, an abbreviation
+/// included, is an error: it may change who, where or for how long the command
+/// runs, which pkexec cannot do.
 fn command(args: &[String]) -> Result<&[String], String> {
     let refused = |option: &str| {
         Err(format!(
-            "pkexec cannot do what the sudo option {option} asks; \
+            "pkexec cannot do what the sudo option {option} may ask; \
              remove it from the AUR helper's sudo flags"
         ))
     };
@@ -60,22 +46,28 @@ fn command(args: &[String]) -> Result<&[String], String> {
             break;
         }
         let takes_next = if arg.starts_with("--") {
-            let name = arg.split('=').next().unwrap_or(arg);
-            if REFUSED_LONG.contains(&name) {
+            let (name, value) = match arg.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (arg.as_str(), None),
+            };
+            if LONG_DROPPED_WITH_VALUE.contains(&name) {
+                value.is_none()
+            } else if LONG_DROPPED.contains(&name) {
+                false
+            } else {
                 return refused(name);
             }
-            LONG_WITH_VALUE.contains(&arg.as_str())
         } else if arg.starts_with('-') {
             // In `-np text` the value is the next word; in `-ptext` it is
             // attached.
             let mut takes_next = false;
             for (index, letter) in arg.char_indices().skip(1) {
-                if REFUSED_SHORT.contains(letter) {
-                    return refused(&format!("-{letter}"));
-                }
-                if SHORT_WITH_VALUE.contains(letter) {
+                if SHORT_DROPPED_WITH_VALUE.contains(letter) {
                     takes_next = index + 1 == arg.len();
                     break;
+                }
+                if !SHORT_DROPPED.contains(letter) {
+                    return refused(&format!("-{letter}"));
                 }
             }
             takes_next
@@ -167,6 +159,16 @@ mod tests {
             "-ns",
             "--login",
             "-h other",
+            // Abbreviations sudo accepts, and anything not known to be safe to
+            // drop.
+            "--us=builder",
+            "--prom text",
+            "-T 60",
+            "--command-timeout=60",
+            "-P",
+            "--preserve-groups",
+            "-b",
+            "--made-up",
         ] {
             assert!(
                 command(&words(&format!("{options} pacman -S x"))).is_err(),
