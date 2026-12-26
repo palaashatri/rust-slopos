@@ -28,6 +28,9 @@ Usage: sudo ./install.sh [--prefix /usr/local] [--sysconfdir /etc] [--no-deps] [
                          [--with-greeter] [--distro auto|arch|ubuntu]
 
 Installs the X11-only SLOPOS-I desktop.
+--with-greeter also sets up greetd with tuigreet, keeping any old greetd
+configuration as config.toml.before-slopos. It refuses on a machine that
+already has another display manager.
 The XSESSION_DIR environment variable overrides the display-manager session
 directory (default: /usr/share/xsessions).
 EOF
@@ -70,6 +73,20 @@ for install_path_name in PREFIX XSESSION_DIR SYSCONFDIR; do
   esac
 done
 
+# Refuse before anything is installed or changed.
+if [[ $WITH_GREETER -eq 1 ]]; then
+  # The tests write to a throwaway directory; an install has to write where
+  # greetd and systemd read.
+  if [[ "${SLOPOS_GREETER_TEST:-0}" != 1 ]]; then
+    unset SYSTEMD_ETC
+    if [[ "$SYSCONFDIR" != /etc ]]; then
+      echo "ERROR: greetd reads only /etc/greetd, so --with-greeter cannot write under $SYSCONFDIR" >&2
+      exit 2
+    fi
+  fi
+  SYSCONFDIR="$SYSCONFDIR" bash scripts/setup-greeter.sh check "$PREFIX"
+fi
+
 mkdir -p "$CARGO_TARGET_DIR"
 
 echo "=== SLOPOS-I X11 Installer ==="
@@ -94,6 +111,11 @@ if [[ $NO_DEPS -eq 0 ]]; then
       apt-get install -y "${build_deps[@]}"
     fi
   fi
+fi
+
+# Here, not after the build: a release without tuigreet should fail early.
+if [[ $WITH_GREETER -eq 1 ]]; then
+  bash scripts/setup-greeter.sh available "$DISTRO"
 fi
 
 if [[ $NO_BUILD -eq 0 ]]; then
@@ -225,18 +247,10 @@ cp -a packaging/browser/firefox "$PREFIX/share/slopos-i/browser/firefox"
 install -Dm644 assets/slopos-logo.png "$PREFIX/share/slopos-i/slopos-logo.png"
 install -Dm644 assets/icons/notification.png "$PREFIX/share/slopos-i/icons/notification.png"
 
+# Last: installing greetd can already make it the display manager.
 if [[ $WITH_GREETER -eq 1 ]]; then
-  if [[ "$DISTRO" == "arch" ]]; then
-    pacman -S --needed --noconfirm greetd tuigreet
-  else
-    apt-get install -y greetd
-  fi
-  mkdir -p /etc/greetd
-  cat >/etc/greetd/config.toml <<'EOF'
-[default_session]
-command = "tuigreet --time --cmd start-slopos-i"
-EOF
-  systemctl enable greetd
+  bash scripts/setup-greeter.sh packages "$DISTRO"
+  SYSCONFDIR="$SYSCONFDIR" bash scripts/setup-greeter.sh configure "$DISTRO" "$PREFIX"
 fi
 
 cat <<EOF
