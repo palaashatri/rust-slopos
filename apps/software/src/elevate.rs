@@ -14,17 +14,15 @@ pub const AS_SUDO: &str = "SLOPOS_AUR_ELEVATE";
 
 /// sudo's options about prompting and the environment, which can be dropped:
 /// letters taking no value, letters taking one, and the long forms of each.
-const SHORT_DROPPED: &str = "nSEHABkN";
+const SHORT_DROPPED: &str = "nSEHAB";
 const SHORT_DROPPED_WITH_VALUE: &str = "p";
-const LONG_DROPPED: [&str; 8] = [
+const LONG_DROPPED: [&str; 6] = [
     "--non-interactive",
     "--stdin",
     "--preserve-env",
     "--set-home",
     "--askpass",
     "--bell",
-    "--reset-timestamp",
-    "--no-update",
 ];
 const LONG_DROPPED_WITH_VALUE: [&str; 1] = ["--prompt"];
 
@@ -181,6 +179,11 @@ mod tests {
             "-b",
             "--made-up",
             "--non-interactive=yes",
+            // Not reusing or keeping a password: polkit's policy decides that.
+            "-k",
+            "-nN",
+            "--reset-timestamp",
+            "--no-update",
             // Which descriptors stay open: pkexec has no such setting.
             "-C 5",
             "-nC 5",
