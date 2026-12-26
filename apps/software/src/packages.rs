@@ -12,9 +12,10 @@
 //! - AUR helpers refuse to run as root, so they run as the user and call
 //!   sudo themselves.
 
+use crate::elevate;
 use crate::run::{self, Cancel, Stream};
 use crate::sources::{Family, Source, Status, FLATHUB};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Where the Flathub remote is downloaded from.
 pub const FLATHUB_URL: &str = "https://dl.flathub.org/repo/flathub.flatpakrepo";
@@ -61,6 +62,11 @@ pub fn install_argv(
     name: &str,
 ) -> Result<Vec<String>, String> {
     let name = validate_name(name)?;
+    // Software itself, which the AUR helper runs as its `sudo` (`elevate`).
+    let sudo = std::env::current_exe().map_err(|error| format!("unavailable: {error}"))?;
+    let sudo = sudo
+        .to_str()
+        .ok_or("unavailable: Software's path is not text")?;
     let argv: Vec<&str> = match source {
         Source::Native => match family {
             Some(Family::Apt) => vec![
@@ -87,27 +93,18 @@ pub fn install_argv(
             // with pkexec and the session's password dialog answers. A "sudo
             // loop" turned on in the user's settings would run `pkexec -v`
             // forever, so it is turned off for this run.
-            "yay" => vec![
+            "yay" | "paru" => vec![
                 program,
                 "-S",
                 "--needed",
                 "--noconfirm",
                 "--sudo",
-                "pkexec",
-                // Flags set for sudo would reach pkexec, which takes none of
-                // them. paru's are handled by `keep_configured_sudo`.
-                "--sudoflags=",
-                "--sudoloop=false",
-                name,
-            ],
-            "paru" => vec![
-                program,
-                "-S",
-                "--needed",
-                "--noconfirm",
-                "--sudo",
-                "pkexec",
-                "--nosudoloop",
+                sudo,
+                if program == "yay" {
+                    "--sudoloop=false"
+                } else {
+                    "--nosudoloop"
+                },
                 name,
             ],
             other => return Err(format!("unavailable: {other} is not an AUR helper")),
@@ -116,67 +113,6 @@ pub fn install_argv(
         Source::Sources => return Err("the Sources tab has nothing to install".into()),
     };
     Ok(argv.into_iter().map(str::to_owned).collect())
-}
-
-/// paru adds `--sudoflags` to the configured ones and has no way to clear
-/// them, and pkexec takes none of sudo's options. A user whose paru config
-/// sets them keeps their own sudo setup.
-fn keep_configured_sudo(mut argv: Vec<String>, configs: &[PathBuf]) -> Vec<String> {
-    let paru = argv
-        .first()
-        .and_then(|program| Path::new(program).file_name());
-    if paru.is_some_and(|name| name == "paru") {
-        let mut set = false;
-        for config in configs {
-            read_sudo_flags(config, &mut Vec::new(), &mut set);
-        }
-        // `--sudo pkexec --nosudoloop`, by position: a package may have
-        // any of these names.
-        if let Some(at) = argv.iter().position(|arg| arg == "--sudo").filter(|_| set) {
-            argv.drain(at..at + 3);
-        }
-    }
-    argv
-}
-
-/// Whether `SudoFlags` is set after reading `path` and what it includes. As in
-/// paru, a later empty assignment clears the earlier ones.
-fn read_sudo_flags(path: &Path, reading: &mut Vec<PathBuf>, set: &mut bool) {
-    let file = path.canonicalize().unwrap_or_else(|_| path.into());
-    // A file that includes itself, directly or not, is read once.
-    if reading.contains(&file) {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    reading.push(file);
-    for line in text.lines() {
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        match key.trim() {
-            "SudoFlags" => *set = !value.trim().is_empty(),
-            "Include" => read_sudo_flags(Path::new(value.trim()), reading, set),
-            _ => {}
-        }
-    }
-    reading.pop();
-}
-
-/// The config files paru reads: `PARU_CONF` alone when it is set, else the
-/// system file and then the user's.
-fn paru_configs() -> Vec<PathBuf> {
-    if let Some(path) = std::env::var_os("PARU_CONF") {
-        return vec![path.into()];
-    }
-    let user = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-    std::iter::once(PathBuf::from("/etc/paru.conf"))
-        .chain(user.map(|dir| dir.join("paru/paru.conf")))
-        .collect()
 }
 
 /// The line a setup step prints when the change it would make is already in
@@ -471,21 +407,15 @@ pub fn run_install(
     cancel: &Cancel,
     on_line: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    run_install_with(argv, &paru_configs(), cancel, on_line)
-}
-
-/// [`run_install`] with paru's config files given. They are read here, on the
-/// worker thread and just before paru reads them itself.
-fn run_install_with(
-    argv: &[String],
-    paru_configs: &[PathBuf],
-    cancel: &Cancel,
-    on_line: &mut dyn FnMut(&str),
-) -> Result<(), String> {
-    let argv = keep_configured_sudo(argv.to_vec(), paru_configs);
     let mut last_error = String::new();
     let mut last_line = String::new();
-    let status = run::run(&argv, &[], cancel, &mut |stream: Stream, line: &str| {
+    let helper = Path::new(&argv[0]).file_name();
+    let env: &[(&str, &str)] = if helper.is_some_and(|name| name == "yay" || name == "paru") {
+        &[(elevate::AS_SUDO, "1")]
+    } else {
+        &[]
+    };
+    let status = run::run(argv, env, cancel, &mut |stream: Stream, line: &str| {
         let line = line.trim();
         if line.is_empty() {
             return;
@@ -592,83 +522,28 @@ mod tests {
     }
 
     #[test]
-    fn paru_keeps_its_own_sudo_when_its_config_sets_sudo_flags() {
-        let dir = tempfile::tempdir().unwrap();
-        let system = dir.path().join("paru.conf");
-        let user = dir.path().join("user.conf");
-        let included = dir.path().join("included.conf");
-        let pkexec = argv(Source::Aur, None, "paru", "x");
-        let own = words(&["paru", "-S", "--needed", "--noconfirm", "x"]);
-        let kept =
-            |argv: &[String]| keep_configured_sudo(argv.to_vec(), &[system.clone(), user.clone()]);
-
-        // No config, and configs that set no flags: pkexec asks.
-        assert_eq!(kept(&pkexec), pkexec);
-        std::fs::write(&system, "[bin]\n# SudoFlags = -n\nSudo = sudo\n").unwrap();
-        assert_eq!(kept(&pkexec), pkexec);
-
-        // paru can only add to these from the command line, never clear them.
-        std::fs::write(&system, "[bin]\nSudoFlags = -n\n").unwrap();
-        assert_eq!(kept(&pkexec), own);
-        // An empty assignment in a later file clears them, as paru reads it.
-        std::fs::write(&user, "[bin]\nSudoFlags =\n").unwrap();
-        assert_eq!(kept(&pkexec), pkexec);
-
-        std::fs::write(&user, format!("Include = {}\n", included.display())).unwrap();
-        std::fs::write(&system, "").unwrap();
-        std::fs::write(&included, "[bin]\nSudoFlags=-n\n").unwrap();
-        assert_eq!(kept(&pkexec), own);
-        // However deeply the flags are included, paru reads them.
-        let chain: Vec<_> = (0..9)
-            .map(|n| dir.path().join(format!("chain{n}.conf")))
-            .collect();
-        for pair in chain.windows(2) {
-            std::fs::write(&pair[0], format!("Include = {}\n", pair[1].display())).unwrap();
-        }
-        std::fs::write(&chain[8], "[bin]\nSudoFlags = -n\n").unwrap();
-        std::fs::write(&user, format!("Include = {}\n", chain[0].display())).unwrap();
-        assert_eq!(kept(&pkexec), own);
-        // A file that includes itself ends.
-        std::fs::write(&user, format!("Include = {}\n", user.display())).unwrap();
-        assert_eq!(kept(&pkexec), pkexec);
-
-        // yay clears them on the command line, so it is left as built.
-        std::fs::write(&system, "[bin]\nSudoFlags = -n\n").unwrap();
-        // A package that is itself called pkexec is still the one installed.
-        assert_eq!(
-            kept(&argv(Source::Aur, None, "paru", "pkexec")),
-            words(&["paru", "-S", "--needed", "--noconfirm", "pkexec"])
-        );
-        let yay = argv(Source::Aur, None, "yay", "x");
-        assert_eq!(kept(&yay), yay);
-    }
-
-    #[test]
-    fn paru_configs_are_read_when_the_install_runs() {
+    fn only_a_helper_run_makes_software_act_as_sudo() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("paru.conf");
-        let paru = dir.path().join("paru");
-        std::fs::write(&paru, "#!/bin/sh\necho \"$*\"\n").unwrap();
-        std::fs::set_permissions(&paru, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut built = argv(Source::Aur, None, "paru", "x");
-        built[0] = paru.to_str().unwrap().to_owned();
-        // Written after the command was built, as an edit would be.
-        std::fs::write(&config, "[bin]\nSudoFlags = -n\n").unwrap();
-
-        let mut lines = Vec::new();
-        run_install_with(
-            &built,
-            std::slice::from_ref(&config),
-            &Cancel::default(),
-            &mut |line| lines.push(line.to_owned()),
-        )
-        .unwrap();
-        assert_eq!(lines[0], "-S --needed --noconfirm x");
+        for (program, expected) in [("yay", "1"), ("paru", "1"), ("flatpak", "unset")] {
+            let path = dir.path().join(program);
+            std::fs::write(&path, "#!/bin/sh\necho \"${SLOPOS_AUR_ELEVATE-unset}\"\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let mut lines = Vec::new();
+            run_install(
+                &[path.to_str().unwrap().to_owned()],
+                &Cancel::default(),
+                &mut |line| lines.push(line.to_owned()),
+            )
+            .unwrap();
+            assert_eq!(lines[0], expected, "{program}");
+        }
     }
 
     #[test]
     fn aur_helpers_run_as_the_user_and_elevate_with_pkexec() {
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.to_str().unwrap().to_owned();
         assert_eq!(
             argv(Source::Aur, None, "yay", "zen-browser-bin"),
             words(&[
@@ -677,8 +552,7 @@ mod tests {
                 "--needed",
                 "--noconfirm",
                 "--sudo",
-                "pkexec",
-                "--sudoflags=",
+                exe.as_str(),
                 "--sudoloop=false",
                 "zen-browser-bin"
             ])
@@ -691,7 +565,7 @@ mod tests {
                 "--needed",
                 "--noconfirm",
                 "--sudo",
-                "pkexec",
+                exe.as_str(),
                 "--nosudoloop",
                 "librewolf-bin"
             ])
