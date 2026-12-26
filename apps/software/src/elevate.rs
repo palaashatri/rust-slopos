@@ -52,12 +52,13 @@ fn command(args: &[String]) -> Result<&[String], String> {
             };
             if LONG_DROPPED_WITH_VALUE.contains(&name) {
                 value.is_none()
-            } else if LONG_DROPPED.contains(&name) {
+            } else if LONG_DROPPED.contains(&name) && (value.is_none() || name == "--preserve-env")
+            {
                 false
             } else {
-                return refused(name);
+                return refused(arg);
             }
-        } else if arg.starts_with('-') {
+        } else if arg.len() > 1 && arg.starts_with('-') {
             // In `-np text` the value is the next word; in `-ptext` it is
             // attached.
             let mut takes_next = false;
@@ -144,6 +145,16 @@ mod tests {
     /// pkexec cannot do these, and running the command without them would run
     /// it as someone, or somewhere, the user did not ask for.
     #[test]
+    fn a_lone_dash_is_the_command_and_an_environment_list_is_dropped() {
+        let args = |line: &str| -> Vec<String> { line.split(' ').map(String::from).collect() };
+        assert_eq!(command(&args("-n - x")).unwrap(), args("- x"));
+        assert_eq!(
+            command(&args("--preserve-env=PATH pacman")).unwrap(),
+            args("pacman")
+        );
+    }
+
+    #[test]
     fn options_that_change_who_or_where_are_refused() {
         for options in [
             "-u builder",
@@ -169,6 +180,7 @@ mod tests {
             "--preserve-groups",
             "-b",
             "--made-up",
+            "--non-interactive=yes",
         ] {
             assert!(
                 command(&words(&format!("{options} pacman -S x"))).is_err(),

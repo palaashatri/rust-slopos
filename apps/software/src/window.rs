@@ -1675,10 +1675,19 @@ impl SoftwareApp {
                 name,
                 result: Err(error),
                 ..
-            } if error == run::OUTLIVED => self.fail(format!(
-                "Check whether {name} is installed: a step running as \
-                 administrator went on after Cancel."
-            )),
+            } if error == run::OUTLIVED => {
+                let warning = format!(
+                    "Check whether {name} is installed: a step running as \
+                     administrator went on after Cancel."
+                );
+                // A closing window stays until this has been read.
+                if self.quit_when_idle {
+                    let mut dialog = Dialog::new(DIALOG_ID, "Software", &warning, &["Close"]);
+                    dialog.layout(self.window);
+                    self.dialog = Some((dialog, Prompt::Report));
+                }
+                self.fail(warning);
+            }
             Finished::Packaged {
                 name,
                 result: Err(error),
@@ -3656,6 +3665,36 @@ mod tests {
             "{}",
             app.status
         );
+    }
+
+    #[test]
+    fn a_step_that_ran_on_is_read_before_a_closing_window_quits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
+        let (sender, done) = mpsc::channel();
+        app.running = Some(Running {
+            id: "vlc".into(),
+            verb: "Installing",
+            title: "Installing vlc".into(),
+            progress: Arc::new(Progress::default()),
+            stop: Arc::new(Cancel::default()),
+            lines: None,
+            done,
+        });
+        let mut control = Control::default();
+        app.event(&Event::CloseRequested, &mut control);
+        sender
+            .send(Finished::Packaged {
+                name: "vlc".into(),
+                source: "AUR".into(),
+                result: Err(crate::run::OUTLIVED.to_owned()),
+            })
+            .unwrap();
+        app.event(&Event::Wake, &mut control);
+        assert!(!control.quit_requested(), "the warning is read first");
+        assert!(matches!(app.dialog, Some((_, Prompt::Report))));
+        app.event(&key_event(Key::Enter), &mut control);
+        assert!(control.quit_requested());
     }
 
     #[test]
