@@ -124,7 +124,10 @@ jobs:
               exit 1
             }
           done
-          ! grep -Eiq '(^|/)(wayland|smithay|wlroots|xwayland|slopos-compositor)(/|$)' "$paths"
+          if grep -Eiq '(^|/)(wayland|smithay|wlroots|xwayland|slopos-compositor)(/|$)' "$paths"; then
+            echo "the package contains Wayland files" >&2
+            exit 1
+          fi
           test "$(cat artifacts/arch-package/source-commit)" = "$GITHUB_SHA"
       - name: Extract and smoke-check packaged executable modes/defaults
         shell: bash
