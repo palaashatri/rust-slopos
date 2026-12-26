@@ -1665,6 +1665,14 @@ impl SoftwareApp {
                 name,
                 result: Err(error),
                 ..
+            } if error == run::OUTLIVED => self.fail(format!(
+                "Cancelled, but a step running as administrator went on. \
+                 Check whether {name} is installed."
+            )),
+            Finished::Packaged {
+                name,
+                result: Err(error),
+                ..
             } => self.fail(format!("{name} was not installed: {error}")),
             Finished::Installed {
                 name,
@@ -3606,6 +3614,35 @@ mod tests {
         assert!(
             !app.status.contains("See the report"),
             "no report opens, so the status must not point to one: {}",
+            app.status
+        );
+    }
+
+    #[test]
+    fn an_install_step_that_ran_on_after_cancel_is_said_to_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
+        let (sender, done) = mpsc::channel();
+        app.running = Some(Running {
+            id: "vlc".into(),
+            verb: "Installing",
+            title: "Installing vlc".into(),
+            progress: Arc::new(Progress::default()),
+            stop: Arc::new(Cancel::default()),
+            lines: None,
+            done,
+        });
+        sender
+            .send(Finished::Packaged {
+                name: "vlc".into(),
+                source: "AUR".into(),
+                result: Err(crate::run::OUTLIVED.to_owned()),
+            })
+            .unwrap();
+        app.event(&Event::Wake, &mut Control::default());
+        assert!(
+            app.status.contains("Check whether vlc is installed"),
+            "{}",
             app.status
         );
     }
