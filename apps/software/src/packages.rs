@@ -523,18 +523,23 @@ mod tests {
 
     #[test]
     fn only_a_helper_run_makes_software_act_as_sudo() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         for (program, expected) in [("yay", "1"), ("paru", "1"), ("flatpak", "unset")] {
+            // A link rather than a script written here: running a file just
+            // written fails with "Text file busy" while another test's child
+            // still holds it open.
             let path = dir.path().join(program);
-            std::fs::write(&path, "#!/bin/sh\necho \"${SLOPOS_AUR_ELEVATE-unset}\"\n").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("/bin/sh", &path).unwrap();
+            let argv = [
+                path.to_str().unwrap(),
+                "-c",
+                "echo \"${SLOPOS_AUR_ELEVATE-unset}\"",
+            ]
+            .map(str::to_owned);
             let mut lines = Vec::new();
-            run_install(
-                &[path.to_str().unwrap().to_owned()],
-                &Cancel::default(),
-                &mut |line| lines.push(line.to_owned()),
-            )
+            run_install(&argv, &Cancel::default(), &mut |line| {
+                lines.push(line.to_owned())
+            })
             .unwrap();
             assert_eq!(lines[0], expected, "{program}");
         }
