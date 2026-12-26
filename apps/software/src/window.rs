@@ -1660,10 +1660,14 @@ impl SoftwareApp {
                 name,
                 source,
                 result: Err(error),
-            } if error == run::CANCELLED && source == "AUR" => self.notice(format!(
-                "Check whether {name} is installed if you had entered the password. \
-                 Installing it was cancelled."
-            )),
+            } if error == run::CANCELLED && source == "AUR" => {
+                let warning = format!(
+                    "Check whether {name} is installed if you had entered the password. \
+                     Installing it was cancelled."
+                );
+                self.read_before_quitting(&warning);
+                self.notice(warning);
+            }
             Finished::Packaged {
                 name,
                 result: Err(error),
@@ -1680,12 +1684,7 @@ impl SoftwareApp {
                     "Check whether {name} is installed: a step running as \
                      administrator went on after Cancel."
                 );
-                // A closing window stays until this has been read.
-                if self.quit_when_idle {
-                    let mut dialog = Dialog::new(DIALOG_ID, "Software", &warning, &["Close"]);
-                    dialog.layout(self.window);
-                    self.dialog = Some((dialog, Prompt::Report));
-                }
+                self.read_before_quitting(&warning);
                 self.fail(warning);
             }
             Finished::Packaged {
@@ -1770,6 +1769,15 @@ impl SoftwareApp {
         }
         self.reload();
         true
+    }
+
+    /// Keep a closing window open until `warning` has been read.
+    fn read_before_quitting(&mut self, warning: &str) {
+        if self.quit_when_idle {
+            let mut dialog = Dialog::new(DIALOG_ID, "Software", warning, &["Close"]);
+            dialog.layout(self.window);
+            self.dialog = Some((dialog, Prompt::Report));
+        }
     }
 
     /// Open the full report of a Flatpak setup in a dialog, and keep it for
@@ -3669,6 +3677,15 @@ mod tests {
 
     #[test]
     fn a_step_that_ran_on_is_read_before_a_closing_window_quits() {
+        closing_window_shows_the_warning(crate::run::OUTLIVED);
+    }
+
+    #[test]
+    fn a_cancelled_aur_install_is_read_before_a_closing_window_quits() {
+        closing_window_shows_the_warning(crate::run::CANCELLED);
+    }
+
+    fn closing_window_shows_the_warning(error: &str) {
         let dir = tempfile::tempdir().unwrap();
         let mut app = apt_app(dir.path(), &["apt-cache"], unused_commands());
         let (sender, done) = mpsc::channel();
@@ -3687,7 +3704,7 @@ mod tests {
             .send(Finished::Packaged {
                 name: "vlc".into(),
                 source: "AUR".into(),
-                result: Err(crate::run::OUTLIVED.to_owned()),
+                result: Err(error.to_owned()),
             })
             .unwrap();
         app.event(&Event::Wake, &mut control);
