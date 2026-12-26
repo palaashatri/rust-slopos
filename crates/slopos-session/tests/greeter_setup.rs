@@ -253,6 +253,13 @@ fn an_install_that_fails_leaves_the_greeter_uninstalled() {
     );
     assert!(!output.status.success(), "there are no built binaries");
     assert!(
+        stderr(&output).contains("missing built binary"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!machine.calls().contains("systemctl enable"));
+    assert!(!machine.path("etc/greetd/config.toml").exists());
+    assert!(
         !machine.calls().contains("greetd tuigreet xinit"),
         "{}",
         machine.calls()
@@ -428,6 +435,55 @@ fn a_symlinked_config_is_left_to_whatever_manages_it() {
         .is_symlink());
     assert_eq!(fs::read_to_string(target).unwrap(), PACKAGED);
     assert_eq!(machine.calls(), "");
+
+    // install.sh asks this before it installs any package.
+    let early = machine.greeter(&["check", "/usr/local"]);
+    assert!(!early.status.success());
+    assert!(
+        stderr(&early).contains("symbolic link"),
+        "{}",
+        stderr(&early)
+    );
+}
+
+#[test]
+fn a_rerun_leaves_the_config_it_wrote_in_place_and_an_old_equal_backup_is_not_reused() {
+    let machine = Machine::new();
+    let config = machine.path("etc/greetd/config.toml");
+    let first = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    let held_open = fs::OpenOptions::new().append(true).open(&config).unwrap();
+    let again = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    std::io::Write::write_all(&mut &held_open, b"# edit\n").unwrap();
+    assert!(
+        machine.config().ends_with("# edit\n"),
+        "{}",
+        machine.config()
+    );
+
+    // The same bytes under a backup name are another file.
+    fs::write(&config, PACKAGED).unwrap();
+    let backup = machine.path("etc/greetd/config.toml.before-slopos");
+    fs::write(&backup, PACKAGED).unwrap();
+    let held_open = fs::OpenOptions::new().append(true).open(&config).unwrap();
+    let output = machine.greeter(&["configure", "ubuntu", "/usr/local"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    std::io::Write::write_all(&mut &held_open, b"# late\n").unwrap();
+    let second = machine.path("etc/greetd/config.toml.before-slopos.1");
+    assert!(fs::read_to_string(&second).unwrap().ends_with("# late\n"));
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(said.contains("config.toml.before-slopos.1"), "{said}");
+}
+
+/// A child that does not outlive a failed assertion.
+struct Reaped(std::process::Child);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -436,6 +492,18 @@ fn a_second_run_waits_for_the_first() {
     // Stands in for a run that is between reading and replacing the config.
     let dir = fs::File::open(machine.path("etc/greetd")).unwrap();
     dir.lock().unwrap();
+    // Says when the script has got as far as asking for the lock.
+    let asked = machine.path("asked-for-lock");
+    let flock = machine.path("bin/flock");
+    fs::write(
+        &flock,
+        format!(
+            "#!/bin/sh\n: >'{}'\nexec /usr/bin/flock \"$@\"\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&flock, fs::Permissions::from_mode(0o755)).unwrap();
     let mut command = Command::new("bash");
     command
         .arg(root().join("scripts/setup-greeter.sh"))
@@ -447,11 +515,18 @@ fn a_second_run_waits_for_the_first() {
         )
         .env("SYSCONFDIR", machine.path("etc"))
         .env("SYSTEMD_ETC", machine.path("systemd"));
-    let mut child = command.spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(child.try_wait().unwrap().is_none(), "it did not wait");
+    let mut child = Reaped(command.spawn().unwrap());
+    for _ in 0..1000 {
+        if asked.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(asked.exists(), "it never asked for the lock");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(child.0.try_wait().unwrap().is_none(), "it did not wait");
     assert!(!machine.path("etc/greetd/config.toml").exists());
     drop(dir);
-    assert!(child.wait().unwrap().success());
+    assert!(child.0.wait().unwrap().success());
     assert!(machine.config().contains("startx"));
 }

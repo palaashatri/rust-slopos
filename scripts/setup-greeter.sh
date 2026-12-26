@@ -24,6 +24,10 @@ check() {
   local prefix="${1:-}"
   [[ -z "$prefix" || "$prefix" =~ ^/[A-Za-z0-9._/+-]*$ ]] ||
     fail "the greeter cannot start a session from a prefix with spaces or quotes: $prefix"
+  local config="$SYSCONFDIR/greetd/config.toml"
+  [[ ! -L "$config" ]] ||
+    fail "$config is a symbolic link, so whatever manages it keeps it. Point its
+greeter at 'startx ${prefix:-/usr/local}/bin/start-slopos-i' there."
   local link="$SYSTEMD_ETC/display-manager.service" unit
   [[ -L "$link" ]] || return 0
   unit="$(basename "$(readlink "$link")")"
@@ -60,13 +64,13 @@ the login setup is unchanged. Rerun without --with-greeter."
 }
 
 # Keeps the config about to be replaced under the first free .before-slopos
-# name, unless one of them already holds these bytes. It is linked, not copied:
+# name. It is linked, not copied:
 # the backup is the old file itself, so nothing is cut short and a write to it
 # that is still under way ends up there too. ln never replaces a name.
 keep() {
   local file="$1" copy="$1.before-slopos" n=0
   until [[ ! -e "$copy" ]] && ln "$file" "$copy" 2>/dev/null; do
-    cmp -s "$file" "$copy" && return 0
+    [[ "$copy" -ef "$file" ]] && break
     [[ -e "$copy" ]] || fail "could not back up $file"
     n=$((n + 1))
     copy="$file.before-slopos.$n"
@@ -87,9 +91,6 @@ configure() {
     ubuntu) vt=7; user=_greetd ;;
     *) fail "unknown distribution: $distro" ;;
   esac
-  [[ ! -L "$config" ]] ||
-    fail "$config is a symbolic link, so whatever manages it keeps it. Point its
-greeter at 'startx $prefix/bin/start-slopos-i' there."
 
   mkdir -p "$SYSCONFDIR/greetd"
   # One run at a time, from the backup to the rename.
@@ -113,10 +114,11 @@ vt = $vt
 command = "tuigreet --time --cmd 'startx $prefix/bin/start-slopos-i'"
 user = "$user"
 EOF
-  if [[ -e "$config" ]] && ! cmp -s "$config" "$tmp"; then
-    keep "$config"
+  # A rerun that would write the same bytes leaves the file itself alone.
+  if ! cmp -s "$config" "$tmp"; then
+    [[ ! -e "$config" ]] || keep "$config"
+    mv -f "$tmp" "$config"
   fi
-  mv -f "$tmp" "$config"
   systemctl enable greetd
 }
 
