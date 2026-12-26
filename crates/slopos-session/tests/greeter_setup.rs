@@ -556,11 +556,6 @@ fn the_advice_to_switch_display_managers_says_what_to_check_and_how_to_go_back()
     machine.enable_display_manager("sddm.service");
     let said = stderr(&machine.greeter(&["check", "/usr/local"]));
     assert!(said.contains("tuigreet"), "{said}");
-    // greetd holds display-manager.service by then, so it has to let go first.
-    assert!(
-        said.contains("'systemctl disable greetd', then 'systemctl enable sddm.service'"),
-        "{said}"
-    );
     assert!(
         said.contains("'systemctl status display-manager'"),
         "{said}"
@@ -575,13 +570,40 @@ fn a_failed_package_install_says_how_to_get_the_old_login_back() {
         let out = machine.greeter(&["packages", distro]);
         assert!(!out.status.success(), "{distro}");
         let said = stderr(&out);
-        assert!(
-            said.contains("'systemctl disable greetd', then 'systemctl enable' with its unit name"),
-            "{distro}: {said}"
-        );
+        assert!(said.contains("'ln -sfn' command"), "{distro}: {said}");
         assert!(
             said.contains("'systemctl status display-manager'"),
             "{said}"
+        );
+    }
+}
+
+#[test]
+fn the_printed_way_back_restores_the_old_display_manager() {
+    // Debian's gdm3 and lightdm declare no alias, so 'systemctl enable' cannot
+    // bring them back: the link itself has to be restored.
+    for unit in ["sddm.service", "lightdm.service", "gdm.service"] {
+        let machine = Machine::new();
+        machine.enable_display_manager(unit);
+        let said = stderr(&machine.greeter(&["check", "/usr/local"]));
+        let command = said
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("ln -sfn "))
+            .unwrap_or_else(|| panic!("no command in: {said}"));
+        let link = machine.path("systemd/display-manager.service");
+        // What 'systemctl disable' and then greetd's own enable leave behind.
+        fs::remove_file(&link).unwrap();
+        symlink("/usr/lib/systemd/system/greetd.service", &link).unwrap();
+        let (command, _) = command.split_once(" && ").unwrap();
+        assert!(Command::new("sh")
+            .args(["-c", command])
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            PathBuf::from(format!("/usr/lib/systemd/system/{unit}"))
         );
     }
 }

@@ -28,16 +28,18 @@ check() {
   [[ ! -L "$config" ]] ||
     fail "$config is a symbolic link, so whatever manages it keeps it. Point its
 greeter at 'startx ${prefix:-/usr/local}/bin/start-slopos-i' there."
-  local link="$SYSTEMD_ETC/display-manager.service" unit
+  local link="$SYSTEMD_ETC/display-manager.service" target unit
   [[ -L "$link" ]] || return 0
-  unit="$(basename "$(readlink "$link")")"
+  target="$(readlink "$link")"
+  unit="$(basename "$target")"
   [[ "$unit" == "greetd.service" ]] && return 0
   fail "$unit is this machine's display manager, so --with-greeter would break its login.
 SLOPOS-I appears in its session list without a greeter: rerun without --with-greeter.
 To switch anyway, first make sure your release packages tuigreet
 ('apt-cache show tuigreet', or 'pacman -Si greetd-tuigreet' on Arch), then run
-'systemctl disable $unit' and rerun. To go back, even after a run that failed
-part way, run 'systemctl disable greetd', then 'systemctl enable $unit'.
+'systemctl disable $unit' and rerun. Keep this command: it brings $unit back,
+also after a run that failed part way ('systemctl enable' cannot for every unit):
+  ln -sfn '$target' '$link' && systemctl daemon-reload
 Before you reboot, 'systemctl status display-manager' should name the one you want."
 }
 
@@ -54,9 +56,9 @@ do not). Rerun without --with-greeter."
 
 packages() {
   # They may have turned their old login off to get here.
-  local back="If you turned another display manager off for this, run
-'systemctl disable greetd', then 'systemctl enable' with its unit name, and check
-that 'systemctl status display-manager' names it before you reboot."
+  local back="If you turned another display manager off for this, bring it back with
+the 'ln -sfn' command this installer printed when it refused, and check that
+'systemctl status display-manager' names it before you reboot."
   case "$1" in
     arch)
       pacman -S --needed --noconfirm greetd greetd-tuigreet xorg-server xorg-xinit ||
